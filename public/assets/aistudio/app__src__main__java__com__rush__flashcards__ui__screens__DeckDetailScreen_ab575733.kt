@@ -54,6 +54,7 @@ import com.rush.flashcards.domain.McqMetadata
 import com.rush.flashcards.ui.components.CardEditorDialog
 import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.MainDeckGridTile
 import com.rush.flashcards.ui.components.DifficultyIndicatorBar
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
@@ -173,8 +174,7 @@ fun DeckDetailScreen(
     var showTreeSwapConfirm by remember { mutableStateOf(false) }
     var pendingCramRecovery by remember { mutableStateOf<Triple<Set<CramDifficulty>, StudyCardFilter, CramSessionEntity>?>(null) }
     var localSubdecks by remember(subdecks) { mutableStateOf(subdecks) }
-    var draggingSubdeckId by remember { mutableStateOf<String?>(null) }
-    var subdeckDragY by remember { mutableFloatStateOf(0f) }
+    val subdeckGridRows = remember(localSubdecks) { localSubdecks.chunked(2) }
 
     val allDeckEntities = remember(allDecks) { allDecks.map { it.deck } }
     val breadcrumbs = remember(deck.id, allDeckEntities) {
@@ -819,93 +819,51 @@ fun DeckDetailScreen(
                         }
                     }
                 }
-            } else if (localSubdecks.isNotEmpty()) {
-                items(localSubdecks, key = { it.deck.id }) { sub ->
-                    val enrichedSub = sub
-                    val isDraggingSub = draggingSubdeckId == sub.deck.id
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .zIndex(if (isDraggingSub) 10f else 0f)
-                            .graphicsLayer {
-                                if (isDraggingSub) {
-                                    translationY = subdeckDragY
-                                }
-                            }
-                            .then(
-                                if (isDraggingSub) {
-                                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
-                                } else Modifier
-                            )
-                            .pointerInput(sub.deck.id, localSubdecks.size, isSubdeckSelectionMode, isMoveModeActive) {
-                                if (isSubdeckSelectionMode || isMoveModeActive) return@pointerInput
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = {
-                                        draggingSubdeckId = sub.deck.id
-                                        subdeckDragY = 0f
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        subdeckDragY += dragAmount.y
-                                        val step = when {
-                                            subdeckDragY > 110f -> 1
-                                            subdeckDragY < -110f -> -1
-                                            else -> 0
-                                        }
-                                        val curIdx = localSubdecks.indexOfFirst { it.deck.id == sub.deck.id }
-                                        if (curIdx >= 0 && step != 0) {
-                                            val targetIdx = (curIdx + step).coerceIn(0, localSubdecks.lastIndex)
-                                            if (targetIdx != curIdx) {
-                                                val mutable = localSubdecks.toMutableList()
-                                                val moved = mutable.removeAt(curIdx)
-                                                mutable.add(targetIdx, moved)
-                                                localSubdecks = mutable
-                                                subdeckDragY = 0f
-                                            }
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        draggingSubdeckId = null
-                                        subdeckDragY = 0f
-                                        onReorderSubdecks(localSubdecks.map { it.deck.id })
-                                    },
-                                    onDragCancel = {
-                                        draggingSubdeckId = null
-                                        subdeckDragY = 0f
-                                        localSubdecks = subdecks
-                                    }
-                                )
-                            }
+            } else if (subdeckGridRows.isNotEmpty()) {
+                items(
+                    count = subdeckGridRows.size,
+                    key = { rowIdx -> subdeckGridRows[rowIdx].joinToString("_") { it.deck.id } }
+                ) { rowIdx ->
+                    val rowItems = subdeckGridRows[rowIdx]
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        val isSubSelected = sub.deck.id in selectedSubdeckIds
-                        val isSubBlocked = isMoveModeActive && sub.deck.id in blockedDeckIds
-                        val deckMoveHandler = onStartMoveDecks ?: onOpenMoveDecksPicker
-                        DeckCard(
-                            item = enrichedSub,
-                            onOpenDeck = {
-                                if (isSubdeckSelectionMode) {
-                                    selectedSubdeckIds = if (isSubSelected) selectedSubdeckIds - sub.deck.id else selectedSubdeckIds + sub.deck.id
-                                } else {
-                                    onOpenSubdeck(sub.deck.id)
-                                }
-                            },
-                            onStudyDeck = { onStudySubdeck(sub.deck.id) },
-                            onToggleFavorite = { onToggleDeckFavorite(sub.deck.id, sub.deck.isFavorite) },
-                            onEditDeck = if (isMoveModeActive) null else { { renamingDeckTarget = sub.deck.id to sub.deck.title } },
-                            onMoveDeck = if (!isMoveModeActive) {
-                                {
-                                    if (deckMoveHandler != null) deckMoveHandler(setOf(sub.deck.id))
-                                    else movingSubdeckId = sub.deck.id
-                                }
-                            } else null,
-                            onDeleteDeck = if (isMoveModeActive) null else { { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, sub.subdeckCount > 0) } },
-                            isSelectionMode = isSubdeckSelectionMode,
-                            isSelected = isSubSelected,
-                            isMoveBlocked = isSubBlocked,
-                            onLongPress = if (isMoveModeActive) null else {
-                                { selectedSubdeckIds = if (isSubSelected) selectedSubdeckIds - sub.deck.id else selectedSubdeckIds + sub.deck.id }
-                            }
-                        )
+                        rowItems.forEach { sub ->
+                            val isSubSelected = sub.deck.id in selectedSubdeckIds
+                            val isSubBlocked = isMoveModeActive && sub.deck.id in blockedDeckIds
+                            val deckMoveHandler = onStartMoveDecks ?: onOpenMoveDecksPicker
+                            MainDeckGridTile(
+                                item = sub,
+                                onOpenDeck = {
+                                    if (isSubdeckSelectionMode) {
+                                        selectedSubdeckIds = if (isSubSelected) selectedSubdeckIds - sub.deck.id else selectedSubdeckIds + sub.deck.id
+                                    } else {
+                                        onOpenSubdeck(sub.deck.id)
+                                    }
+                                },
+                                onStudyDeck = { onStudySubdeck(sub.deck.id) },
+                                onToggleFavorite = { onToggleDeckFavorite(sub.deck.id, sub.deck.isFavorite) },
+                                onEditDeck = if (isMoveModeActive) null else { { renamingDeckTarget = sub.deck.id to sub.deck.title } },
+                                onMoveDeck = if (!isMoveModeActive) {
+                                    {
+                                        if (deckMoveHandler != null) deckMoveHandler(setOf(sub.deck.id))
+                                        else movingSubdeckId = sub.deck.id
+                                    }
+                                } else null,
+                                onDeleteDeck = if (isMoveModeActive) null else { { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, sub.subdeckCount > 0) } },
+                                isSelectionMode = isSubdeckSelectionMode,
+                                isSelected = isSubSelected,
+                                isMoveBlocked = isSubBlocked,
+                                onLongPress = if (isMoveModeActive) null else {
+                                    { selectedSubdeckIds = if (isSubSelected) selectedSubdeckIds - sub.deck.id else selectedSubdeckIds + sub.deck.id }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
             }

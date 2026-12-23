@@ -33,6 +33,7 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CategoryLevel
 import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.MainDeckGridTile
 import com.rush.flashcards.domain.GuideTargets
 import com.rush.flashcards.ui.components.RushModernCard
 import com.rush.flashcards.ui.guide.guideTarget
@@ -190,30 +191,46 @@ fun CategoriesScreen(
                             }
                         }
                     }
-                    items(selectedCategoryDecks, key = { it.deck.id }) { deck ->
-                        val isSelected = deck.deck.id in selectedDeckIds
-                        val isBlocked = isMoveModeActive && deck.deck.id in blockedDeckIds
-                        DeckCard(
-                            item = deck,
-                            onOpenDeck = {
-                                if (isDeckSelectionMode) {
-                                    selectedDeckIds = if (isSelected) selectedDeckIds - deck.deck.id else selectedDeckIds + deck.deck.id
-                                } else {
-                                    onOpenDeck(deck.deck.id)
-                                }
-                            },
-                            onStudyDeck = { onStudyDeck(deck.deck.id) },
-                            onToggleFavorite = { onToggleFavorite(deck.deck.id, deck.deck.isFavorite) },
-                            onMoveDeck = if (!isMoveModeActive && onStartMoveDecks != null) {
-                                { onStartMoveDecks(setOf(deck.deck.id)) }
-                            } else null,
-                            isSelectionMode = isDeckSelectionMode,
-                            isSelected = isSelected,
-                            isMoveBlocked = isBlocked,
-                            onLongPress = if (isMoveModeActive) null else {
-                                { selectedDeckIds = if (isSelected) selectedDeckIds - deck.deck.id else selectedDeckIds + deck.deck.id }
+                    val catDeckRows = remember(selectedCategoryDecks) { selectedCategoryDecks.chunked(2) }
+                    items(
+                        count = catDeckRows.size,
+                        key = { rowIdx -> catDeckRows[rowIdx].joinToString("_") { it.deck.id } }
+                    ) { rowIdx ->
+                        val rowItems = catDeckRows[rowIdx]
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            rowItems.forEach { deck ->
+                                val isSelected = deck.deck.id in selectedDeckIds
+                                val isBlocked = isMoveModeActive && deck.deck.id in blockedDeckIds
+                                MainDeckGridTile(
+                                    item = deck,
+                                    onOpenDeck = {
+                                        if (isDeckSelectionMode) {
+                                            selectedDeckIds = if (isSelected) selectedDeckIds - deck.deck.id else selectedDeckIds + deck.deck.id
+                                        } else {
+                                            onOpenDeck(deck.deck.id)
+                                        }
+                                    },
+                                    onStudyDeck = { onStudyDeck(deck.deck.id) },
+                                    onToggleFavorite = { onToggleFavorite(deck.deck.id, deck.deck.isFavorite) },
+                                    onMoveDeck = if (!isMoveModeActive && onStartMoveDecks != null) {
+                                        { onStartMoveDecks(setOf(deck.deck.id)) }
+                                    } else null,
+                                    isSelectionMode = isDeckSelectionMode,
+                                    isSelected = isSelected,
+                                    isMoveBlocked = isBlocked,
+                                    onLongPress = if (isMoveModeActive) null else {
+                                        { selectedDeckIds = if (isSelected) selectedDeckIds - deck.deck.id else selectedDeckIds + deck.deck.id }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
-                        )
+                            if (rowItems.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
                 } else {
                     item {

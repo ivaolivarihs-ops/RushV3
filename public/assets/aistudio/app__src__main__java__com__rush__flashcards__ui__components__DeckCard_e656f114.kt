@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.theme.LocalRushThemeTokens
@@ -397,12 +398,14 @@ fun MainDeckGridTile(
     val onPrimaryTint = MaterialTheme.colorScheme.onPrimary
     val unselectedBadgeBorder = MaterialTheme.colorScheme.outline
 
+    val tileHeight = (150f * fontScale.coerceIn(1f, 1.35f)).dp
+
     Box(modifier = modifier) {
         RushModernCard(
             shape = tileShape,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 128.dp)
+                .height(tileHeight)
                 .alpha(if (isMoveBlocked) 0.45f else 1f)
                 .clip(tileShape)
                 .drawWithContent {
@@ -435,7 +438,7 @@ fun MainDeckGridTile(
             Column(
                 verticalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .padding(12.dp)
             ) {
                 Row(
@@ -529,7 +532,21 @@ fun MainDeckGridTile(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
+
+            val titleLength = item.deck.title.trim().length
+            val titleFontSize = when {
+                titleLength > 72 -> 10.5.sp
+                titleLength > 48 -> 11.5.sp
+                titleLength > 28 -> 12.5.sp
+                else -> 14.sp
+            }
+            val titleLineHeight = when {
+                titleLength > 72 -> 13.sp
+                titleLength > 48 -> 14.sp
+                titleLength > 28 -> 15.sp
+                else -> 18.sp
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -542,7 +559,10 @@ fun MainDeckGridTile(
                 ) {
                     Text(
                         text = item.deck.title,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = titleFontSize,
+                            lineHeight = titleLineHeight
+                        ),
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 3,
