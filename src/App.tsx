@@ -14,6 +14,7 @@ import {
   WEB_PLACEHOLDER_SCHEDULER_VERSION,
   type CardEntity,
   type CategoryEntity,
+  type CategoryLevel,
   type CramDifficulty,
   type DeckEntity,
   type DeckNoteEntity,
@@ -23,6 +24,11 @@ import {
   type RushCollection,
   type RushThemeKey,
 } from './types/rush';
+import {
+  collectDescendantDeckIds,
+  resolveDeckCategorizationIds,
+  wouldCreateDeckCycle,
+} from './utils/deckOrganizer';
 import { createUuid } from './utils/sha256';
 import {
   loadCollectionFromStorage,
@@ -109,11 +115,26 @@ export default function App() {
     e.preventDefault();
     if (!newDeckTitle.trim()) return;
     const now = Date.now();
+    const categoriesById = new Map(
+      (collection?.categories ?? []).filter((c) => !c.deletedAt).map((c) => [c.id, c]),
+    );
+    const resolved = resolveDeckCategorizationIds(
+      {
+        categoryId: newDeckCatId || null,
+        programCategoryId: null,
+        courseCategoryId: null,
+        topicCategoryId: null,
+      },
+      categoriesById,
+    );
     const deck: DeckEntity = {
       id: createUuid(),
       title: newDeckTitle.trim(),
       description: newDeckDesc.trim(),
-      categoryId: newDeckCatId || null,
+      categoryId: resolved.categoryId,
+      programCategoryId: resolved.programCategoryId,
+      courseCategoryId: resolved.courseCategoryId,
+      topicCategoryId: resolved.topicCategoryId,
       parentDeckId: null,
       isMainDeck: true,
       coverIcon: 'style',
@@ -136,6 +157,221 @@ export default function App() {
     setRoute({ name: 'deck', deckId: deck.id });
     notify(`Created "${deck.title}"`);
   };
+
+  const handleCreateSubdeck = useCallback(
+    (parentDeck: DeckEntity, title: string, description: string) => {
+      const now = Date.now();
+      const subdeck: DeckEntity = {
+        id: createUuid(),
+        title,
+        description,
+        categoryId: parentDeck.categoryId,
+        programCategoryId: parentDeck.programCategoryId ?? null,
+        courseCategoryId: parentDeck.courseCategoryId ?? null,
+        topicCategoryId: parentDeck.topicCategoryId ?? null,
+        parentDeckId: parentDeck.id,
+        isMainDeck: false,
+        coverIcon: 'style',
+        sourceType: 'LOCAL',
+        sourceUrl: null,
+        isPinned: false,
+        isFavorite: false,
+        isArchived: false,
+        sortOrder: collection?.decks.length ?? 0,
+        createdAt: now,
+        updatedAt: now,
+        lastStudiedAt: null,
+        deletedAt: null,
+      };
+      commit((prev) => ({
+        ...prev,
+        decks: [
+          ...prev.decks.map((d) =>
+            d.id === parentDeck.id ? { ...d, isMainDeck: true, updatedAt: now } : d,
+          ),
+          subdeck,
+        ],
+      }));
+      notify(`Created subdeck "${subdeck.title}"`);
+    },
+    [collection?.decks.length, commit, notify],
+  );
+
+  const handleEditDeck = useCallback(
+    (deckId: string, title: string, description: string) => {
+      const now = Date.now();
+      commit((prev) => ({
+        ...prev,
+        decks: prev.decks.map((d) =>
+          d.id === deckId ? { ...d, title, description, updatedAt: now } : d,
+        ),
+      }));
+      notify('Deck updated');
+    },
+    [commit, notify],
+  );
+
+  const handleCategorizeDeck = useCallback(
+    (
+      deckId: string,
+      assignment: {
+        programCategoryId: string | null;
+        courseCategoryId: string | null;
+        topicCategoryId: string | null;
+        categoryId: string | null;
+      },
+    ) => {
+      const now = Date.now();
+      commit((prev) => ({
+        ...prev,
+        decks: prev.decks.map((d) =>
+          d.id === deckId
+            ? {
+                ...d,
+                programCategoryId: assignment.programCategoryId,
+                courseCategoryId: assignment.courseCategoryId,
+                topicCategoryId: assignment.topicCategoryId,
+                categoryId: assignment.categoryId,
+                updatedAt: now,
+              }
+            : d,
+        ),
+      }));
+      notify('Deck categorization updated');
+    },
+    [commit, notify],
+  );
+
+  const handleCreateCategoryQuick = useCallback(
+    (name: string, level: CategoryLevel, parentId: string | null): CategoryEntity => {
+      const now = Date.now();
+      const cat: CategoryEntity = {
+        id: createUuid(),
+        name,
+        parentCategoryId: level === 'PROGRAM' ? null : parentId,
+        level,
+        description: '',
+        colorHex: '#A53860',
+        sortOrder: collection?.categories.length ?? 0,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      };
+      commit((prev) => ({ ...prev, categories: [...prev.categories, cat] }));
+      notify(`Created ${level.toLowerCase()} "${cat.name}"`);
+      return cat;
+    },
+    [collection?.categories.length, commit, notify],
+  );
+
+  const handleToggleFavoriteDeck = useCallback(
+    (deckId: string) => {
+      const now = Date.now();
+      commit((prev) => ({
+        ...prev,
+        decks: prev.decks.map((d) =>
+          d.id === deckId ? { ...d, isFavorite: !d.isFavorite, updatedAt: now } : d,
+        ),
+      }));
+    },
+    [commit],
+  );
+
+  const handleMoveDecks = useCallback(
+    (deckIds: readonly string[], targetParentId: string | null) => {
+      const now = Date.now();
+      const movingSet = new Set(deckIds);
+      commit((prev) => {
+        const activeDecks = prev.decks.filter((d) => !d.deletedAt);
+        const safeMoving = deckIds.filter(
+          (id) => !wouldCreateDeckCycle(id, targetParentId, activeDecks),
+        );
+        if (safeMoving.length === 0) return prev;
+        const safeSet = new Set(safeMoving);
+        return {
+          ...prev,
+          decks: prev.decks.map((d) => {
+            if (safeSet.has(d.id)) {
+              return {
+                ...d,
+                parentDeckId: targetParentId,
+                isMainDeck: targetParentId === null ? d.isMainDeck : false,
+                updatedAt: now,
+              };
+            }
+            if (targetParentId && d.id === targetParentId && !movingSet.has(d.id)) {
+              return { ...d, isMainDeck: true, updatedAt: now };
+            }
+            return d;
+          }),
+        };
+      });
+      notify(`Moved ${deckIds.length === 1 ? 'deck' : `${deckIds.length} decks`}`);
+    },
+    [commit, notify],
+  );
+
+  const handleDeleteDecks = useCallback(
+    (deckIds: readonly string[]) => {
+      const now = Date.now();
+      commit((prev) => {
+        const activeDecks = prev.decks.filter((d) => !d.deletedAt);
+        const toDelete = new Set<string>();
+        for (const rootId of deckIds) {
+          for (const did of collectDescendantDeckIds(rootId, activeDecks)) {
+            toDelete.add(did);
+          }
+        }
+        return {
+          ...prev,
+          decks: prev.decks.map((d) => (toDelete.has(d.id) ? { ...d, deletedAt: now } : d)),
+          cards: prev.cards.map((c) => (toDelete.has(c.deckId) ? { ...c, deletedAt: now } : c)),
+          deckNotes: prev.deckNotes.map((n) =>
+            toDelete.has(n.deckId) ? { ...n, deletedAt: now } : n,
+          ),
+        };
+      });
+      notify(`Deleted ${deckIds.length === 1 ? 'deck' : `${deckIds.length} decks`}`);
+    },
+    [commit, notify],
+  );
+
+  const handleDeleteCategory = useCallback(
+    (id: string) => {
+      const now = Date.now();
+      commit((prev) => {
+        const nextCategories = prev.categories.map((c) =>
+          c.id === id ? { ...c, deletedAt: now } : c,
+        );
+        const remainingMap = new Map(
+          nextCategories.filter((c) => !c.deletedAt).map((c) => [c.id, c]),
+        );
+        return {
+          ...prev,
+          categories: nextCategories,
+          decks: prev.decks.map((d) => {
+            const cleared = {
+              categoryId: d.categoryId === id ? null : d.categoryId,
+              programCategoryId: d.programCategoryId === id ? null : (d.programCategoryId ?? null),
+              courseCategoryId: d.courseCategoryId === id ? null : (d.courseCategoryId ?? null),
+              topicCategoryId: d.topicCategoryId === id ? null : (d.topicCategoryId ?? null),
+            };
+            const resolved = resolveDeckCategorizationIds(cleared, remainingMap);
+            return {
+              ...d,
+              categoryId: resolved.categoryId,
+              programCategoryId: resolved.programCategoryId,
+              courseCategoryId: resolved.courseCategoryId,
+              topicCategoryId: resolved.topicCategoryId,
+            };
+          }),
+          cards: prev.cards.map((c) => (c.categoryId === id ? { ...c, categoryId: null } : c)),
+        };
+      });
+      notify('Category removed');
+    },
+    [commit, notify],
+  );
 
   const handleRateCard = (cardId: string, rating: ReviewRating, reviewType: ReviewType = 'SCHEDULED') => {
     const now = Date.now();
@@ -226,29 +462,40 @@ export default function App() {
     return route.name === id;
   };
 
+  const renderHome = () => (
+    <HomeView
+      collection={collection}
+      onOpenDeck={(id) => setRoute({ name: 'deck', deckId: id })}
+      onOpenDeckNotes={(id) => setRoute({ name: 'notes', deckId: id })}
+      onCreateDeck={() => setShowCreateDeck(true)}
+      onExportDeck={(id) => setRoute({ name: 'export', preselectedDeckId: id })}
+      onToggleFavoriteDeck={handleToggleFavoriteDeck}
+      onEditDeck={handleEditDeck}
+      onCategorizeDeck={handleCategorizeDeck}
+      onCreateCategoryQuick={handleCreateCategoryQuick}
+      onMoveDecks={handleMoveDecks}
+      onDeleteDecks={handleDeleteDecks}
+      onNavigate={(dest) => setRoute({ name: dest } as Route)}
+    />
+  );
+
   const renderMain = () => {
     if (route.name === 'deck') {
       const deck = collection.decks.find((d) => !d.deletedAt && d.id === route.deckId);
       if (!deck) {
-        return (
-          <HomeView
-            collection={collection}
-            onOpenDeck={(id) => setRoute({ name: 'deck', deckId: id })}
-            onOpenDeckNotes={(id) => setRoute({ name: 'notes', deckId: id })}
-            onCreateDeck={() => setShowCreateDeck(true)}
-            onNavigate={(dest) => setRoute({ name: dest } as Route)}
-          />
-        );
+        return renderHome();
       }
       return (
         <DeckDetailView
           deck={deck}
-          cards={collection.cards.filter((c) => !c.deletedAt && c.deckId === deck.id)}
-          noteCount={collection.deckNotes.filter((n) => !n.deletedAt && n.deckId === deck.id).length}
-          category={collection.categories.find((c) => !c.deletedAt && c.id === deck.categoryId)}
+          allDecks={collection.decks}
+          allCards={collection.cards}
+          allNotes={collection.deckNotes}
+          categories={collection.categories}
           onBack={() => setRoute({ name: 'home' })}
-          onOpenNotes={() => setRoute({ name: 'notes', deckId: deck.id })}
-          onExportDeck={() => setRoute({ name: 'export', preselectedDeckId: deck.id })}
+          onOpenDeck={(id) => setRoute({ name: 'deck', deckId: id })}
+          onOpenDeckNotes={(id) => setRoute({ name: 'notes', deckId: id })}
+          onExportDeck={(id) => setRoute({ name: 'export', preselectedDeckId: id })}
           onStartStudy={(mode, filter) => setRoute({ name: 'review', deckId: deck.id, mode, filter })}
           onAddCard={(card) => {
             commit((prev) => ({ ...prev, cards: [...prev.cards, card] }));
@@ -268,14 +515,13 @@ export default function App() {
             }));
             notify('Card deleted');
           }}
-          onToggleFavoriteDeck={() => {
-            commit((prev) => ({
-              ...prev,
-              decks: prev.decks.map((d) =>
-                d.id === deck.id ? { ...d, isFavorite: !d.isFavorite } : d,
-              ),
-            }));
-          }}
+          onToggleFavoriteDeck={handleToggleFavoriteDeck}
+          onCreateSubdeck={handleCreateSubdeck}
+          onEditDeck={handleEditDeck}
+          onCategorizeDeck={handleCategorizeDeck}
+          onCreateCategoryQuick={handleCreateCategoryQuick}
+          onMoveDecks={handleMoveDecks}
+          onDeleteDecks={handleDeleteDecks}
         />
       );
     }
@@ -313,10 +559,11 @@ export default function App() {
     if (route.name === 'review') {
       const deck = collection.decks.find((d) => !d.deletedAt && d.id === route.deckId);
       if (!deck) return null;
+      const scopeIds = new Set(collectDescendantDeckIds(deck.id, collection.decks));
       return (
         <ReviewerView
           deck={deck}
-          cards={collection.cards.filter((c) => !c.deletedAt && c.deckId === deck.id)}
+          cards={collection.cards.filter((c) => !c.deletedAt && scopeIds.has(c.deckId))}
           mode={route.mode}
           filter={route.filter}
           onRateCard={(cardId, rating) =>
@@ -336,15 +583,10 @@ export default function App() {
             commit((prev) => ({ ...prev, categories: [...prev.categories, cat] }));
             notify(`Added category "${cat.name}"`);
           }}
-          onDeleteCategory={(id) => {
-            commit((prev) => ({
-              ...prev,
-              categories: prev.categories.map((c) => (c.id === id ? { ...c, deletedAt: Date.now() } : c)),
-              decks: prev.decks.map((d) => (d.categoryId === id ? { ...d, categoryId: null } : d)),
-              cards: prev.cards.map((c) => (c.categoryId === id ? { ...c, categoryId: null } : c)),
-            }));
-            notify('Category removed');
-          }}
+          onDeleteCategory={handleDeleteCategory}
+          onOpenDeck={(id) => setRoute({ name: 'deck', deckId: id })}
+          onOpenDeckNotes={(id) => setRoute({ name: 'notes', deckId: id })}
+          onToggleFavoriteDeck={handleToggleFavoriteDeck}
         />
       );
     }
@@ -391,15 +633,7 @@ export default function App() {
       );
     }
 
-    return (
-      <HomeView
-        collection={collection}
-        onOpenDeck={(id) => setRoute({ name: 'deck', deckId: id })}
-        onOpenDeckNotes={(id) => setRoute({ name: 'notes', deckId: id })}
-        onCreateDeck={() => setShowCreateDeck(true)}
-        onNavigate={(dest) => setRoute({ name: dest } as Route)}
-      />
-    );
+    return renderHome();
   };
 
   return (
@@ -502,7 +736,7 @@ export default function App() {
             </div>
             <div>
               <label htmlFor="deck-cat-select" className="block text-xs font-medium mb-1" style={{ color: 'var(--rush-on-muted)' }}>
-                Category
+                Program / Course / Category
               </label>
               <select
                 id="deck-cat-select"
@@ -516,7 +750,7 @@ export default function App() {
                   .filter((c) => !c.deletedAt)
                   .map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}
+                      {c.level && c.level !== 'GENERAL' ? `[${c.level}] ` : ''}{c.name}
                     </option>
                   ))}
               </select>

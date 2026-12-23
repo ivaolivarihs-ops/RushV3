@@ -13,6 +13,16 @@ export type CardStatus = 'NEW' | 'LEARNING' | 'REVIEW' | 'RELEARNING';
 export type CramDifficulty = 'NONE' | 'EASY' | 'MODERATE' | 'DIFFICULT';
 export type ReviewRating = 'AGAIN' | 'HARD' | 'GOOD' | 'EASY';
 export type DeckSourceType = 'LOCAL' | 'QUIZLET' | 'BACKUP';
+export type CategoryLevel = 'GENERAL' | 'PROGRAM' | 'COURSE' | 'TOPIC';
+
+export function normalizeCategoryLevel(raw: unknown): CategoryLevel {
+  if (typeof raw !== 'string') return 'GENERAL';
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'PROGRAM') return 'PROGRAM';
+  if (upper === 'COURSE') return 'COURSE';
+  if (upper === 'TOPIC') return 'TOPIC';
+  return 'GENERAL';
+}
 
 export type NoteBlockType =
   | 'HEADING'
@@ -47,6 +57,8 @@ export interface CategoryEntity {
   id: string;
   name: string;
   parentCategoryId: string | null;
+  /** Hierarchical tier matching Android CategoryLevel (PROGRAM -> COURSE -> TOPIC | GENERAL) */
+  level?: CategoryLevel;
   description: string;
   colorHex: string;
   sortOrder: number;
@@ -60,6 +72,10 @@ export interface DeckEntity {
   title: string;
   description: string;
   categoryId: string | null;
+  /** Explicit Program, Course, and Topic assignments matching Android v4 schema */
+  programCategoryId?: string | null;
+  courseCategoryId?: string | null;
+  topicCategoryId?: string | null;
   parentDeckId: string | null;
   isMainDeck: boolean;
   coverIcon: string;

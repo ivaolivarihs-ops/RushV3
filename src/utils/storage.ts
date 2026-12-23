@@ -1,8 +1,10 @@
 import {
+  normalizeCategoryLevel,
   normalizeFsrsParameterSets,
   normalizeReviewType,
   type RushCollection,
 } from '../types/rush';
+import { resolveDeckCategorizationIds } from './deckOrganizer';
 import type { BinaryAttachmentRecord } from './rushfileEngine';
 
 const COLLECTION_KEY = 'rush_web_collection_v1';
@@ -143,6 +145,23 @@ export function loadCollectionFromStorage(): RushCollection | null {
     if (!parsed || !Array.isArray(parsed.decks) || !Array.isArray(parsed.cards)) {
       return null;
     }
+    const rawCategories = Array.isArray(parsed.categories)
+      ? parsed.categories.map((cat) => ({
+          ...cat,
+          level: normalizeCategoryLevel(cat.level),
+        }))
+      : [];
+    const catById = new Map(rawCategories.filter((c) => !c.deletedAt).map((c) => [c.id, c]));
+    const normalizedDecks = parsed.decks.map((d) => {
+      const resolved = resolveDeckCategorizationIds(d, catById);
+      return {
+        ...d,
+        categoryId: d.categoryId ?? resolved.categoryId,
+        programCategoryId: d.programCategoryId ?? resolved.programCategoryId,
+        courseCategoryId: d.courseCategoryId ?? resolved.courseCategoryId,
+        topicCategoryId: d.topicCategoryId ?? resolved.topicCategoryId,
+      };
+    });
     const normalizedHistory = Array.isArray(parsed.reviewHistory)
       ? parsed.reviewHistory.map((h) =>
           h && typeof h.reviewType === 'string'
@@ -152,6 +171,8 @@ export function loadCollectionFromStorage(): RushCollection | null {
       : [];
     return {
       ...parsed,
+      categories: rawCategories,
+      decks: normalizedDecks,
       reviewHistory: normalizedHistory,
       fsrsParameterSets: normalizeFsrsParameterSets(parsed.fsrsParameterSets),
     };

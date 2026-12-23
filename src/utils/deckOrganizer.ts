@@ -1,0 +1,446 @@
+import {
+  normalizeCategoryLevel,
+  type CardEntity,
+  type CategoryEntity,
+  type DeckEntity,
+  type ReviewHistoryEntity,
+} from '../types/rush';
+
+export interface DeckWithStats {
+  deck: DeckEntity;
+  totalCards: number;
+  knownCards: number;
+  difficultCards: number;
+  newCards: number;
+  learningCards: number;
+  reviewCards: number;
+  dueCards: number;
+  subdeckCount: number;
+  programName: string | null;
+  courseName: string | null;
+  topicName: string | null;
+  categoryName: string | null;
+}
+
+export interface YearlyHeatmapStats {
+  year: number;
+  totalCardsInCollection: number;
+  activeStudyDays: number;
+  currentStreak: number;
+  cardsStudiedInYear: number;
+}
+
+export interface HeatmapCellData {
+  dateKey: string;
+  inSelectedYear: boolean;
+  isFuture: boolean;
+  count: number;
+  level: -2 | -1 | 0 | 1 | 2 | 3 | 4;
+}
+
+export interface HeatmapGridData {
+  weekCount: number;
+  cells: HeatmapCellData[];
+  monthLabels: { weekIndex: number; label: string }[];
+  indexByDateKey: Map<string, { col: number; row: number }>;
+}
+
+export function collectDescendantDeckIds(
+  rootDeckId: string,
+  allDecks: readonly DeckEntity[],
+): string[] {
+  const active = allDecks.filter((d) => !d.deletedAt);
+  const childrenByParent = new Map<string | null, DeckEntity[]>();
+  for (const d of active) {
+    const key = d.parentDeckId ?? null;
+    const list = childrenByParent.get(key);
+    if (list) list.push(d);
+    else childrenByParent.set(key, [d]);
+  }
+  const result: string[] = [];
+  const visited = new Set<string>();
+  const queue: string[] = [rootDeckId];
+  visited.add(rootDeckId);
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    result.push(current);
+    for (const child of childrenByParent.get(current) ?? []) {
+      if (!visited.has(child.id)) {
+        visited.add(child.id);
+        queue.push(child.id);
+      }
+    }
+  }
+  return result;
+}
+
+export function buildDeckBreadcrumbs(
+  deckId: string,
+  allDecks: readonly DeckEntity[],
+): DeckEntity[] {
+  const byId = new Map(allDecks.filter((d) => !d.deletedAt).map((d) => [d.id, d]));
+  const path: DeckEntity[] = [];
+  const visited = new Set<string>();
+  let current = byId.get(deckId);
+  while (current && !visited.has(current.id)) {
+    visited.add(current.id);
+    path.push(current);
+    current = current.parentDeckId ? byId.get(current.parentDeckId) : undefined;
+  }
+  return path.reverse();
+}
+
+export function wouldCreateDeckCycle(
+  movingDeckId: string,
+  targetParentId: string | null,
+  allDecks: readonly DeckEntity[],
+): boolean {
+  if (!targetParentId) return false;
+  if (movingDeckId === targetParentId) return true;
+  const descendants = new Set(collectDescendantDeckIds(movingDeckId, allDecks));
+  return descendants.has(targetParentId);
+}
+
+/**
+ * Resolves explicit + ancestor-inferred Program, Course, and Topic IDs for a deck.
+ * Guarantees that both explicit v4 fields and legacy `categoryId` chains work together cleanly.
+ */
+export function resolveDeckCategorizationIds(
+  deck: Pick<
+    DeckEntity,
+    'categoryId' | 'programCategoryId' | 'courseCategoryId' | 'topicCategoryId'
+  >,
+  categoriesById: ReadonlyMap<string, CategoryEntity>,
+): {
+  categoryId: string | null;
+  programCategoryId: string | null;
+  courseCategoryId: string | null;
+  topicCategoryId: string | null;
+} {
+  let programId = deck.programCategoryId && categoriesById.has(deck.programCategoryId)
+    ? deck.programCategoryId
+    : null;
+  let courseId = deck.courseCategoryId && categoriesById.has(deck.courseCategoryId)
+    ? deck.courseCategoryId
+    : null;
+  let topicId = deck.topicCategoryId && categoriesById.has(deck.topicCategoryId)
+    ? deck.topicCategoryId
+    : null;
+
+  // Walk up from any assigned category ID to infer missing parent tiers cleanly
+  const seeds = [topicId, courseId, programId, deck.categoryId].filter(
+    (id): id is string => Boolean(id && categoriesById.has(id)),
+  );
+  for (const startId of seeds) {
+    let curId: string | null = startId;
+    const visited = new Set<string>();
+    while (curId && !visited.has(curId)) {
+      visited.add(curId);
+      const cat = categoriesById.get(curId);
+      if (!cat || cat.deletedAt) break;
+      const lvl = normalizeCategoryLevel(cat.level);
+      if (lvl === 'PROGRAM' && !programId) programId = cat.id;
+      else if (lvl === 'COURSE' && !courseId) courseId = cat.id;
+      else if (lvl === 'TOPIC' && !topicId) topicId = cat.id;
+      curId = cat.parentCategoryId ?? null;
+    }
+  }
+
+  const effectiveCategoryId =
+    (deck.categoryId && categoriesById.has(deck.categoryId) ? deck.categoryId : null) ??
+    topicId ??
+    courseId ??
+    programId ??
+    null;
+
+  return {
+    categoryId: effectiveCategoryId,
+    programCategoryId: programId,
+    courseCategoryId: courseId,
+    topicCategoryId: topicId,
+  };
+}
+
+export function buildDeckCategorizationLabel(
+  deck: Pick<
+    DeckEntity,
+    'categoryId' | 'programCategoryId' | 'courseCategoryId' | 'topicCategoryId'
+  >,
+  categoriesById: ReadonlyMap<string, CategoryEntity>,
+): string | null {
+  const resolved = resolveDeckCategorizationIds(deck, categoriesById);
+  const rawNames = [
+    resolved.programCategoryId ? categoriesById.get(resolved.programCategoryId)?.name?.trim() : undefined,
+    resolved.courseCategoryId ? categoriesById.get(resolved.courseCategoryId)?.name?.trim() : undefined,
+    resolved.topicCategoryId ? categoriesById.get(resolved.topicCategoryId)?.name?.trim() : undefined,
+  ].filter((n): n is string => Boolean(n && n.length > 0));
+  const uniqueNames = Array.from(new Set(rawNames));
+  if (uniqueNames.length > 0) return uniqueNames.join(' › ');
+
+  if (resolved.categoryId) {
+    const chain: string[] = [];
+    let cur: string | null = resolved.categoryId;
+    const visited = new Set<string>();
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      const cat = categoriesById.get(cur);
+      if (!cat || cat.deletedAt) break;
+      const clean = cat.name.trim();
+      if (clean) chain.unshift(clean);
+      cur = cat.parentCategoryId ?? null;
+    }
+    if (chain.length > 0) return chain.join(' › ');
+  }
+  return null;
+}
+
+export function completionPercent(totalCards: number, knownCards: number): number {
+  if (totalCards <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.floor((knownCards / totalCards) * 100)));
+}
+
+export function computeHierarchicalDeckStats(
+  allDecks: readonly DeckEntity[],
+  allCards: readonly CardEntity[],
+  allCategories: readonly CategoryEntity[],
+  nowMs = Date.now(),
+): Map<string, DeckWithStats> {
+  const activeDecks = allDecks.filter((d) => !d.deletedAt);
+  const activeCards = allCards.filter((c) => !c.deletedAt);
+  const categoriesById = new Map(
+    allCategories.filter((c) => !c.deletedAt).map((c) => [c.id, c]),
+  );
+
+  const cardsByDeck = new Map<string, CardEntity[]>();
+  for (const card of activeCards) {
+    const list = cardsByDeck.get(card.deckId);
+    if (list) list.push(card);
+    else cardsByDeck.set(card.deckId, [card]);
+  }
+
+  const directChildCountByParent = new Map<string, number>();
+  for (const d of activeDecks) {
+    if (d.parentDeckId) {
+      directChildCountByParent.set(
+        d.parentDeckId,
+        (directChildCountByParent.get(d.parentDeckId) ?? 0) + 1,
+      );
+    }
+  }
+
+  const result = new Map<string, DeckWithStats>();
+  for (const deck of activeDecks) {
+    const scopeIds = collectDescendantDeckIds(deck.id, activeDecks);
+    const seen = new Set<string>();
+    const uniqueCards: CardEntity[] = [];
+    for (const did of scopeIds) {
+      for (const c of cardsByDeck.get(did) ?? []) {
+        if (!seen.has(c.id)) {
+          seen.add(c.id);
+          uniqueCards.push(c);
+        }
+      }
+    }
+
+    let newCards = 0;
+    let knownCards = 0;
+    let learningCards = 0;
+    let dueCards = 0;
+    for (const c of uniqueCards) {
+      if (c.status === 'NEW') {
+        newCards++;
+        if (!c.dueAt || c.dueAt <= nowMs) dueCards++;
+      } else if (c.status === 'REVIEW') {
+        knownCards++;
+        if (c.dueAt !== null && c.dueAt <= nowMs) dueCards++;
+      } else {
+        learningCards++;
+        if (!c.dueAt || c.dueAt <= nowMs) dueCards++;
+      }
+    }
+
+    const resolvedIds = resolveDeckCategorizationIds(deck, categoriesById);
+    const programName = resolvedIds.programCategoryId
+      ? (categoriesById.get(resolvedIds.programCategoryId)?.name ?? null)
+      : null;
+    const courseName = resolvedIds.courseCategoryId
+      ? (categoriesById.get(resolvedIds.courseCategoryId)?.name ?? null)
+      : null;
+    const topicName = resolvedIds.topicCategoryId
+      ? (categoriesById.get(resolvedIds.topicCategoryId)?.name ?? null)
+      : null;
+
+    result.set(deck.id, {
+      deck,
+      totalCards: uniqueCards.length,
+      knownCards,
+      difficultCards: learningCards,
+      newCards,
+      learningCards,
+      reviewCards: knownCards,
+      dueCards,
+      subdeckCount: directChildCountByParent.get(deck.id) ?? 0,
+      programName,
+      courseName,
+      topicName,
+      categoryName: buildDeckCategorizationLabel(deck, categoriesById),
+    });
+  }
+
+  return result;
+}
+
+export function formatLocalDateKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function parseLocalDateKey(dateKey: string): Date {
+  const [y, m, d] = dateKey.split('-').map((n) => Number.parseInt(n, 10));
+  return new Date(y, (m || 1) - 1, d || 1, 12, 0, 0, 0);
+}
+
+export function formatDateKeyLabel(dateKey: string): string {
+  const d = parseLocalDateKey(dateKey);
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export function buildHeatmapCounts(
+  reviewHistory: readonly ReviewHistoryEntity[],
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const h of reviewHistory) {
+    if (h.deletedAt || !Number.isFinite(h.reviewedAt)) continue;
+    const key = formatLocalDateKey(new Date(h.reviewedAt));
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function computeYearlyHeatmapStats(
+  dailyCounts: ReadonlyMap<string, number>,
+  selectedYear: number,
+  totalCardsInCollection: number,
+  today = new Date(),
+): YearlyHeatmapStats {
+  const yearPrefix = `${selectedYear}-`;
+  let activeStudyDays = 0;
+  let cardsStudiedInYear = 0;
+  for (const [dateKey, count] of dailyCounts.entries()) {
+    if (dateKey.startsWith(yearPrefix) && count > 0) {
+      activeStudyDays++;
+      cardsStudiedInYear += count;
+    }
+  }
+
+  const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0, 0);
+  const todayKey = formatLocalDateKey(todayMidnight);
+  let cursor = new Date(todayMidnight);
+  if ((dailyCounts.get(todayKey) ?? 0) <= 0) {
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  let currentStreak = 0;
+  while ((dailyCounts.get(formatLocalDateKey(cursor)) ?? 0) > 0) {
+    currentStreak++;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+
+  return {
+    year: selectedYear,
+    totalCardsInCollection,
+    activeStudyDays,
+    currentStreak,
+    cardsStudiedInYear,
+  };
+}
+
+export function buildYearHeatmapGrid(
+  dailyCounts: ReadonlyMap<string, number>,
+  selectedYear: number,
+  today = new Date(),
+): HeatmapGridData {
+  const todayKey = formatLocalDateKey(today);
+  const jan1 = new Date(selectedYear, 0, 1, 12, 0, 0, 0);
+  const dec31 = new Date(selectedYear, 11, 31, 12, 0, 0, 0);
+
+  // Align Monday = 0 .. Sunday = 6
+  const jan1Dow = (jan1.getDay() + 6) % 7;
+  const gridStartMonday = new Date(jan1);
+  gridStartMonday.setDate(jan1.getDate() - jan1Dow);
+
+  const dec31Dow = (dec31.getDay() + 6) % 7;
+  const gridEndSunday = new Date(dec31);
+  gridEndSunday.setDate(dec31.getDate() + (6 - dec31Dow));
+
+  const cells: HeatmapCellData[] = [];
+  const monthLabels: { weekIndex: number; label: string }[] = [];
+  const indexByDateKey = new Map<string, { col: number; row: number }>();
+
+  let lastMonth = -1;
+  let weekIndex = 0;
+  const weekMonday = new Date(gridStartMonday);
+
+  while (weekMonday.getTime() <= gridEndSunday.getTime()) {
+    const weekSunday = new Date(weekMonday);
+    weekSunday.setDate(weekMonday.getDate() + 6);
+    const labelDate =
+      weekMonday.getFullYear() === selectedYear
+        ? weekMonday
+        : weekSunday.getFullYear() === selectedYear
+          ? weekSunday
+          : null;
+
+    if (labelDate && labelDate.getMonth() !== lastMonth) {
+      lastMonth = labelDate.getMonth();
+      monthLabels.push({
+        weekIndex,
+        label: labelDate.toLocaleDateString(undefined, { month: 'short' }),
+      });
+    }
+
+    for (let d = 0; d < 7; d++) {
+      const cellDate = new Date(weekMonday);
+      cellDate.setDate(weekMonday.getDate() + d);
+      const dateKey = formatLocalDateKey(cellDate);
+      const inSelectedYear = cellDate.getFullYear() === selectedYear;
+      const isFuture = dateKey > todayKey;
+      const count = !inSelectedYear || isFuture ? 0 : (dailyCounts.get(dateKey) ?? 0);
+      const level: HeatmapCellData['level'] = !inSelectedYear
+        ? -2
+        : isFuture
+          ? -1
+          : count === 0
+            ? 0
+            : count <= 4
+              ? 1
+              : count <= 14
+                ? 2
+                : count <= 29
+                  ? 3
+                  : 4;
+
+      cells.push({
+        dateKey,
+        inSelectedYear,
+        isFuture,
+        count,
+        level,
+      });
+      if (inSelectedYear) {
+        indexByDateKey.set(dateKey, { col: weekIndex, row: d });
+      }
+    }
+
+    weekMonday.setDate(weekMonday.getDate() + 7);
+    weekIndex++;
+  }
+
+  return {
+    weekCount: weekIndex,
+    cells,
+    monthLabels,
+    indexByDateKey,
+  };
+}

@@ -15,6 +15,16 @@ import {
   type FsrsParameterSetEntity,
   type RushCollection,
 } from '../types/rush';
+import {
+  buildDeckCategorizationLabel,
+  buildHeatmapCounts,
+  buildYearHeatmapGrid,
+  collectDescendantDeckIds,
+  completionPercent,
+  computeHierarchicalDeckStats,
+  computeYearlyHeatmapStats,
+  wouldCreateDeckCycle,
+} from './deckOrganizer';
 import { sha256Hex } from './sha256';
 import {
   buildPlainTextPreview,
@@ -802,14 +812,23 @@ test('Web imports Android v3 .rush archives, rejects v4+, maps legacy RECALL to 
   assert.equal(normalizeReviewType('CRAM'), 'CRAM');
   assert.equal(normalizeReviewType('DIAGNOSTIC'), 'DIAGNOSTIC');
 
-  // 2. Unsupported future version (formatVersion: 4) must still be rejected
+  // 2. Android v4 archive (formatVersion: 4, minReaderVersion: 1) is supported; v5+ must be rejected
   const v4Zip = await JSZip.loadAsync(blobBytes);
   const v4Manifest = JSON.parse(await v4Zip.file(RUSHFILE_MANIFEST_ENTRY)!.async('text'));
   v4Manifest.formatVersion = 4;
+  v4Manifest.minReaderVersion = 1;
   v4Zip.file(RUSHFILE_MANIFEST_ENTRY, JSON.stringify(v4Manifest));
   const v4Bytes = await v4Zip.generateAsync({ type: 'uint8array' });
+  const v4Inspected = await inspectRushFileArchive(v4Bytes);
+  assert.equal(v4Inspected.manifest.formatVersion, 4);
+
+  const v5Zip = await JSZip.loadAsync(blobBytes);
+  const v5Manifest = JSON.parse(await v5Zip.file(RUSHFILE_MANIFEST_ENTRY)!.async('text'));
+  v5Manifest.formatVersion = 5;
+  v5Zip.file(RUSHFILE_MANIFEST_ENTRY, JSON.stringify(v5Manifest));
+  const v5Bytes = await v5Zip.generateAsync({ type: 'uint8array' });
   await assert.rejects(
-    () => inspectRushFileArchive(v4Bytes),
+    () => inspectRushFileArchive(v5Bytes),
     (err: unknown) => err instanceof RushFileError && err.code === 'INCOMPATIBLE_VERSION',
   );
 
@@ -1164,4 +1183,508 @@ test('Single-file .rush embeds deck categories with zero sidecar JSON, preserves
   assert.deepEqual(legacyInspected.payload.categories, []);
   assert.equal(legacyInspected.payload.decks.length, 2);
 });
+
+test('RUSH v4 preserves Program, Course, Topic, and parent-subdeck relationships across selective export and import', async () => {
+  const now = 1_700_000_000_000;
+  const source: RushCollection = {
+    categories: [
+      {
+        id: 'prog-med',
+        name: 'MD Program',
+        parentCategoryId: null,
+        level: 'PROGRAM',
+        description: '',
+        colorHex: '#EF88AD',
+        sortOrder: 0,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+      {
+        id: 'course-cardio',
+        name: 'Cardiology',
+        parentCategoryId: 'prog-med',
+        level: 'COURSE',
+        description: '',
+        colorHex: '#A53860',
+        sortOrder: 1,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+      {
+        id: 'topic-arrhythmias',
+        name: 'Arrhythmias',
+        parentCategoryId: 'course-cardio',
+        level: 'TOPIC',
+        description: '',
+        colorHex: '#8E24AA',
+        sortOrder: 2,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+      {
+        id: 'course-renal',
+        name: 'Renal',
+        parentCategoryId: 'prog-med',
+        level: 'COURSE',
+        description: '',
+        colorHex: '#0284C7',
+        sortOrder: 3,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+    ],
+    decks: [
+      {
+        id: 'deck-cardio-parent',
+        title: 'Cardiovascular Block',
+        description: '',
+        categoryId: 'topic-arrhythmias',
+        programCategoryId: 'prog-med',
+        courseCategoryId: 'course-cardio',
+        topicCategoryId: 'topic-arrhythmias',
+        parentDeckId: null,
+        isMainDeck: true,
+        coverIcon: 'style',
+        sourceType: 'LOCAL',
+        sourceUrl: null,
+        isPinned: false,
+        isFavorite: true,
+        isArchived: false,
+        sortOrder: 0,
+        createdAt: now,
+        updatedAt: now,
+        lastStudiedAt: null,
+        deletedAt: null,
+      },
+      {
+        id: 'deck-cardio-wk1',
+        title: 'Week 1',
+        description: '',
+        categoryId: 'topic-arrhythmias',
+        programCategoryId: 'prog-med',
+        courseCategoryId: 'course-cardio',
+        topicCategoryId: 'topic-arrhythmias',
+        parentDeckId: 'deck-cardio-parent',
+        isMainDeck: false,
+        coverIcon: 'style',
+        sourceType: 'LOCAL',
+        sourceUrl: null,
+        isPinned: false,
+        isFavorite: false,
+        isArchived: false,
+        sortOrder: 1,
+        createdAt: now,
+        updatedAt: now,
+        lastStudiedAt: null,
+        deletedAt: null,
+      },
+      {
+        id: 'deck-renal-parent',
+        title: 'Renal Block',
+        description: '',
+        categoryId: 'course-renal',
+        programCategoryId: 'prog-med',
+        courseCategoryId: 'course-renal',
+        topicCategoryId: null,
+        parentDeckId: null,
+        isMainDeck: true,
+        coverIcon: 'style',
+        sourceType: 'LOCAL',
+        sourceUrl: null,
+        isPinned: false,
+        isFavorite: false,
+        isArchived: false,
+        sortOrder: 2,
+        createdAt: now,
+        updatedAt: now,
+        lastStudiedAt: null,
+        deletedAt: null,
+      },
+      {
+        id: 'deck-renal-wk1',
+        title: 'Week 1',
+        description: '',
+        categoryId: 'course-renal',
+        programCategoryId: 'prog-med',
+        courseCategoryId: 'course-renal',
+        topicCategoryId: null,
+        parentDeckId: 'deck-renal-parent',
+        isMainDeck: false,
+        coverIcon: 'style',
+        sourceType: 'LOCAL',
+        sourceUrl: null,
+        isPinned: false,
+        isFavorite: false,
+        isArchived: false,
+        sortOrder: 3,
+        createdAt: now,
+        updatedAt: now,
+        lastStudiedAt: null,
+        deletedAt: null,
+      },
+    ],
+    cards: [
+      {
+        id: 'card-c1',
+        deckId: 'deck-cardio-wk1',
+        front: 'AV node blood supply?',
+        back: 'Right coronary artery (85%)',
+        notes: '',
+        categoryId: 'topic-arrhythmias',
+        cardType: 'BASIC',
+        typeMetadataJson: '{}',
+        isFavorite: false,
+        cramDifficulty: 'NONE',
+        cramReviewCount: 0,
+        lastCramStudiedAt: null,
+        status: 'REVIEW',
+        difficulty: 5,
+        stability: 6,
+        intervalDays: 6,
+        previousIntervalDays: 2,
+        learningStepIndex: 0,
+        reviewCount: 2,
+        correctCount: 2,
+        lapses: 0,
+        lastReviewedAt: now,
+        dueAt: now + 86_400_000,
+        sortOrder: 0,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      },
+    ],
+    cardImages: [],
+    reviewHistory: [],
+    deckNotes: [],
+    settings: {
+      themeKey: 'dark_glassy_gloss',
+      timerEnabled: false,
+      timerSeconds: 15,
+      lastDiagnosticAt: null,
+    },
+  };
+
+  // 1. Selective export of only Cardio family includes Program, Course, Topic + parent & subdeck (not Renal)
+  const familyIds = new Set(collectDescendantDeckIds('deck-cardio-parent', source.decks));
+  const { blobBytes: selectiveBytes, manifest: selectiveManifest } = await buildRushFileArchive({
+    collection: source,
+    deckIds: familyIds,
+    includeProgress: true,
+    readAttachment: async () => null,
+  });
+
+  assert.equal(selectiveManifest.formatVersion, 4);
+  assert.equal(selectiveManifest.deckCount, 2);
+  assert.equal(selectiveManifest.programCount, 1);
+  assert.equal(selectiveManifest.courseCount, 1);
+  assert.equal(selectiveManifest.topicCount, 1);
+
+  const inspectedSelective = await inspectRushFileArchive(selectiveBytes);
+  assert.equal(inspectedSelective.payload.categories.length, 3);
+
+  const importedClean = await applyImportPayloadToCollection({
+    existing: {
+      categories: [],
+      decks: [],
+      cards: [],
+      cardImages: [],
+      reviewHistory: [],
+      deckNotes: [],
+      settings: source.settings,
+    },
+    payload: inspectedSelective.payload,
+    strategy: 'SKIP',
+    includeCategorization: true,
+    attachmentCount: 0,
+  });
+
+  assert.equal(importedClean.summary.categoriesAdded, 3);
+  assert.equal(importedClean.summary.decksAdded, 2);
+  const subdeckImported = importedClean.nextCollection.decks.find((d) => d.id === 'deck-cardio-wk1');
+  assert.ok(subdeckImported);
+  assert.equal(subdeckImported.parentDeckId, 'deck-cardio-parent');
+  assert.equal(subdeckImported.programCategoryId, 'prog-med');
+  assert.equal(subdeckImported.courseCategoryId, 'course-cardio');
+  assert.equal(subdeckImported.topicCategoryId, 'topic-arrhythmias');
+  assert.equal(
+    importedClean.nextCollection.categories.find((c) => c.id === 'prog-med')?.level,
+    'PROGRAM',
+  );
+  assert.equal(
+    importedClean.nextCollection.categories.find((c) => c.id === 'course-cardio')?.level,
+    'COURSE',
+  );
+  assert.equal(
+    importedClean.nextCollection.categories.find((c) => c.id === 'topic-arrhythmias')?.level,
+    'TOPIC',
+  );
+
+  // 2. Full export & re-import keeps same-named subdecks ("Week 1") under different parents without collision
+  const { blobBytes: fullBytes } = await buildRushFileArchive({
+    collection: source,
+    deckIds: null,
+    includeProgress: true,
+    readAttachment: async () => null,
+  });
+  const inspectedFull = await inspectRushFileArchive(fullBytes);
+  const mergedWithExisting = await applyImportPayloadToCollection({
+    existing: importedClean.nextCollection,
+    payload: inspectedFull.payload,
+    strategy: 'SKIP',
+    includeCategorization: true,
+    attachmentCount: 0,
+  });
+  assert.equal(mergedWithExisting.nextCollection.decks.length, 4);
+  assert.equal(mergedWithExisting.summary.decksSkipped, 2);
+  assert.equal(mergedWithExisting.summary.decksAdded, 2);
+
+  // 3. Re-importing full archive creates zero duplicate Programs, Courses, Topics, or Decks
+  const duplicateCheck = await applyImportPayloadToCollection({
+    existing: mergedWithExisting.nextCollection,
+    payload: inspectedFull.payload,
+    strategy: 'SKIP',
+    includeCategorization: true,
+    attachmentCount: 0,
+  });
+  assert.equal(duplicateCheck.summary.categoriesAdded, 0);
+  assert.equal(duplicateCheck.summary.decksAdded, 0);
+  assert.equal(duplicateCheck.nextCollection.categories.length, 4);
+  assert.equal(duplicateCheck.nextCollection.decks.length, 4);
+
+  // 4. Standalone subdeck export imported onto clean device clears missing parentDeckId cleanly
+  const { blobBytes: singleSubBytes } = await buildRushFileArchive({
+    collection: source,
+    deckIds: new Set(['deck-cardio-wk1']),
+    includeProgress: false,
+    readAttachment: async () => null,
+  });
+  const inspectedSingleSub = await inspectRushFileArchive(singleSubBytes);
+  const orphanSafe = await applyImportPayloadToCollection({
+    existing: {
+      categories: [],
+      decks: [],
+      cards: [],
+      cardImages: [],
+      reviewHistory: [],
+      deckNotes: [],
+      settings: source.settings,
+    },
+    payload: inspectedSingleSub.payload,
+    strategy: 'SKIP',
+    includeCategorization: true,
+    attachmentCount: 0,
+  });
+  const standaloneSub = orphanSafe.nextCollection.decks.find((d) => d.id === 'deck-cardio-wk1');
+  assert.ok(standaloneSub);
+  assert.equal(standaloneSub.parentDeckId, null);
+  assert.equal(standaloneSub.programCategoryId, 'prog-med');
+  assert.equal(standaloneSub.courseCategoryId, 'course-cardio');
+  assert.equal(standaloneSub.topicCategoryId, 'topic-arrhythmias');
+});
+
+test('deckOrganizer computes hierarchical stats, cycle guards, category paths, and heatmap metrics', () => {
+  const now = new Date(2026, 5, 15, 12, 0, 0).getTime();
+  const categories = [
+    {
+      id: 'prog-1',
+      name: 'MD',
+      parentCategoryId: null,
+      level: 'PROGRAM' as const,
+      description: '',
+      colorHex: '#000',
+      sortOrder: 0,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    },
+    {
+      id: 'course-1',
+      name: 'Neuro',
+      parentCategoryId: 'prog-1',
+      level: 'COURSE' as const,
+      description: '',
+      colorHex: '#000',
+      sortOrder: 1,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    },
+  ];
+  const decks = [
+    {
+      id: 'parent',
+      title: 'Neurology',
+      description: '',
+      categoryId: 'course-1',
+      programCategoryId: 'prog-1',
+      courseCategoryId: 'course-1',
+      topicCategoryId: null,
+      parentDeckId: null,
+      isMainDeck: true,
+      coverIcon: 'style',
+      sourceType: 'LOCAL' as const,
+      sourceUrl: null,
+      isPinned: false,
+      isFavorite: false,
+      isArchived: false,
+      sortOrder: 0,
+      createdAt: now,
+      updatedAt: now,
+      lastStudiedAt: null,
+      deletedAt: null,
+    },
+    {
+      id: 'child',
+      title: 'Cranial Nerves',
+      description: '',
+      categoryId: 'course-1',
+      programCategoryId: 'prog-1',
+      courseCategoryId: 'course-1',
+      topicCategoryId: null,
+      parentDeckId: 'parent',
+      isMainDeck: false,
+      coverIcon: 'style',
+      sourceType: 'LOCAL' as const,
+      sourceUrl: null,
+      isPinned: false,
+      isFavorite: false,
+      isArchived: false,
+      sortOrder: 1,
+      createdAt: now,
+      updatedAt: now,
+      lastStudiedAt: null,
+      deletedAt: null,
+    },
+  ];
+  const cards = [
+    {
+      id: 'c1',
+      deckId: 'parent',
+      front: 'Q1',
+      back: 'A1',
+      notes: '',
+      categoryId: null,
+      cardType: 'BASIC' as const,
+      typeMetadataJson: '{}',
+      isFavorite: false,
+      cramDifficulty: 'NONE' as const,
+      cramReviewCount: 0,
+      lastCramStudiedAt: null,
+      status: 'NEW' as const,
+      difficulty: 5,
+      stability: 0,
+      intervalDays: 0,
+      previousIntervalDays: 0,
+      learningStepIndex: 0,
+      reviewCount: 0,
+      correctCount: 0,
+      lapses: 0,
+      lastReviewedAt: null,
+      dueAt: null,
+      sortOrder: 0,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    },
+    {
+      id: 'c2',
+      deckId: 'child',
+      front: 'Q2',
+      back: 'A2',
+      notes: '',
+      categoryId: null,
+      cardType: 'BASIC' as const,
+      typeMetadataJson: '{}',
+      isFavorite: false,
+      cramDifficulty: 'NONE' as const,
+      cramReviewCount: 0,
+      lastCramStudiedAt: null,
+      status: 'REVIEW' as const,
+      difficulty: 5,
+      stability: 5,
+      intervalDays: 5,
+      previousIntervalDays: 1,
+      learningStepIndex: 0,
+      reviewCount: 1,
+      correctCount: 1,
+      lapses: 0,
+      lastReviewedAt: now,
+      dueAt: now + 86_400_000,
+      sortOrder: 1,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    },
+  ];
+
+  const statsMap = computeHierarchicalDeckStats(decks, cards, categories, now);
+  const parentStats = statsMap.get('parent')!;
+  assert.equal(parentStats.totalCards, 2);
+  assert.equal(parentStats.newCards, 1);
+  assert.equal(parentStats.reviewCards, 1);
+  assert.equal(parentStats.subdeckCount, 1);
+  assert.equal(completionPercent(parentStats.totalCards, parentStats.knownCards), 50);
+  assert.equal(parentStats.categoryName, 'MD › Neuro');
+  assert.equal(wouldCreateDeckCycle('parent', 'child', decks), true);
+  assert.equal(wouldCreateDeckCycle('child', null, decks), false);
+
+  const catMap = new Map(categories.map((c) => [c.id, c]));
+  assert.equal(buildDeckCategorizationLabel(decks[0], catMap), 'MD › Neuro');
+
+  const today = new Date(2026, 5, 15, 12, 0, 0);
+  const yesterday = new Date(2026, 5, 14, 12, 0, 0);
+  const history = [
+    {
+      id: 'h1',
+      cardId: 'c2',
+      deckId: 'child',
+      rating: 'GOOD' as const,
+      previousIntervalDays: 1,
+      newIntervalDays: 5,
+      dueAt: now,
+      difficultyAfter: 5,
+      stabilityAfter: 5,
+      reviewedAt: today.getTime(),
+      sessionId: 's1',
+      durationMs: 1000,
+      deletedAt: null,
+      reviewType: 'SCHEDULED' as const,
+      schedulerVersion: DEFAULT_SCHEDULER_VERSION,
+      parameterSetId: 'default',
+    },
+    {
+      id: 'h2',
+      cardId: 'c1',
+      deckId: 'parent',
+      rating: 'GOOD' as const,
+      previousIntervalDays: 0,
+      newIntervalDays: 1,
+      dueAt: now,
+      difficultyAfter: 5,
+      stabilityAfter: 1,
+      reviewedAt: yesterday.getTime(),
+      sessionId: 's1',
+      durationMs: 1000,
+      deletedAt: null,
+      reviewType: 'SCHEDULED' as const,
+      schedulerVersion: DEFAULT_SCHEDULER_VERSION,
+      parameterSetId: 'default',
+    },
+  ];
+  const counts = buildHeatmapCounts(history);
+  const yearStats = computeYearlyHeatmapStats(counts, 2026, 2, today);
+  assert.equal(yearStats.activeStudyDays, 2);
+  assert.equal(yearStats.cardsStudiedInYear, 2);
+  assert.equal(yearStats.currentStreak, 2);
+
+  const grid = buildYearHeatmapGrid(counts, 2026, today);
+  assert.ok(grid.weekCount >= 52 && grid.weekCount <= 54);
+  assert.equal(grid.monthLabels.length, 12);
+});
+
 

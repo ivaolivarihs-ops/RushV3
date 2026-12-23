@@ -9,6 +9,10 @@ import {
 import { RUSH_APKG_ICON_URL } from '../data/themes';
 import type { ExportFormat, RushCollection } from '../types/rush';
 import {
+  buildDeckCategorizationLabel,
+  collectDescendantDeckIds,
+} from '../utils/deckOrganizer';
+import {
   RUSHFILE_CURRENT_VERSION,
   RushFileError,
   applyImportPayloadToCollection,
@@ -39,7 +43,7 @@ const EXPORT_FORMATS: {
     label: 'RUSH (.rush)',
     extension: 'rush',
     description:
-      'Native RUSH backup preserving decks, subdecks, BASIC/CLOZE/MCQ cards, categories, FSRS scheduling, rich notes, original PDF/DOC/DOCX documents, images, versioning, and SHA-256 verification.',
+      'Native RUSH backup preserving decks, subdecks, BASIC/CLOZE/MCQ cards, Program/Course/Topic categories, FSRS scheduling, rich notes, original PDF/DOC/DOCX documents, images, versioning, and SHA-256 verification.',
     usesPackageIcon: true,
   },
   {
@@ -103,11 +107,18 @@ export function ExportView({
     () => collection.decks.filter((d) => !d.deletedAt),
     [collection.decks],
   );
+  const categoriesById = useMemo(
+    () => new Map(collection.categories.filter((c) => !c.deletedAt).map((c) => [c.id, c])),
+    [collection.categories],
+  );
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('RUSH');
   const [exportAll, setExportAll] = useState(!preselectedDeckId);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() =>
-    preselectedDeckId ? new Set([preselectedDeckId]) : new Set(activeDecks.map((d) => d.id)),
-  );
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
+    if (preselectedDeckId) {
+      return new Set(collectDescendantDeckIds(preselectedDeckId, activeDecks));
+    }
+    return new Set(activeDecks.map((d) => d.id));
+  });
   const [includeProgress, setIncludeProgress] = useState(true);
   const [showApkgOptions, setShowApkgOptions] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -130,10 +141,14 @@ export function ExportView({
   }, [activeDecks, collection.cards, collection.deckNotes, exportAll, selectedIds]);
 
   const toggleDeck = (id: string) => {
+    const familyIds = collectDescendantDeckIds(id, activeDecks);
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(id)) {
+        for (const fid of familyIds) next.delete(fid);
+      } else {
+        for (const fid of familyIds) next.add(fid);
+      }
       return next;
     });
   };
@@ -316,10 +331,12 @@ export function ExportView({
           <div className="border-t pt-3 space-y-1.5" style={{ borderColor: 'var(--rush-border)' }}>
             {activeDecks.map((d) => {
               const count = collection.cards.filter((c) => !c.deletedAt && c.deckId === d.id).length;
+              const catLabel = buildDeckCategorizationLabel(d, categoriesById);
+              const isSubdeck = Boolean(d.parentDeckId);
               return (
                 <label
                   key={d.id}
-                  className="flex items-center gap-3 px-2 py-2 rounded-xl cursor-pointer hover:opacity-85"
+                  className={`flex items-center gap-3 px-2 py-2 rounded-xl cursor-pointer hover:opacity-85 ${isSubdeck ? 'pl-7' : ''}`}
                 >
                   <input
                     type="checkbox"
@@ -327,8 +344,17 @@ export function ExportView({
                     onChange={() => toggleDeck(d.id)}
                     className="w-4 h-4 accent-current"
                   />
-                  <span className="text-sm font-medium flex-1">{d.title}</span>
-                  <span className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium truncate">
+                      {isSubdeck ? `↳ ${d.title}` : d.title}
+                    </div>
+                    {catLabel && (
+                      <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
+                        {catLabel}
+                      </div>
+                    )}
+                  </div>
+                  <span className="text-xs tabular-nums shrink-0" style={{ color: 'var(--rush-on-muted)' }}>
                     {count} cards
                   </span>
                 </label>
@@ -665,8 +691,17 @@ export function ImportView({
           </div>
 
           {pendingRush && (
-            <div className="text-xs tabular-nums p-3 rounded-xl" style={{ backgroundColor: 'var(--rush-surface-2)' }}>
-              Card types: {pendingRush.manifest.cardTypeBreakdown.basic} Basic · {pendingRush.manifest.cardTypeBreakdown.cloze} Cloze · {pendingRush.manifest.cardTypeBreakdown.multipleChoice} Multiple Choice · Integrity SHA-256 verified
+            <div className="text-xs tabular-nums p-3 rounded-xl space-y-1" style={{ backgroundColor: 'var(--rush-surface-2)' }}>
+              <div>
+                Card types: {pendingRush.manifest.cardTypeBreakdown.basic} Basic · {pendingRush.manifest.cardTypeBreakdown.cloze} Cloze · {pendingRush.manifest.cardTypeBreakdown.multipleChoice} Multiple Choice · Integrity SHA-256 verified
+              </div>
+              {((pendingRush.manifest.programCount ?? 0) > 0 ||
+                (pendingRush.manifest.courseCount ?? 0) > 0 ||
+                (pendingRush.manifest.topicCount ?? 0) > 0) && (
+                <div style={{ color: 'var(--rush-on-muted)' }}>
+                  Classifications preserved: {pendingRush.manifest.programCount ?? 0} Program(s) · {pendingRush.manifest.courseCount ?? 0} Course(s) · {pendingRush.manifest.topicCount ?? 0} Topic(s)
+                </div>
+              )}
             </div>
           )}
 

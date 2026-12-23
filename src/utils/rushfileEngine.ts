@@ -1,17 +1,20 @@
 import JSZip from 'jszip';
 import {
   createDefaultFsrsParameterSet,
+  normalizeCategoryLevel,
   normalizeFsrsParameterSets,
   normalizeReviewType,
   type CardEntity,
   type CardImageEntity,
   type CategoryEntity,
+  type CategoryLevel,
   type DeckEntity,
   type DeckNoteEntity,
   type FsrsParameterSetEntity,
   type ReviewHistoryEntity,
   type RushCollection,
 } from '../types/rush';
+import { resolveDeckCategorizationIds } from './deckOrganizer';
 import {
   computeNoteContentHash,
   decodeNoteDocument,
@@ -28,9 +31,9 @@ export const SUPPORTED_RUSH_ARCHIVE_FORMATS = new Set<string>([
   LEGACY_RUSH_APKJ_FORMAT_ID,
 ]);
 export const RUSHFILE_FORMAT_ID = RUSH_NATIVE_FORMAT_ID;
-export const RUSHFILE_CURRENT_VERSION = 2;
-/** Supports reading Android v3 native archives (historyCount, parameterSetCount) while still rejecting v4+ */
-export const RUSHFILE_MAX_SUPPORTED_READ_VERSION = 3;
+export const RUSHFILE_CURRENT_VERSION = 4;
+/** Supports reading v1–v4 archives (including Android v4 Program/Course/Topic metadata) while rejecting v5+ */
+export const RUSHFILE_MAX_SUPPORTED_READ_VERSION = 4;
 export const RUSHFILE_EXTENSION = 'rush';
 export const RUSHFILE_MANIFEST_ENTRY = 'manifest.json';
 export const RUSHFILE_PAYLOAD_ENTRY = 'payload.json';
@@ -90,10 +93,13 @@ export interface RushFileManifest {
   };
   categoryCount: number;
   categorizedDeckCount?: number;
+  programCount?: number;
+  courseCount?: number;
+  topicCount?: number;
   noteCount: number;
   attachmentCount: number;
   reviewHistoryCount: number;
-  /** Android v3 manifest alias for reviewHistoryCount */
+  /** Android v3/v4 manifest alias for reviewHistoryCount */
   historyCount?: number;
   /** Additive count of exported FSRS parameter sets (optional for legacy readers) */
   parameterSetCount?: number;
@@ -196,8 +202,28 @@ function selectScopedData(
   includeProgress: boolean,
 ): RushFilePayload {
   const activeDecks = collection.decks.filter((d) => !d.deletedAt);
-  const scopedDecks = deckIds ? activeDecks.filter((d) => deckIds.has(d.id)) : activeDecks;
-  const scopedDeckIds = new Set(scopedDecks.map((d) => d.id));
+  const rawScopedDecks = deckIds ? activeDecks.filter((d) => deckIds.has(d.id)) : activeDecks;
+  const scopedDeckIds = new Set(rawScopedDecks.map((d) => d.id));
+
+  const activeCategories = collection.categories
+    .filter((cat) => !cat.deletedAt)
+    .map((cat) => ({
+      ...cat,
+      level: normalizeCategoryLevel(cat.level),
+    }));
+  const categoryMap = new Map(activeCategories.map((c) => [c.id, c]));
+
+  // Preserve & normalize Program/Course/Topic categorization on every exported deck
+  const scopedDecks = rawScopedDecks.map((d) => {
+    const resolved = resolveDeckCategorizationIds(d, categoryMap);
+    return {
+      ...d,
+      categoryId: d.categoryId ?? resolved.categoryId,
+      programCategoryId: d.programCategoryId ?? resolved.programCategoryId,
+      courseCategoryId: d.courseCategoryId ?? resolved.courseCategoryId,
+      topicCategoryId: d.topicCategoryId ?? resolved.topicCategoryId,
+    };
+  });
 
   const cards = collection.cards
     .filter((c) => !c.deletedAt && scopedDeckIds.has(c.deckId))
@@ -222,17 +248,20 @@ function selectScopedData(
   const cardImages = collection.cardImages.filter((img) => cardIdSet.has(img.cardId));
 
   const usedCategoryIds = new Set<string>();
-  for (const d of scopedDecks) if (d.categoryId) usedCategoryIds.add(d.categoryId);
+  for (const d of scopedDecks) {
+    if (d.categoryId) usedCategoryIds.add(d.categoryId);
+    if (d.programCategoryId) usedCategoryIds.add(d.programCategoryId);
+    if (d.courseCategoryId) usedCategoryIds.add(d.courseCategoryId);
+    if (d.topicCategoryId) usedCategoryIds.add(d.topicCategoryId);
+  }
   for (const c of cards) if (c.categoryId) usedCategoryIds.add(c.categoryId);
 
-  const activeCategories = collection.categories.filter((cat) => !cat.deletedAt);
-  // Preserve full parent chain for included categories
-  const categoryMap = new Map(activeCategories.map((c) => [c.id, c]));
+  // Preserve full parent chain for included categories (Program -> Course -> Topic)
   const includedCategoryIds = new Set<string>();
   for (const cid of usedCategoryIds) {
     let cur: string | null = cid;
     let depth = 0;
-    while (cur && depth < 12) {
+    while (cur && depth < 16) {
       if (includedCategoryIds.has(cur)) break;
       const cat = categoryMap.get(cur);
       if (!cat) break;
@@ -353,23 +382,32 @@ export async function buildRushFileArchive(params: {
     multipleChoice: payload.cards.filter((c) => c.cardType === 'MULTIPLE_CHOICE').length,
   };
 
+  const activeExportedCategories = payload.categories.filter((c) => !c.deletedAt);
   const manifest: RushFileManifest = {
     format: RUSH_NATIVE_FORMAT_ID,
     formatVersion: RUSHFILE_CURRENT_VERSION,
     minReaderVersion: 1,
     appName: 'RUSH',
-    appVersion: '2.1.0',
+    appVersion: '2.2.0',
     exportedAt,
     scope: deckIds ? 'SELECTED_DECKS' : 'FULL',
     includeProgress,
     deckCount: payload.decks.length,
     cardCount: payload.cards.length,
     cardTypeBreakdown,
-    categoryCount: payload.categories.filter((c) => !c.deletedAt).length,
-    categorizedDeckCount: payload.decks.filter((d) => !d.deletedAt && Boolean(d.categoryId)).length,
+    categoryCount: activeExportedCategories.length,
+    categorizedDeckCount: payload.decks.filter(
+      (d) =>
+        !d.deletedAt &&
+        Boolean(d.categoryId || d.programCategoryId || d.courseCategoryId || d.topicCategoryId),
+    ).length,
+    programCount: activeExportedCategories.filter((c) => normalizeCategoryLevel(c.level) === 'PROGRAM').length,
+    courseCount: activeExportedCategories.filter((c) => normalizeCategoryLevel(c.level) === 'COURSE').length,
+    topicCount: activeExportedCategories.filter((c) => normalizeCategoryLevel(c.level) === 'TOPIC').length,
     noteCount: payload.deckNotes.length,
     attachmentCount: attachmentManifests.length,
     reviewHistoryCount: payload.reviewHistory.length,
+    historyCount: payload.reviewHistory.length,
     parameterSetCount: payload.fsrsParameterSets?.length ?? 0,
     payloadSha256,
     attachments: attachmentManifests,
@@ -507,7 +545,7 @@ export async function inspectRushFileArchive(
     attachments.set(meta.fileName, {
       fileName: meta.fileName,
       displayName: meta.displayName || meta.fileName,
-      mimeType: meta.mimeType || 'application/octet-stream',
+      mimeType: meta.mimeType || guessMimeFromName(meta.fileName),
       bytes,
     });
   }
@@ -518,6 +556,10 @@ export async function inspectRushFileArchive(
   if (manifest.cardCount !== payload.cards.length) {
     warnings.push(`Manifest lists ${manifest.cardCount} card(s) but payload contains ${payload.cards.length}.`);
   }
+
+  const normalizedCategories = payload.categories.map((cat) =>
+    cat.level !== undefined ? { ...cat, level: normalizeCategoryLevel(cat.level) } : cat,
+  );
 
   const normalizedReviewHistory = Array.isArray(payload.reviewHistory)
     ? payload.reviewHistory.map((h) =>
@@ -540,6 +582,7 @@ export async function inspectRushFileArchive(
     manifest: normalizedManifest,
     payload: {
       ...payload,
+      categories: normalizedCategories,
       cardImages: Array.isArray(payload.cardImages) ? payload.cardImages : [],
       reviewHistory: normalizedReviewHistory,
       fsrsParameterSets: Array.isArray(payload.fsrsParameterSets) ? payload.fsrsParameterSets : [],
@@ -611,10 +654,19 @@ export async function buildApkgArchive(params: {
   zip.file(
     APKG_RUSH_CATEGORIES_ENTRY,
     JSON.stringify({
-      version: 1,
+      version: 2,
       categories: payload.categories,
       deckAssignments: Object.fromEntries(
         payload.decks.filter((d) => d.categoryId).map((d) => [d.id, d.categoryId]),
+      ),
+      programAssignments: Object.fromEntries(
+        payload.decks.filter((d) => d.programCategoryId).map((d) => [d.id, d.programCategoryId]),
+      ),
+      courseAssignments: Object.fromEntries(
+        payload.decks.filter((d) => d.courseCategoryId).map((d) => [d.id, d.courseCategoryId]),
+      ),
+      topicAssignments: Object.fromEntries(
+        payload.decks.filter((d) => d.topicCategoryId).map((d) => [d.id, d.topicCategoryId]),
       ),
       cardAssignments: Object.fromEntries(
         payload.cards.filter((c) => c.categoryId).map((c) => [c.id, c.categoryId]),
@@ -687,14 +739,26 @@ export async function inspectApkgArchive(data: Uint8Array | ArrayBuffer): Promis
   }
 
   let categories: CategoryEntity[] = [];
+  let apkgDeckAssignments: Record<string, string> = {};
+  let apkgProgramAssignments: Record<string, string> = {};
+  let apkgCourseAssignments: Record<string, string> = {};
+  let apkgTopicAssignments: Record<string, string> = {};
   const catEntry = zip.file(APKG_RUSH_CATEGORIES_ENTRY);
   const hasCategorizationMetadata = Boolean(catEntry);
   if (catEntry) {
     try {
       const catJson = JSON.parse(await catEntry.async('text')) as {
         categories?: CategoryEntity[];
+        deckAssignments?: Record<string, string>;
+        programAssignments?: Record<string, string>;
+        courseAssignments?: Record<string, string>;
+        topicAssignments?: Record<string, string>;
       };
       categories = Array.isArray(catJson.categories) ? catJson.categories : [];
+      apkgDeckAssignments = catJson.deckAssignments ?? {};
+      apkgProgramAssignments = catJson.programAssignments ?? {};
+      apkgCourseAssignments = catJson.courseAssignments ?? {};
+      apkgTopicAssignments = catJson.topicAssignments ?? {};
     } catch {
       warnings.push('Could not read embedded RUSH categorization metadata.');
     }
@@ -747,7 +811,14 @@ export async function inspectApkgArchive(data: Uint8Array | ArrayBuffer): Promis
     }
   }
 
-  const decks = Array.isArray(base.decks) ? base.decks : [];
+  const rawDecks = Array.isArray(base.decks) ? base.decks : [];
+  const decks = rawDecks.map((d) => ({
+    ...d,
+    categoryId: d.categoryId ?? apkgDeckAssignments[d.id] ?? null,
+    programCategoryId: d.programCategoryId ?? apkgProgramAssignments[d.id] ?? null,
+    courseCategoryId: d.courseCategoryId ?? apkgCourseAssignments[d.id] ?? null,
+    topicCategoryId: d.topicCategoryId ?? apkgTopicAssignments[d.id] ?? null,
+  }));
   const cards = Array.isArray(base.cards) ? base.cards : [];
   const reviewHistory = Array.isArray(base.reviewHistory) ? base.reviewHistory : [];
   const cardImages = Array.isArray(base.cardImages) ? base.cardImages : [];
@@ -823,7 +894,7 @@ export async function applyImportPayloadToCollection(params: {
     historyRestored: 0,
   };
 
-  // Map imported category IDs with topological parent-first resolution, preserving hierarchy & avoiding duplicates
+  // Map imported category IDs with topological parent-first resolution, preserving Program/Course/Topic level & avoiding duplicates
   const categoryIdMap = new Map<string, string>();
   if (includeCategorization) {
     const activeIncomingCats = payload.categories.filter((c) => !c.deletedAt);
@@ -839,20 +910,35 @@ export async function applyImportPayloadToCollection(params: {
       }
     };
     for (const d of payload.decks) {
-      if (!d.deletedAt) markWithAncestors(d.categoryId);
+      if (!d.deletedAt) {
+        markWithAncestors(d.categoryId);
+        markWithAncestors(d.programCategoryId);
+        markWithAncestors(d.courseCategoryId);
+        markWithAncestors(d.topicCategoryId);
+      }
     }
     for (const c of payload.cards) {
       if (!c.deletedAt) markWithAncestors(c.categoryId);
     }
 
     const byId = new Map(categories.map((c) => [c.id, c]));
-    const activeByParentAndName = new Map<string, CategoryEntity>();
-    const makeKey = (parentId: string | null | undefined, name: string) =>
+    const activeByParentLevelAndName = new Map<string, CategoryEntity>();
+    const activeByParentAndNameFallback = new Map<string, CategoryEntity>();
+    const makeLevelKey = (
+      parentId: string | null | undefined,
+      level: CategoryLevel,
+      name: string,
+    ) => `${parentId ?? ''}::${level}::${name.trim().toLowerCase()}`;
+    const makeNameKey = (parentId: string | null | undefined, name: string) =>
       `${parentId ?? ''}::${name.trim().toLowerCase()}`;
+
+    const indexActiveCategory = (c: CategoryEntity) => {
+      const lvl = normalizeCategoryLevel(c.level);
+      activeByParentLevelAndName.set(makeLevelKey(c.parentCategoryId, lvl, c.name), c);
+      activeByParentAndNameFallback.set(makeNameKey(c.parentCategoryId, c.name), c);
+    };
     for (const c of categories) {
-      if (!c.deletedAt) {
-        activeByParentAndName.set(makeKey(c.parentCategoryId, c.name), c);
-      }
+      if (!c.deletedAt) indexActiveCategory(c);
     }
 
     // Topological sort (parents before children, cycle-safe)
@@ -877,40 +963,82 @@ export async function applyImportPayloadToCollection(params: {
     for (const cat of orderedCats) {
       const cleanName = cat.name.trim();
       if (!cleanName) continue;
+      const incomingLevel = normalizeCategoryLevel(cat.level);
       const resolvedParentId = cat.parentCategoryId
         ? categoryIdMap.get(cat.parentCategoryId) ??
           (byId.get(cat.parentCategoryId) && !byId.get(cat.parentCategoryId)!.deletedAt
             ? cat.parentCategoryId
             : null)
         : null;
-      const nameKey = makeKey(resolvedParentId, cleanName);
+      const levelKey = makeLevelKey(resolvedParentId, incomingLevel, cleanName);
+      const nameKey = makeNameKey(resolvedParentId, cleanName);
 
       const existingById = byId.get(cat.id);
       if (existingById && !existingById.deletedAt) {
         categoryIdMap.set(cat.id, existingById.id);
-        if (cat.updatedAt > existingById.updatedAt) {
+        const existingLevel = normalizeCategoryLevel(existingById.level);
+        const upgradedLevel: CategoryLevel =
+          cat.level !== undefined
+            ? incomingLevel
+            : existingLevel;
+        if (cat.updatedAt > existingById.updatedAt || (existingById.level === undefined && cat.level !== undefined)) {
           const idx = categories.findIndex((c) => c.id === existingById.id);
           if (idx >= 0) {
             const updated: CategoryEntity = {
               ...existingById,
               name: cleanName,
               parentCategoryId: resolvedParentId,
+              level: upgradedLevel,
               description: cat.description || existingById.description,
               colorHex: cat.colorHex || existingById.colorHex,
               sortOrder: cat.sortOrder ?? existingById.sortOrder,
-              updatedAt: cat.updatedAt,
+              updatedAt: Math.max(cat.updatedAt, existingById.updatedAt),
             };
-            activeByParentAndName.delete(makeKey(existingById.parentCategoryId, existingById.name));
+            activeByParentLevelAndName.delete(
+              makeLevelKey(existingById.parentCategoryId, existingLevel, existingById.name),
+            );
+            activeByParentAndNameFallback.delete(
+              makeNameKey(existingById.parentCategoryId, existingById.name),
+            );
             categories[idx] = updated;
             byId.set(updated.id, updated);
-            activeByParentAndName.set(makeKey(updated.parentCategoryId, updated.name), updated);
+            indexActiveCategory(updated);
           }
         }
         continue;
       }
 
-      const existingByName = activeByParentAndName.get(nameKey);
+      // Match exact (parent, level, name), or match legacy/untyped category under same (parent, name)
+      const exactMatch = activeByParentLevelAndName.get(levelKey);
+      const untypedFallbackMatch = (() => {
+        const candidate = activeByParentAndNameFallback.get(nameKey);
+        if (!candidate) return undefined;
+        const candLevel = normalizeCategoryLevel(candidate.level);
+        if (cat.level === undefined || candLevel === 'GENERAL' || incomingLevel === 'GENERAL') {
+          return candidate;
+        }
+        return undefined;
+      })();
+      const existingByName = exactMatch ?? untypedFallbackMatch;
+
       if (existingByName) {
+        // Upgrade untyped local category if incoming brings an explicit level (e.g., PROGRAM/COURSE/TOPIC)
+        if (
+          cat.level !== undefined &&
+          normalizeCategoryLevel(existingByName.level) === 'GENERAL' &&
+          incomingLevel !== 'GENERAL'
+        ) {
+          const idx = categories.findIndex((c) => c.id === existingByName.id);
+          if (idx >= 0) {
+            const upgraded: CategoryEntity = { ...existingByName, level: incomingLevel };
+            activeByParentLevelAndName.delete(
+              makeLevelKey(existingByName.parentCategoryId, 'GENERAL', existingByName.name),
+            );
+            categories[idx] = upgraded;
+            byId.set(upgraded.id, upgraded);
+            indexActiveCategory(upgraded);
+          }
+        }
         categoryIdMap.set(cat.id, existingByName.id);
         continue;
       }
@@ -922,6 +1050,7 @@ export async function applyImportPayloadToCollection(params: {
             ...existingById,
             name: cleanName,
             parentCategoryId: resolvedParentId,
+            level: cat.level !== undefined ? incomingLevel : normalizeCategoryLevel(existingById.level),
             description: cat.description || existingById.description,
             colorHex: cat.colorHex || existingById.colorHex,
             sortOrder: cat.sortOrder ?? existingById.sortOrder,
@@ -931,7 +1060,7 @@ export async function applyImportPayloadToCollection(params: {
           if (idx >= 0) categories[idx] = restored;
           else categories.push(restored);
           byId.set(restored.id, restored);
-          activeByParentAndName.set(nameKey, restored);
+          indexActiveCategory(restored);
           categoryIdMap.set(cat.id, restored.id);
           summary.categoriesAdded++;
         } else {
@@ -944,38 +1073,125 @@ export async function applyImportPayloadToCollection(params: {
         ...cat,
         name: cleanName,
         parentCategoryId: resolvedParentId,
+        level: cat.level !== undefined ? incomingLevel : 'GENERAL',
         deletedAt: null,
       };
       categories.push(nextCat);
       byId.set(nextCat.id, nextCat);
-      activeByParentAndName.set(nameKey, nextCat);
+      indexActiveCategory(nextCat);
       categoryIdMap.set(cat.id, nextCat.id);
       summary.categoriesAdded++;
     }
   }
 
+  // Topologically order incoming decks so parent decks precede subdecks (cycle-safe)
+  const activeIncomingDecks = payload.decks.filter((d) => !d.deletedAt);
+  const orderedIncomingDecks: DeckEntity[] = [];
+  const remainingDecks = new Map(activeIncomingDecks.map((d) => [d.id, d]));
+  while (remainingDecks.size > 0) {
+    const ready: DeckEntity[] = [];
+    for (const d of remainingDecks.values()) {
+      if (!d.parentDeckId || !remainingDecks.has(d.parentDeckId)) {
+        ready.push(d);
+      }
+    }
+    if (ready.length === 0) {
+      orderedIncomingDecks.push(...remainingDecks.values());
+      remainingDecks.clear();
+    } else {
+      orderedIncomingDecks.push(...ready);
+      for (const d of ready) remainingDecks.delete(d.id);
+    }
+  }
+
+  // Build active category lookup for inferring any missing Program/Course/Topic tiers from categoryId chains
+  const resolvedCategoryById = new Map(
+    categories.filter((c) => !c.deletedAt).map((c) => [c.id, c]),
+  );
+
   // Merge decks
   const deckIdMap = new Map<string, string>();
   const activeDecksById = new Map(decks.filter((d) => !d.deletedAt).map((d) => [d.id, d]));
-  const activeDecksByTitle = new Map(
-    decks.filter((d) => !d.deletedAt).map((d) => [d.title.trim().toLowerCase(), d]),
+  const makeDeckTitleKey = (parentId: string | null | undefined, title: string) =>
+    `${parentId ?? ''}::${title.trim().toLowerCase()}`;
+  const activeDecksByParentAndTitle = new Map(
+    decks.filter((d) => !d.deletedAt).map((d) => [makeDeckTitleKey(d.parentDeckId, d.title), d]),
   );
 
-  for (const incomingDeck of payload.decks) {
-    const mappedCatId =
+  for (const incomingDeck of orderedIncomingDecks) {
+    const resolvedParentId = incomingDeck.parentDeckId
+      ? deckIdMap.get(incomingDeck.parentDeckId) ??
+        (activeDecksById.has(incomingDeck.parentDeckId) ? incomingDeck.parentDeckId : null)
+      : null;
+
+    const rawMappedCatId =
       includeCategorization && incomingDeck.categoryId
         ? categoryIdMap.get(incomingDeck.categoryId) ?? null
         : null;
+    const rawMappedProgramId =
+      includeCategorization && incomingDeck.programCategoryId
+        ? categoryIdMap.get(incomingDeck.programCategoryId) ?? null
+        : null;
+    const rawMappedCourseId =
+      includeCategorization && incomingDeck.courseCategoryId
+        ? categoryIdMap.get(incomingDeck.courseCategoryId) ?? null
+        : null;
+    const rawMappedTopicId =
+      includeCategorization && incomingDeck.topicCategoryId
+        ? categoryIdMap.get(incomingDeck.topicCategoryId) ?? null
+        : null;
+
+    const inferredFromChain = includeCategorization
+      ? resolveDeckCategorizationIds(
+          {
+            categoryId: rawMappedCatId,
+            programCategoryId: rawMappedProgramId,
+            courseCategoryId: rawMappedCourseId,
+            topicCategoryId: rawMappedTopicId,
+          },
+          resolvedCategoryById,
+        )
+      : {
+          categoryId: null,
+          programCategoryId: null,
+          courseCategoryId: null,
+          topicCategoryId: null,
+        };
+
+    const mappedProgramId = rawMappedProgramId ?? inferredFromChain.programCategoryId;
+    const mappedCourseId = rawMappedCourseId ?? inferredFromChain.courseCategoryId;
+    const mappedTopicId = rawMappedTopicId ?? inferredFromChain.topicCategoryId;
+    const mappedCatId =
+      rawMappedCatId ?? mappedTopicId ?? mappedCourseId ?? mappedProgramId ?? null;
 
     const dup =
       activeDecksById.get(incomingDeck.id) ??
-      activeDecksByTitle.get(incomingDeck.title.trim().toLowerCase());
+      activeDecksByParentAndTitle.get(makeDeckTitleKey(resolvedParentId, incomingDeck.title));
 
     if (dup && strategy === 'SKIP') {
-      if (includeCategorization && !dup.categoryId && mappedCatId) {
-        const idx = decks.findIndex((d) => d.id === dup.id);
-        if (idx >= 0) {
-          decks[idx] = { ...dup, categoryId: mappedCatId };
+      if (includeCategorization) {
+        const nextCatId = dup.categoryId ?? mappedCatId;
+        const nextProgId = dup.programCategoryId ?? mappedProgramId;
+        const nextCourseId = dup.courseCategoryId ?? mappedCourseId;
+        const nextTopicId = dup.topicCategoryId ?? mappedTopicId;
+        if (
+          nextCatId !== dup.categoryId ||
+          nextProgId !== dup.programCategoryId ||
+          nextCourseId !== dup.courseCategoryId ||
+          nextTopicId !== dup.topicCategoryId
+        ) {
+          const idx = decks.findIndex((d) => d.id === dup.id);
+          if (idx >= 0) {
+            const updatedDup: DeckEntity = {
+              ...dup,
+              categoryId: nextCatId,
+              programCategoryId: nextProgId,
+              courseCategoryId: nextCourseId,
+              topicCategoryId: nextTopicId,
+            };
+            decks[idx] = updatedDup;
+            activeDecksById.set(updatedDup.id, updatedDup);
+          }
         }
       }
       deckIdMap.set(incomingDeck.id, dup.id);
@@ -987,12 +1203,19 @@ export async function applyImportPayloadToCollection(params: {
       deckIdMap.set(incomingDeck.id, dup.id);
       const idx = decks.findIndex((d) => d.id === dup.id);
       if (idx >= 0) {
-        decks[idx] = {
+        const mergedDeck: DeckEntity = {
           ...dup,
           description: incomingDeck.description || dup.description,
           categoryId: mappedCatId ?? dup.categoryId,
+          programCategoryId: mappedProgramId ?? dup.programCategoryId ?? null,
+          courseCategoryId: mappedCourseId ?? dup.courseCategoryId ?? null,
+          topicCategoryId: mappedTopicId ?? dup.topicCategoryId ?? null,
+          parentDeckId: dup.parentDeckId ?? resolvedParentId,
+          isMainDeck: dup.isMainDeck || incomingDeck.isMainDeck,
           updatedAt: Math.max(dup.updatedAt, incomingDeck.updatedAt),
         };
+        decks[idx] = mergedDeck;
+        activeDecksById.set(mergedDeck.id, mergedDeck);
       }
       summary.decksMerged++;
       continue;
@@ -1005,22 +1228,18 @@ export async function applyImportPayloadToCollection(params: {
       ...incomingDeck,
       id: newDeckId,
       title: newTitle,
+      parentDeckId: resolvedParentId,
       categoryId: mappedCatId,
+      programCategoryId: mappedProgramId,
+      courseCategoryId: mappedCourseId,
+      topicCategoryId: mappedTopicId,
       deletedAt: null,
     };
     decks.push(nextDeck);
     activeDecksById.set(nextDeck.id, nextDeck);
-    activeDecksByTitle.set(nextDeck.title.trim().toLowerCase(), nextDeck);
+    activeDecksByParentAndTitle.set(makeDeckTitleKey(nextDeck.parentDeckId, nextDeck.title), nextDeck);
     deckIdMap.set(incomingDeck.id, newDeckId);
     summary.decksAdded++;
-  }
-
-  // Remap parentDeckId for newly added subdecks
-  for (let i = 0; i < decks.length; i++) {
-    const pd = decks[i].parentDeckId;
-    if (pd && deckIdMap.has(pd) && deckIdMap.get(pd) !== decks[i].id) {
-      decks[i] = { ...decks[i], parentDeckId: deckIdMap.get(pd)! };
-    }
   }
 
   // Merge cards
