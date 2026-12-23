@@ -146,10 +146,17 @@ export function loadCollectionFromStorage(): RushCollection | null {
       return null;
     }
     const rawCategories = Array.isArray(parsed.categories)
-      ? parsed.categories.map((cat) => ({
-          ...cat,
-          level: normalizeCategoryLevel(cat.level),
-        }))
+      ? parsed.categories.map((cat) => {
+          let level = normalizeCategoryLevel(cat.level);
+          if (level === 'GENERAL') {
+            if (cat.id === 'cat-med') level = 'PROGRAM';
+            else if (cat.id === 'cat-cardio' || cat.id === 'cat-neuro') level = 'COURSE';
+          }
+          return {
+            ...cat,
+            level,
+          };
+        })
       : [];
     const catById = new Map(rawCategories.filter((c) => !c.deletedAt).map((c) => [c.id, c]));
     const normalizedDecks = parsed.decks.map((d) => {

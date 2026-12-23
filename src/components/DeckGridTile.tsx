@@ -29,20 +29,23 @@ export interface DeckGridTileProps {
   onToggleSelect?: () => void;
 }
 
-const RING_SIZE = 48;
+const RING_SIZE = 44;
 const RING_STROKE = 4;
 const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 function getDeckTitleTypographyClass(title: string): string {
   const len = title.trim().length;
-  if (len > 56) {
-    return 'text-[11.5px] leading-[1.22] line-clamp-3';
+  if (len > 72) {
+    return 'text-[10.5px] leading-[1.16] line-clamp-4';
   }
-  if (len > 34) {
-    return 'text-[12.5px] leading-[1.24] line-clamp-3';
+  if (len > 48) {
+    return 'text-[11.5px] leading-[1.2] line-clamp-3';
   }
-  return 'text-[13.5px] leading-[1.28] line-clamp-2';
+  if (len > 28) {
+    return 'text-[12.5px] leading-[1.22] line-clamp-3';
+  }
+  return 'text-[13.5px] sm:text-[14px] leading-[1.26] line-clamp-2';
 }
 
 export function DeckGridTile({
@@ -93,7 +96,7 @@ export function DeckGridTile({
   return (
     <div
       data-testid={`deck-tile-${item.deck.id}`}
-      className="relative rounded-2xl p-4 rush-card h-[168px] w-full min-w-0 flex flex-col justify-between select-none transition-transform hover:-translate-y-[1px]"
+      className="relative rounded-2xl p-3 sm:p-4 rush-card h-[168px] w-full min-w-0 flex flex-col justify-between select-none transition-transform hover:-translate-y-[1px]"
       style={
         isSelected
           ? {
@@ -105,8 +108,8 @@ export function DeckGridTile({
       }
     >
       {/* Top row: fixed height so every box aligns identically */}
-      <div className="flex items-center justify-between gap-2 h-7 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+      <div className="flex items-center justify-between gap-1.5 sm:gap-2 h-7 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
           {isSelectionMode && (
             <button
               type="button"
@@ -128,7 +131,7 @@ export function DeckGridTile({
 
           {showSubdeckBadge ? (
             <span
-              className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums"
+              className="inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums"
               style={{
                 backgroundColor: 'var(--rush-primary-container)',
                 color: 'var(--rush-on-primary-container)',
@@ -146,7 +149,7 @@ export function DeckGridTile({
 
           {item.categoryName && (
             <span
-              className="text-[11px] font-medium truncate min-w-0"
+              className="text-[10px] sm:text-[11px] font-medium truncate min-w-0"
               style={{ color: 'var(--rush-on-muted)' }}
               title={item.categoryName}
             >
@@ -337,16 +340,16 @@ export function DeckGridTile({
 
       {/* Bottom row: consistent numerical card counts + status breakdown + notes button */}
       <div
-        className="pt-2 border-t flex items-center justify-between gap-2 h-8 shrink-0"
+        className="pt-2 border-t flex items-center justify-between gap-1.5 sm:gap-2 h-8 shrink-0 overflow-hidden"
         style={{ borderColor: 'var(--rush-border)' }}
       >
-        <div className="flex items-center gap-2 min-w-0 tabular-nums">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 tabular-nums">
           <span className="text-xs font-medium whitespace-nowrap" style={{ color: 'var(--rush-on-muted)' }}>
             {item.totalCards} Card{item.totalCards === 1 ? '' : 's'}
           </span>
 
           {item.totalCards > 0 && (
-            <span className="inline-flex items-center gap-1 text-xs font-bold whitespace-nowrap">
+            <span className="inline-flex items-center gap-0.5 sm:gap-1 text-xs font-bold whitespace-nowrap">
               <span className="text-blue-700 dark:text-sky-400" title="New">{item.newCards}</span>
               <span className="opacity-50 font-normal">/</span>
               <span className="text-amber-700 dark:text-amber-400" title="Learning">{item.learningCards}</span>
@@ -364,14 +367,15 @@ export function DeckGridTile({
               onOpenNotes();
             }}
             aria-label={`Open notes for ${item.deck.title}`}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 hover:opacity-85"
+            className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 hover:opacity-85"
             style={{
               backgroundColor: 'var(--rush-surface-2)',
               color: 'var(--rush-primary)',
             }}
           >
             <BookOpen className="w-3.5 h-3.5" />
-            <span>Notes{noteCount > 0 ? ` (${noteCount})` : ''}</span>
+            <span className="hidden min-[440px]:inline">Notes</span>
+            {noteCount > 0 && <span>({noteCount})</span>}
           </button>
         )}
       </div>

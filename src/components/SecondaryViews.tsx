@@ -245,7 +245,7 @@ export function HomeView({
   };
 
   return (
-    <div className="px-4 sm:px-6 py-6 max-w-6xl mx-auto space-y-5 pb-24">
+    <div className="px-4 sm:px-6 py-6 max-w-5xl mx-auto space-y-5 pb-24">
       {/* Header row */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -413,7 +413,7 @@ export function HomeView({
         ) : (
           <div
             data-testid="home-decks-grid"
-            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
+            className="grid grid-cols-2 gap-3 sm:gap-4"
           >
             {topLevelDecks.map((deck) => {
               const item = statsMap.get(deck.id);
@@ -789,7 +789,7 @@ export function CategoriesView({
               No decks assigned to this category yet.
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-2 gap-3 sm:gap-4">
               {decksInSelectedCategory.map((d) => {
                 const item = statsMap.get(d.id);
                 if (!item) return null;

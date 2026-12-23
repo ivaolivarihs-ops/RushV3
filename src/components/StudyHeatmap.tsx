@@ -126,7 +126,7 @@ export function StudyHeatmap({
     <section
       aria-label="Study Activity Heatmap"
       data-testid="study-heatmap"
-      className={`rounded-2xl p-4 rush-card space-y-3 ${className}`}
+      className={`rounded-2xl p-3.5 sm:p-4 rush-card space-y-3 ${className}`}
     >
       {/* Title + Year Selector */}
       <div className="flex items-center justify-between gap-2">
@@ -304,7 +304,7 @@ export function StudyHeatmap({
 
 function HeatmapStatTile({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-[10px] px-2 h-[48px] flex flex-col items-center justify-center text-center rush-subsurface min-w-0">
+    <div className="rounded-[10px] px-1 sm:px-2 h-[52px] w-full flex flex-col items-center justify-center text-center rush-subsurface min-w-0 overflow-hidden">
       <div
         className="text-xs sm:text-sm font-bold tabular-nums leading-tight truncate w-full"
         style={{ color: 'var(--rush-primary)' }}
@@ -312,7 +312,7 @@ function HeatmapStatTile({ label, value }: { label: string; value: string }) {
         {value}
       </div>
       <div
-        className="text-[10px] leading-tight truncate w-full mt-0.5"
+        className="text-[9.5px] sm:text-[10.5px] leading-tight truncate w-full mt-0.5 tracking-tight"
         style={{ color: 'var(--rush-on-muted)' }}
       >
         {label}
