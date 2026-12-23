@@ -215,7 +215,7 @@ export function DeckDetailView({
   };
 
   return (
-    <div className="px-4 sm:px-6 py-6 max-w-5xl mx-auto space-y-5 pb-24">
+    <div className="px-4 sm:px-6 py-6 max-w-6xl mx-auto space-y-5 pb-24">
       {/* Breadcrumb bar */}
       <nav aria-label="Deck breadcrumbs" className="flex flex-wrap items-center gap-1 text-xs">
         <button

@@ -298,16 +298,16 @@ export function HomeView({
       />
 
       {/* Quick actions */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
         <button
           type="button"
           onClick={() => onNavigate('export')}
-          className="rounded-2xl p-3.5 rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform"
+          className="rounded-xl px-3.5 py-2.5 rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform"
         >
-          <RushExportIconBadge size={32} label="Export icon" />
+          <RushExportIconBadge size={28} label="Export icon" />
           <div className="min-w-0">
-            <div className="text-sm font-semibold">Export Backup</div>
-            <div className="text-xs truncate" style={{ color: 'var(--rush-on-muted)' }}>
+            <div className="text-xs sm:text-sm font-semibold">Export Backup</div>
+            <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
               .rush &amp; .apkg formats
             </div>
           </div>
@@ -317,12 +317,12 @@ export function HomeView({
         <button
           type="button"
           onClick={() => onNavigate('import')}
-          className="rounded-2xl p-3.5 rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform"
+          className="rounded-xl px-3.5 py-2.5 rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform"
         >
-          <RushExportIconBadge size={32} label="Import icon" />
+          <RushExportIconBadge size={28} label="Import icon" />
           <div className="min-w-0">
-            <div className="text-sm font-semibold">Import Archive</div>
-            <div className="text-xs truncate" style={{ color: 'var(--rush-on-muted)' }}>
+            <div className="text-xs sm:text-sm font-semibold">Import Archive</div>
+            <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
               Restore &amp; validate backups
             </div>
           </div>
@@ -332,17 +332,17 @@ export function HomeView({
         <button
           type="button"
           onClick={() => onNavigate('search')}
-          className="rounded-2xl p-3.5 rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform"
+          className="rounded-xl px-3.5 py-2.5 rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform"
         >
           <div
-            className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
             style={{ backgroundColor: 'var(--rush-surface-2)', color: 'var(--rush-primary)' }}
           >
-            <Search className="w-4 h-4" />
+            <Search className="w-3.5 h-3.5" />
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-semibold">Search Library</div>
-            <div className="text-xs truncate" style={{ color: 'var(--rush-on-muted)' }}>
+            <div className="text-xs sm:text-sm font-semibold">Search Library</div>
+            <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
               Decks, cards &amp; notes
             </div>
           </div>

@@ -54,6 +54,8 @@ export default function App() {
   const [showCreateDeck, setShowCreateDeck] = useState(false);
   const [newDeckTitle, setNewDeckTitle] = useState('');
   const [newDeckDesc, setNewDeckDesc] = useState('');
+  const [newDeckProgramId, setNewDeckProgramId] = useState('');
+  const [newDeckCourseId, setNewDeckCourseId] = useState('');
   const [newDeckCatId, setNewDeckCatId] = useState('');
 
   const notify = useCallback((msg: string) => {
@@ -120,9 +122,9 @@ export default function App() {
     );
     const resolved = resolveDeckCategorizationIds(
       {
-        categoryId: newDeckCatId || null,
-        programCategoryId: null,
-        courseCategoryId: null,
+        categoryId: newDeckCatId || newDeckCourseId || newDeckProgramId || null,
+        programCategoryId: newDeckProgramId || null,
+        courseCategoryId: newDeckCourseId || null,
         topicCategoryId: null,
       },
       categoriesById,
@@ -152,6 +154,8 @@ export default function App() {
     commit((prev) => ({ ...prev, decks: [...prev.decks, deck] }));
     setNewDeckTitle('');
     setNewDeckDesc('');
+    setNewDeckProgramId('');
+    setNewDeckCourseId('');
     setNewDeckCatId('');
     setShowCreateDeck(false);
     setRoute({ name: 'deck', deckId: deck.id });
@@ -734,9 +738,66 @@ export default function App() {
                 style={{ borderColor: 'var(--rush-border)' }}
               />
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="deck-program-select" className="block text-xs font-medium mb-1" style={{ color: 'var(--rush-on-muted)' }}>
+                  Program (optional)
+                </label>
+                <select
+                  id="deck-program-select"
+                  value={newDeckProgramId}
+                  onChange={(e) => {
+                    const pid = e.target.value;
+                    setNewDeckProgramId(pid);
+                    setNewDeckCourseId('');
+                    setNewDeckCatId('');
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
+                  style={{ borderColor: 'var(--rush-border)' }}
+                >
+                  <option value="">None</option>
+                  {collection.categories
+                    .filter((c) => !c.deletedAt && c.level === 'PROGRAM')
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="deck-course-select" className="block text-xs font-medium mb-1" style={{ color: 'var(--rush-on-muted)' }}>
+                  Course (optional)
+                </label>
+                <select
+                  id="deck-course-select"
+                  value={newDeckCourseId}
+                  onChange={(e) => {
+                    setNewDeckCourseId(e.target.value);
+                    setNewDeckCatId('');
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
+                  style={{ borderColor: 'var(--rush-border)' }}
+                >
+                  <option value="">None</option>
+                  {collection.categories
+                    .filter(
+                      (c) =>
+                        !c.deletedAt &&
+                        c.level === 'COURSE' &&
+                        (!newDeckProgramId || !c.parentCategoryId || c.parentCategoryId === newDeckProgramId),
+                    )
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
             <div>
               <label htmlFor="deck-cat-select" className="block text-xs font-medium mb-1" style={{ color: 'var(--rush-on-muted)' }}>
-                Program / Course / Category
+                Topic / Other Category (optional)
               </label>
               <select
                 id="deck-cat-select"
@@ -747,7 +808,12 @@ export default function App() {
               >
                 <option value="">None</option>
                 {collection.categories
-                  .filter((c) => !c.deletedAt)
+                  .filter(
+                    (c) =>
+                      !c.deletedAt &&
+                      c.level !== 'PROGRAM' &&
+                      c.level !== 'COURSE',
+                  )
                   .map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.level && c.level !== 'GENERAL' ? `[${c.level}] ` : ''}{c.name}

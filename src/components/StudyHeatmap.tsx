@@ -304,15 +304,15 @@ export function StudyHeatmap({
 
 function HeatmapStatTile({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-[10px] px-2 py-2 text-center rush-subsurface min-w-0">
+    <div className="rounded-[10px] px-2 h-[48px] flex flex-col items-center justify-center text-center rush-subsurface min-w-0">
       <div
-        className="text-xs sm:text-sm font-bold tabular-nums leading-tight truncate"
+        className="text-xs sm:text-sm font-bold tabular-nums leading-tight truncate w-full"
         style={{ color: 'var(--rush-primary)' }}
       >
         {value}
       </div>
       <div
-        className="text-[10px] sm:text-[11px] leading-tight truncate mt-0.5"
+        className="text-[10px] leading-tight truncate w-full mt-0.5"
         style={{ color: 'var(--rush-on-muted)' }}
       >
         {label}
