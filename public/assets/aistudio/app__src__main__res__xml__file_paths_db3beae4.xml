@@ -2,4 +2,5 @@
     <cache-path name="backups" path="backups/" />
     <files-path name="exports" path="exports/" />
     <files-path name="note_attachments" path="note_attachments/" />
+    <files-path name="updates" path="updates/" />
 </paths>

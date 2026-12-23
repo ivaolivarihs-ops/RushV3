@@ -9,6 +9,8 @@ import androidx.lifecycle.viewModelScope
 import com.rush.flashcards.RushApplication
 import com.rush.flashcards.data.drive.DriveBackupFile
 import com.rush.flashcards.data.drive.DriveBackupStatus
+import com.rush.flashcards.data.update.AppUpdateInstallLaunch
+import com.rush.flashcards.data.update.AppUpdateUiState
 import com.rush.flashcards.data.export.DetectedPackageType
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.importer.*
@@ -158,6 +160,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as RushApplication).repository
     private val driveCoordinator = (application as RushApplication).driveBackupCoordinator
     val driveBackupStatus: StateFlow<DriveBackupStatus> = driveCoordinator.status
+    private val appUpdateManager = (application as RushApplication).appUpdateManager
+    val appUpdateState: StateFlow<AppUpdateUiState> = appUpdateManager.state
     private val quizletImporter = QuizletImporter()
     private val bulkImporter = BulkImporter()
     private val undoRedoManager = UndoRedoManager()
@@ -1293,6 +1297,26 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun onGoogleConsentCompleted() = driveCoordinator.onConsentCompleted()
     fun consumeGoogleConsentIntent() = driveCoordinator.consumeConsentIntent()
     fun consumeGoogleAccountSelectionRequest() = driveCoordinator.consumeAccountSelectionRequest()
+
+    // --- In-App GitHub Release Updater ---
+    fun checkForAppUpdates(force: Boolean = false) {
+        viewModelScope.launch {
+            appUpdateManager.checkForUpdates(force = force)
+        }
+    }
+
+    fun downloadAppUpdate() = appUpdateManager.startDownloadUpdate()
+
+    fun prepareInstallAppUpdate(): AppUpdateInstallLaunch = appUpdateManager.prepareInstallIntent()
+
+    fun onAppUpdateInstallerResult(resultCode: Int) = appUpdateManager.onInstallerResult(resultCode)
+
+    fun onAppResumedForUpdates() = appUpdateManager.onAppResumed()
+
+    fun clearAppUpdateError() = appUpdateManager.clearError()
+
+    fun createUnknownSourcesSettingsIntent() = appUpdateManager.createUnknownSourcesSettingsIntent()
+
     fun clearHistory(retainScheduling: Boolean) { viewModelScope.launch { repo.clearReviewHistory(retainScheduling) } }
 
     fun createCategory(

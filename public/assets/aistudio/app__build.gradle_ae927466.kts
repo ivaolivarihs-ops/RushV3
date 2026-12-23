@@ -6,6 +6,33 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+val rushVersionCodeProp = (project.findProperty("rushVersionCode") as? String)?.trim()?.toIntOrNull()
+    ?: System.getenv("RUSH_VERSION_CODE")?.trim()?.toIntOrNull()
+    ?: 2
+val rushVersionNameProp = (project.findProperty("rushVersionName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("RUSH_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: "2.0.0-phase2"
+val rushUpdateMetadataUrl = ((project.findProperty("rushUpdateMetadataUrl") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    ?: "https://raw.githubusercontent.com/ivaolivarihs-ops/RUSH-Updates/main/update.json")
+    .replace("\"", "\\\"")
+
+val releaseKeystorePath = (project.findProperty("RUSH_KEYSTORE_PATH") as? String)?.trim()
+    ?: System.getenv("RUSH_KEYSTORE_PATH")?.trim()
+val releaseKeystorePassword = (project.findProperty("RUSH_KEYSTORE_PASSWORD") as? String)
+    ?: System.getenv("RUSH_KEYSTORE_PASSWORD")
+val releaseKeyAlias = (project.findProperty("RUSH_KEY_ALIAS") as? String)?.trim()
+    ?: System.getenv("RUSH_KEY_ALIAS")?.trim()
+val releaseKeyPassword = (project.findProperty("RUSH_KEY_PASSWORD") as? String)
+    ?: System.getenv("RUSH_KEY_PASSWORD")
+
+val resolvedReleaseKeystore = releaseKeystorePath
+    ?.takeIf { it.isNotEmpty() }
+    ?.let { raw ->
+        val appRelative = file(raw)
+        if (appRelative.exists()) appRelative else rootProject.file(raw)
+    }
+    ?.takeIf { it.exists() }
+
 android {
     namespace = "com.rush.flashcards"
     compileSdk = 35
@@ -14,8 +41,11 @@ android {
         applicationId = "com.rush.flashcards"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0-phase2"
+        versionCode = rushVersionCodeProp
+        versionName = rushVersionNameProp
+
+        buildConfigField("String", "UPDATE_METADATA_URL", "\"$rushUpdateMetadataUrl\"")
+        buildConfigField("String", "UPDATES_REPO_SLUG", "\"ivaolivarihs-ops/RUSH-Updates\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -27,6 +57,21 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        if (
+            resolvedReleaseKeystore != null &&
+            !releaseKeystorePassword.isNullOrEmpty() &&
+            !releaseKeyAlias.isNullOrEmpty() &&
+            !releaseKeyPassword.isNullOrEmpty()
+        ) {
+            create("release") {
+                storeFile = resolvedReleaseKeystore
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
     }
 
     buildTypes {
@@ -34,7 +79,10 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            isMinifyEnabled = false
+            // Single universal R8-shrunk release APK (no ABI splits)
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -76,6 +124,7 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)

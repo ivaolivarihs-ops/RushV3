@@ -59,10 +59,18 @@ import com.rush.flashcards.data.drive.SyncState
 import kotlin.math.roundToInt
 import com.rush.flashcards.data.drive.DriveBackupStatus
 import com.rush.flashcards.data.drive.GoogleDriveLinkParser
+import com.rush.flashcards.data.update.AppUpdateErrorKind
+import com.rush.flashcards.data.update.AppUpdateStatus
+import com.rush.flashcards.data.update.AppUpdateUiState
 import java.text.DateFormat
 import java.util.Date
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VerifiedUser
 import com.rush.flashcards.domain.GuideCatalog
 import com.rush.flashcards.domain.GuideDefinition
 import com.rush.flashcards.domain.GuideTargets
@@ -88,7 +96,13 @@ fun SettingsScreen(
     onCancelRestoreConflict: () -> Unit,
     completedGuideIds: Set<String> = emptySet(),
     onStartGuide: (String) -> Unit = {},
-    onResetGuideProgress: () -> Unit = {}
+    onResetGuideProgress: () -> Unit = {},
+    appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    onCheckForAppUpdates: () -> Unit = {},
+    onDownloadAppUpdate: () -> Unit = {},
+    onInstallAppUpdate: () -> Unit = {},
+    onOpenUnknownSourcesSettings: () -> Unit = {},
+    onClearAppUpdateError: () -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
     var folderLinkInput by remember(driveStatus.folderUrl) {
@@ -847,6 +861,15 @@ fun SettingsScreen(
             }
         }
 
+        AppUpdatesSectionCard(
+            state = appUpdateState,
+            onCheckForUpdates = onCheckForAppUpdates,
+            onDownloadUpdate = onDownloadAppUpdate,
+            onInstallUpdate = onInstallAppUpdate,
+            onOpenUnknownSourcesSettings = onOpenUnknownSourcesSettings,
+            onClearError = onClearAppUpdateError
+        )
+
         GuidesSectionCard(
             completedGuideIds = completedGuideIds,
             onStartGuide = onStartGuide,
@@ -1301,6 +1324,547 @@ private fun InteractiveGuideRow(
                     )
                     Spacer(Modifier.width(2.dp))
                     Text("Start", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppUpdatesSectionCard(
+    state: AppUpdateUiState,
+    onCheckForUpdates: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onOpenUnknownSourcesSettings: () -> Unit,
+    onClearError: () -> Unit
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(state.hasAvailableUpdateNotification, state.status) {
+        if (state.hasAvailableUpdateNotification || state.status != AppUpdateStatus.IDLE_UP_TO_DATE) {
+            expanded = true
+        }
+    }
+
+    val notificationRed = Color(0xFFD32F2F)
+    val verifiedGreen = Color(0xFF16A34A)
+    val headerSubtitle = when (state.status) {
+        AppUpdateStatus.CHECKING -> "Checking for updates..."
+        AppUpdateStatus.UPDATE_AVAILABLE -> "v${state.latestMetadata?.versionName.orEmpty()} available"
+        AppUpdateStatus.DOWNLOADING -> {
+            val pct = state.downloadProgress?.let { "${(it * 100).roundToInt()}%" } ?: "downloading"
+            "Downloading update ($pct)..."
+        }
+        AppUpdateStatus.VERIFYING -> "Verifying APK checksum & signature..."
+        AppUpdateStatus.READY_TO_INSTALL -> "v${state.latestMetadata?.versionName.orEmpty()} verified & ready to install"
+        AppUpdateStatus.INSTALL_INITIATED -> "Installer opened — finish installation"
+        AppUpdateStatus.UPDATE_INSTALLED -> "Updated to v${state.installedVersionName}"
+        AppUpdateStatus.FAILED -> state.errorMessage ?: "Update failed"
+        AppUpdateStatus.IDLE_UP_TO_DATE -> "You're using the latest version of RUSH."
+    }
+
+    RushModernCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        Icon(
+                            imageVector = when (state.status) {
+                                AppUpdateStatus.READY_TO_INSTALL,
+                                AppUpdateStatus.UPDATE_INSTALLED -> Icons.Rounded.VerifiedUser
+                                AppUpdateStatus.FAILED -> Icons.Rounded.ErrorOutline
+                                else -> Icons.Rounded.SystemUpdate
+                            },
+                            contentDescription = null,
+                            tint = when {
+                                state.status == AppUpdateStatus.FAILED -> MaterialTheme.colorScheme.error
+                                state.status == AppUpdateStatus.READY_TO_INSTALL ||
+                                    state.status == AppUpdateStatus.UPDATE_INSTALLED -> verifiedGreen
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                        )
+                        if (state.hasAvailableUpdateNotification) {
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = 3.dp, y = (-2).dp)
+                                    .size(8.dp)
+                                    .background(notificationRed, CircleShape)
+                            )
+                        }
+                    }
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "App Updates",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (state.hasAvailableUpdateNotification) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .background(notificationRed, CircleShape)
+                                )
+                            }
+                        }
+                        Text(
+                            text = headerSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when (state.status) {
+                                AppUpdateStatus.FAILED -> MaterialTheme.colorScheme.error
+                                AppUpdateStatus.UPDATE_AVAILABLE,
+                                AppUpdateStatus.READY_TO_INSTALL -> MaterialTheme.colorScheme.primary
+                                AppUpdateStatus.UPDATE_INSTALLED -> verifiedGreen
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+
+                SettingsExpandToggleButton(
+                    expanded = expanded,
+                    collapsedLabel = if (state.hasAvailableUpdateNotification) "Update" else "Details",
+                    expandedLabel = "Hide",
+                    onClick = { expanded = !expanded }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+                exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(140))
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RushGlassSubSurface(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Installed Version",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "v${state.installedVersionName} (Build ${state.installedVersionCode})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Last Checked",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = state.lastCheckedAtMs?.let { formatTimestamp(it) } ?: "Not checked yet",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    val meta = state.latestMetadata
+                    if (state.isUpdateAvailable && meta != null) {
+                        RushGlassSubSurface(
+                            highlighted = true,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "RUSH v${meta.versionName} (Build ${meta.versionCode})",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (meta.releaseDate.isNotBlank()) {
+                                            Text(
+                                                text = "Released ${meta.releaseDate}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (meta.mandatoryUpdate) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.errorContainer,
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Required",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (meta.releaseNotes.isNotEmpty()) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    Text(
+                                        text = "What's New",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        meta.releaseNotes.forEach { note ->
+                                            Text(
+                                                text = "• $note",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Security,
+                                        contentDescription = null,
+                                        tint = verifiedGreen,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Verified by SHA-256 checksum & release signing certificate.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    when (state.status) {
+                        AppUpdateStatus.CHECKING -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = "Checking GitHub Releases for new versions...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        AppUpdateStatus.DOWNLOADING -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val progress = state.downloadProgress
+                                if (progress != null) {
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(4.dp))
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "${formatSize(state.downloadedBytes)} / ${formatSize(state.totalBytes)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "${(progress * 100).roundToInt()}%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(4.dp))
+                                    )
+                                    Text(
+                                        text = if (state.downloadedBytes > 0L) {
+                                            "Downloaded ${formatSize(state.downloadedBytes)}..."
+                                        } else {
+                                            "Starting download..."
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        AppUpdateStatus.VERIFYING -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = "Verifying APK integrity, package ID, and release signature...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        AppUpdateStatus.UPDATE_INSTALLED -> {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = verifiedGreen.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, verifiedGreen.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = verifiedGreen,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "RUSH updated cleanly to v${state.installedVersionName} while keeping all your decks, notes, and FSRS history intact.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+
+                        AppUpdateStatus.INSTALL_INITIATED -> {
+                            Text(
+                                text = "Android package installer opened. Confirm the prompt to complete updating RUSH.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        AppUpdateStatus.IDLE_UP_TO_DATE -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = verifiedGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "You're using the latest version of RUSH.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        else -> Unit
+                    }
+
+                    if (state.errorMessage != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = state.errorMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (state.errorKind == AppUpdateErrorKind.INSTALL_PERMISSION_REQUIRED) {
+                                    FilledTonalButton(
+                                        onClick = onOpenUnknownSourcesSettings,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Settings,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Allow App Installs in Settings")
+                                    }
+                                } else {
+                                    TextButton(
+                                        onClick = onClearError,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.align(Alignment.End)
+                                    ) {
+                                        Text("Dismiss")
+                                    }
+                                }
+                            }
+                        }
+                    } else if (state.needsUnknownSourcesPermission && state.status == AppUpdateStatus.READY_TO_INSTALL) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Text(
+                                    text = "Android requires \"Install unknown apps\" permission for RUSH before opening the update installer.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                OutlinedButton(
+                                    onClick = onOpenUnknownSourcesSettings,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Open Install Permission Settings")
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = onCheckForUpdates,
+                            enabled = state.status != AppUpdateStatus.CHECKING &&
+                                state.status != AppUpdateStatus.DOWNLOADING &&
+                                state.status != AppUpdateStatus.VERIFYING,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (state.status == AppUpdateStatus.CHECKING) "Checking..." else "Check Updates")
+                        }
+
+                        when {
+                            state.status == AppUpdateStatus.READY_TO_INSTALL ||
+                                state.status == AppUpdateStatus.INSTALL_INITIATED -> {
+                                Button(
+                                    onClick = onInstallUpdate,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VerifiedUser,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (state.status == AppUpdateStatus.INSTALL_INITIATED) {
+                                            "Reopen Installer"
+                                        } else {
+                                            "Install Update"
+                                        }
+                                    )
+                                }
+                            }
+
+                            state.isUpdateAvailable &&
+                                state.status != AppUpdateStatus.DOWNLOADING &&
+                                state.status != AppUpdateStatus.VERIFYING -> {
+                                Button(
+                                    onClick = onDownloadUpdate,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (state.status == AppUpdateStatus.FAILED) {
+                                            "Retry Download"
+                                        } else {
+                                            "Download Update"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

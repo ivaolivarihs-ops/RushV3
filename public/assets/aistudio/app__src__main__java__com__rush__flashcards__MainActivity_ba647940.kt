@@ -48,6 +48,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
 import com.rush.flashcards.data.drive.SyncState
 import com.rush.flashcards.data.export.ExportFormat
+import com.rush.flashcards.data.update.AppUpdateInstallLaunch
 import java.text.DateFormat
 import java.util.Date
 import com.rush.flashcards.data.local.entity.CardEntity
@@ -68,6 +69,9 @@ import com.rush.flashcards.ui.theme.RushTheme
 import com.rush.flashcards.ui.theme.RushThemePreferences
 import com.rush.flashcards.ui.theme.colorSchemeFor
 import kotlinx.coroutines.launch
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.rush.flashcards.domain.GuideTargets
 import com.rush.flashcards.ui.components.RushDialog
 import com.rush.flashcards.ui.guide.GuideController
@@ -141,13 +145,43 @@ fun RushAppShell(vm: RushViewModel) {
     val canUndo by vm.canUndo.collectAsState()
     val canRedo by vm.canRedo.collectAsState()
     val driveStatus by vm.driveBackupStatus.collectAsState()
+    val appUpdateState by vm.appUpdateState.collectAsState()
     val homeDiagnosticState by vm.homeDiagnosticState.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val guideController = remember {
         GuideController(
             onGuideCompleted = { completedId ->
                 vm.markGuideCompleted(completedId)
             }
         )
+    }
+
+    LaunchedEffect(Unit) {
+        vm.checkForAppUpdates(force = false)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.onAppResumedForUpdates()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val appUpdateInstallLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        vm.onAppUpdateInstallerResult(result.resultCode)
+    }
+
+    val unknownSourcesSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        vm.onAppResumedForUpdates()
     }
 
     val googleAccountLauncher = rememberLauncherForActivityResult(
@@ -306,9 +340,21 @@ fun RushAppShell(vm: RushViewModel) {
                 Spacer(Modifier.height(8.dp))
                 drawerItems.forEach { (route, label, icon) ->
                     val drawerGuideTarget = GuideTargets.drawerTargetFor(route)
+                    val showSettingsUpdateBadge = route == RushRoutes.SETTINGS && appUpdateState.hasAvailableUpdateNotification
                     NavigationDrawerItem(
                         icon = { Icon(icon, contentDescription = null) },
                         label = { Text(label) },
+                        badge = if (showSettingsUpdateBadge) {
+                            {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .background(Color(0xFFD32F2F), CircleShape)
+                                )
+                            }
+                        } else {
+                            null
+                        },
                         selected = currentRoute == route,
                         shape = RoundedCornerShape(14.dp),
                         colors = NavigationDrawerItemDefaults.colors(
@@ -378,7 +424,18 @@ fun RushAppShell(vm: RushViewModel) {
                                 onClick = { scope.launch { drawerState.open() } },
                                 modifier = Modifier.guideTarget(GuideTargets.TOP_MENU)
                             ) {
-                                Icon(Icons.Rounded.Menu, contentDescription = "Menu")
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Menu, contentDescription = "Menu")
+                                    if (appUpdateState.hasAvailableUpdateNotification) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .offset(x = 2.dp, y = (-2).dp)
+                                                .size(8.dp)
+                                                .background(Color(0xFFD32F2F), CircleShape)
+                                        )
+                                    }
+                                }
                             }
                         },
                         actions = {
@@ -753,7 +810,25 @@ fun RushAppShell(vm: RushViewModel) {
                         onCancelRestoreConflict = vm::cancelGoogleDriveRestore,
                         completedGuideIds = completedGuideIds,
                         onStartGuide = guideController::startGuide,
-                        onResetGuideProgress = vm::resetGuideProgress
+                        onResetGuideProgress = vm::resetGuideProgress,
+                        appUpdateState = appUpdateState,
+                        onCheckForAppUpdates = { vm.checkForAppUpdates(force = true) },
+                        onDownloadAppUpdate = vm::downloadAppUpdate,
+                        onInstallAppUpdate = {
+                            when (val launch = vm.prepareInstallAppUpdate()) {
+                                is AppUpdateInstallLaunch.Ready -> {
+                                    appUpdateInstallLauncher.launch(launch.intent)
+                                }
+                                is AppUpdateInstallLaunch.NeedsPermission -> {
+                                    unknownSourcesSettingsLauncher.launch(launch.settingsIntent)
+                                }
+                                is AppUpdateInstallLaunch.Failed -> Unit
+                            }
+                        },
+                        onOpenUnknownSourcesSettings = {
+                            unknownSourcesSettingsLauncher.launch(vm.createUnknownSourcesSettingsIntent())
+                        },
+                        onClearAppUpdateError = vm::clearAppUpdateError
                     )
                 }
                 composable(RushRoutes.SEARCH) {

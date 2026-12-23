@@ -6,6 +6,8 @@ import com.rush.flashcards.data.local.CardImageStorage
 import com.rush.flashcards.data.local.NoteAttachmentStorage
 import com.rush.flashcards.data.local.RushDatabase
 import com.rush.flashcards.data.repository.RushRepository
+import com.rush.flashcards.data.update.AppUpdateCheckWorker
+import com.rush.flashcards.data.update.AppUpdateManager
 
 class RushApplication : Application() {
     val database: RushDatabase by lazy { RushDatabase.getInstance(this) }
@@ -29,10 +31,14 @@ class RushApplication : Application() {
             cacheDir = cacheDir
         )
     }
+    val appUpdateManager: AppUpdateManager by lazy {
+        AppUpdateManager(context = applicationContext)
+    }
 
     override fun onCreate() {
         super.onCreate()
         // Ensure offline-first mutation & connectivity listeners are registered on app launch
         driveBackupCoordinator
+        AppUpdateCheckWorker.schedulePeriodic(applicationContext)
     }
 }
