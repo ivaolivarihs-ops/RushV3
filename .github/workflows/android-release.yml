@@ -489,6 +489,7 @@ jobs:
         run: |
           gh release create "${{ steps.version.outputs.release_tag }}" \
             "${{ steps.verify_apk.outputs.apk_path }}" \
+            "${{ steps.metadata.outputs.update_json_path }}" \
             --repo "${UPDATES_REPO}" \
             --title "RUSH v${{ steps.version.outputs.version_name }}" \
             --notes-file "${{ steps.metadata.outputs.notes_md_path }}"

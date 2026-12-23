@@ -28,11 +28,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.Inet4Address
 import java.util.concurrent.TimeUnit
 
 sealed interface AppUpdateInstallLaunch {
@@ -60,9 +62,13 @@ class AppUpdateManager(
         private const val UPDATES_SUBDIR = "updates"
 
         private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .dns { hostname ->
+                Dns.SYSTEM.lookup(hostname).sortedBy { if (it is Inet4Address) 0 else 1 }
+            }
+            .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.MINUTES)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -196,44 +202,65 @@ class AppUpdateManager(
                     }
                 }
 
-                val request = Request.Builder()
-                    .url(metadataUrl)
-                    .cacheControl(CacheControl.FORCE_NETWORK)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "RUSH-Android/$installedVersionName ($installedVersionCode)")
-                    .get()
+                val metadataClient = client.newBuilder()
+                    .connectTimeout(12, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
+                    .callTimeout(25, TimeUnit.SECONDS)
                     .build()
 
-                val responseBody = try {
-                    client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            val msg = if (response.code == 404) {
-                                "No published RUSH release found yet (HTTP 404). Create ivaolivarihs-ops/RUSH-Updates and run the release workflow to publish update.json."
-                            } else {
-                                "Update server returned HTTP ${response.code}. Please try again later."
-                            }
-                            if (force) {
-                                _state.update {
-                                    it.copy(
-                                        status = if (it.isUpdateAvailable) AppUpdateStatus.UPDATE_AVAILABLE else AppUpdateStatus.FAILED,
-                                        errorKind = AppUpdateErrorKind.SERVER_UNAVAILABLE,
-                                        errorMessage = msg
-                                    )
+                val endpoints = buildList {
+                    add(metadataUrl to "application/json")
+                    val repoSlug = BuildConfig.UPDATES_REPO_SLUG.trim('/')
+                    if (repoSlug.isNotEmpty() && metadataUrl == BuildConfig.UPDATE_METADATA_URL) {
+                        add("https://github.com/$repoSlug/releases/latest/download/update.json" to "application/json")
+                        add("https://api.github.com/repos/$repoSlug/contents/update.json" to "application/vnd.github.raw+json")
+                    }
+                }
+
+                var fetchedBody: String? = null
+                var lastHttpCode: Int? = null
+                var lastIoError: IOException? = null
+
+                for ((endpointUrl, acceptHeader) in endpoints) {
+                    val request = Request.Builder()
+                        .url(endpointUrl)
+                        .cacheControl(CacheControl.FORCE_NETWORK)
+                        .header("Accept", acceptHeader)
+                        .header("User-Agent", "RUSH-Android/$installedVersionName ($installedVersionCode)")
+                        .get()
+                        .build()
+                    try {
+                        metadataClient.newCall(request).execute().use { response ->
+                            if (response.isSuccessful) {
+                                val candidate = response.body?.string().orEmpty()
+                                if (candidate.isNotBlank()) {
+                                    fetchedBody = candidate
                                 }
                             } else {
-                                _state.update { previousState }
+                                lastHttpCode = response.code
                             }
-                            return@withLock _state.value
                         }
-                        response.body?.string().orEmpty()
+                    } catch (e: IOException) {
+                        lastIoError = e
                     }
-                } catch (e: IOException) {
+                    if (fetchedBody != null) break
+                }
+
+                if (fetchedBody == null) {
                     if (force) {
+                        val msg = when {
+                            lastHttpCode == 404 ->
+                                "No published RUSH release found yet (HTTP 404). Create ${BuildConfig.UPDATES_REPO_SLUG} and run the release workflow to publish update.json."
+                            lastHttpCode != null ->
+                                "Update server returned HTTP $lastHttpCode. Please try again later."
+                            else ->
+                                "Could not reach GitHub update server: ${lastIoError?.localizedMessage ?: "connection timed out"}."
+                        }
                         _state.update {
                             it.copy(
                                 status = if (it.isUpdateAvailable) AppUpdateStatus.UPDATE_AVAILABLE else AppUpdateStatus.FAILED,
                                 errorKind = AppUpdateErrorKind.SERVER_UNAVAILABLE,
-                                errorMessage = "Could not reach GitHub update server: ${e.localizedMessage ?: "network error"}."
+                                errorMessage = msg
                             )
                         }
                     } else {
@@ -241,6 +268,8 @@ class AppUpdateManager(
                     }
                     return@withLock _state.value
                 }
+
+                val responseBody = fetchedBody.orEmpty()
 
                 when (
                     val outcome = AppUpdateValidator.parseAndValidateMetadata(
