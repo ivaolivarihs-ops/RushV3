@@ -87,6 +87,7 @@ fun CategoriesScreen(
         }
     }
     val isDeckSelectionMode = !isMoveModeActive && selectedCategoryId != null && selectedDeckIds.isNotEmpty()
+    val catDeckRows = remember(selectedCategoryDecks) { selectedCategoryDecks.chunked(2) }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -191,7 +192,6 @@ fun CategoriesScreen(
                             }
                         }
                     }
-                    val catDeckRows = remember(selectedCategoryDecks) { selectedCategoryDecks.chunked(2) }
                     items(
                         count = catDeckRows.size,
                         key = { rowIdx -> catDeckRows[rowIdx].joinToString("_") { it.deck.id } }
