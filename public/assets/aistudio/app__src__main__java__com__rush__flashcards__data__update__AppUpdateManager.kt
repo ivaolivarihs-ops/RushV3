@@ -184,13 +184,16 @@ class AppUpdateManager(
                     return@withLock _state.value
                 }
 
-                _state.update {
-                    it.copy(
-                        status = AppUpdateStatus.CHECKING,
-                        errorKind = AppUpdateErrorKind.NONE,
-                        errorMessage = null,
-                        needsUnknownSourcesPermission = !canInstallUnknownApps()
-                    )
+                val previousState = _state.value
+                if (force) {
+                    _state.update {
+                        it.copy(
+                            status = AppUpdateStatus.CHECKING,
+                            errorKind = AppUpdateErrorKind.NONE,
+                            errorMessage = null,
+                            needsUnknownSourcesPermission = !canInstallUnknownApps()
+                        )
+                    }
                 }
 
                 val request = Request.Builder()
@@ -204,31 +207,28 @@ class AppUpdateManager(
                 val responseBody = try {
                     client.newCall(request).execute().use { response ->
                         if (!response.isSuccessful) {
-                            val kind = if (response.code == 404) {
-                                AppUpdateErrorKind.SERVER_UNAVAILABLE
-                            } else {
-                                AppUpdateErrorKind.SERVER_UNAVAILABLE
-                            }
                             val msg = if (response.code == 404) {
-                                "Update metadata has not been published yet or could not be found (HTTP 404)."
+                                "No published RUSH release found yet (HTTP 404). Create ivaolivarihs-ops/RUSH-Updates and run the release workflow to publish update.json."
                             } else {
                                 "Update server returned HTTP ${response.code}. Please try again later."
                             }
-                            if (force || !_state.value.isUpdateAvailable) {
+                            if (force) {
                                 _state.update {
                                     it.copy(
                                         status = if (it.isUpdateAvailable) AppUpdateStatus.UPDATE_AVAILABLE else AppUpdateStatus.FAILED,
-                                        errorKind = kind,
+                                        errorKind = AppUpdateErrorKind.SERVER_UNAVAILABLE,
                                         errorMessage = msg
                                     )
                                 }
+                            } else {
+                                _state.update { previousState }
                             }
                             return@withLock _state.value
                         }
                         response.body?.string().orEmpty()
                     }
                 } catch (e: IOException) {
-                    if (force || !_state.value.isUpdateAvailable) {
+                    if (force) {
                         _state.update {
                             it.copy(
                                 status = if (it.isUpdateAvailable) AppUpdateStatus.UPDATE_AVAILABLE else AppUpdateStatus.FAILED,
@@ -236,6 +236,8 @@ class AppUpdateManager(
                                 errorMessage = "Could not reach GitHub update server: ${e.localizedMessage ?: "network error"}."
                             )
                         }
+                    } else {
+                        _state.update { previousState }
                     }
                     return@withLock _state.value
                 }
