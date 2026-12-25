@@ -35,6 +35,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 sealed interface AppUpdateInstallLaunch {
@@ -62,9 +63,10 @@ class AppUpdateManager(
         private const val UPDATES_SUBDIR = "updates"
 
         private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .dns { hostname ->
-                Dns.SYSTEM.lookup(hostname).sortedBy { if (it is Inet4Address) 0 else 1 }
-            }
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    Dns.SYSTEM.lookup(hostname).sortedBy { if (it is Inet4Address) 0 else 1 }
+            })
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.MINUTES)
