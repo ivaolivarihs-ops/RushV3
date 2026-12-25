@@ -269,17 +269,167 @@ class RushRepository(
         return result.groupBy { it.cardId }
     }
 
+    suspend fun loadReconciledCategorizationMetadata(): HierarchicalCategorizationMetadataDto = withContext(Dispatchers.Default) {
+        val decks = deckDao.getAllOnce()
+        val cards = cardDao.getAllOnce()
+        val categories = categoryDao.getAllOnce()
+        val storedRaw = settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+        val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
+        val reconciled = HierarchyCategorizer.reconcileMetadata(
+            decks = decks,
+            cards = cards,
+            categories = categories,
+            existing = stored
+        )
+        val encoded = HierarchyCategorizer.encodeMetadata(reconciled)
+        if (stored == null || stored.records.keys != reconciled.records.keys) {
+            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
+        }
+        reconciled
+    }
+
+    suspend fun confirmDeckHierarchy(deckId: String): HierarchicalCategorizationMetadataDto = withContext(Dispatchers.Default) {
+        val decks = deckDao.getAllOnce()
+        val cards = cardDao.getAllOnce()
+        val categories = categoryDao.getAllOnce()
+        val stored = HierarchyCategorizer.decodeMetadata(settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY))
+        val updated = HierarchyCategorizer.confirmDeckCategorization(
+            existing = stored,
+            decks = decks,
+            cards = cards,
+            categories = categories,
+            deckId = deckId
+        )
+        settingsDao.set(
+            AppSettingsEntity(
+                HierarchyCategorizer.SETTINGS_METADATA_KEY,
+                HierarchyCategorizer.encodeMetadata(updated)
+            )
+        )
+        updated
+    }
+
+    suspend fun setManualDeckHierarchy(
+        deckId: String,
+        assignedLevel: HierarchyLevel,
+        customNodeNames: Map<HierarchyLevel, String> = emptyMap()
+    ): HierarchicalCategorizationMetadataDto = withContext(Dispatchers.Default) {
+        val decks = deckDao.getAllOnce()
+        val cards = cardDao.getAllOnce()
+        val categories = categoryDao.getAllOnce()
+        val stored = HierarchyCategorizer.decodeMetadata(settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY))
+        val updated = HierarchyCategorizer.setManualDeckCategorization(
+            existing = stored,
+            decks = decks,
+            cards = cards,
+            categories = categories,
+            deckId = deckId,
+            assignedLevel = assignedLevel,
+            customNodeNames = customNodeNames
+        )
+        settingsDao.set(
+            AppSettingsEntity(
+                HierarchyCategorizer.SETTINGS_METADATA_KEY,
+                HierarchyCategorizer.encodeMetadata(updated)
+            )
+        )
+        updated
+    }
+
+    suspend fun resetDeckHierarchyToAuto(deckId: String): HierarchicalCategorizationMetadataDto = withContext(Dispatchers.Default) {
+        val decks = deckDao.getAllOnce()
+        val cards = cardDao.getAllOnce()
+        val categories = categoryDao.getAllOnce()
+        val stored = HierarchyCategorizer.decodeMetadata(settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY))
+        val updated = HierarchyCategorizer.resetDeckCategorizationToAuto(
+            existing = stored,
+            decks = decks,
+            cards = cards,
+            categories = categories,
+            deckId = deckId
+        )
+        settingsDao.set(
+            AppSettingsEntity(
+                HierarchyCategorizer.SETTINGS_METADATA_KEY,
+                HierarchyCategorizer.encodeMetadata(updated)
+            )
+        )
+        updated
+    }
+
+    suspend fun redetectUnconfirmedHierarchies(): HierarchicalCategorizationMetadataDto = withContext(Dispatchers.Default) {
+        val decks = deckDao.getAllOnce()
+        val cards = cardDao.getAllOnce()
+        val categories = categoryDao.getAllOnce()
+        val stored = HierarchyCategorizer.decodeMetadata(settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY))
+        val updated = HierarchyCategorizer.redetectUnconfirmed(
+            existing = stored,
+            decks = decks,
+            cards = cards,
+            categories = categories
+        )
+        settingsDao.set(
+            AppSettingsEntity(
+                HierarchyCategorizer.SETTINGS_METADATA_KEY,
+                HierarchyCategorizer.encodeMetadata(updated)
+            )
+        )
+        updated
+    }
+
+    private suspend fun persistRestoredCategorizationInTransaction(
+        incoming: HierarchicalCategorizationMetadataDto?,
+        categoryIdRemap: Map<String, String>,
+        replaceExisting: Boolean
+    ) {
+        val currentStored = if (replaceExisting) {
+            null
+        } else {
+            HierarchyCategorizer.decodeMetadata(settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY))
+        }
+        val remappedIncoming = HierarchyCategorizer.remapForImport(incoming, categoryIdRemap)
+        val merged = HierarchyCategorizer.mergeForRestore(
+            existing = currentStored,
+            incoming = remappedIncoming,
+            replaceExisting = replaceExisting
+        )
+        val reconciled = HierarchyCategorizer.reconcileMetadata(
+            decks = deckDao.getAllOnce(),
+            cards = cardDao.getAllOnce(),
+            categories = categoryDao.getAllOnce(),
+            existing = merged
+        )
+        settingsDao.set(
+            AppSettingsEntity(
+                HierarchyCategorizer.SETTINGS_METADATA_KEY,
+                HierarchyCategorizer.encodeMetadata(reconciled)
+            )
+        )
+    }
+
     suspend fun loadAnalyticsDashboard(): StudyAnalyticsDashboard = withContext(Dispatchers.Default) {
         val decks = deckDao.getAllOnce()
         val cards = cardDao.getAllOnce()
         val history = historyDao.getAllOnce()
         val categories = categoryDao.getAllOnce()
-        AnalyticsEngine.buildDashboard(
+        val storedRaw = settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+        val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
+        val dashboard = AnalyticsEngine.buildDashboard(
             decks = decks,
             cards = cards,
             history = history,
-            categories = categories
+            categories = categories,
+            categorizationMetadata = stored
         )
+        if (stored == null || stored.records.keys != dashboard.categorizationMetadata.records.keys) {
+            settingsDao.set(
+                AppSettingsEntity(
+                    HierarchyCategorizer.SETTINGS_METADATA_KEY,
+                    HierarchyCategorizer.encodeMetadata(dashboard.categorizationMetadata)
+                )
+            )
+        }
+        dashboard
     }
 
     suspend fun loadDeckDetailAnalytics(deckId: String): DeckDetailAnalytics? = withContext(Dispatchers.Default) {
@@ -2795,6 +2945,10 @@ class RushRepository(
                 cramSessionDao.getAllQuestionStatesOnce().filter { it.sessionId in scopedCramSessionIds }
             } else emptyList()
 
+            val scopedCategorization = HierarchyCategorizer.filterForDecks(
+                loadReconciledCategorizationMetadata(),
+                targetDecks.map { it.id }.toSet()
+            )
             val payload = ApkjPayload(
                 categories = scopedCategories,
                 decks = targetDecks,
@@ -2807,7 +2961,8 @@ class RushRepository(
                 deckNotes = scopedNotes,
                 cramSessions = scopedCramSessions,
                 cramQuestionStates = scopedCramStates,
-                fsrsParameterSets = getParameterSetsForExport()
+                fsrsParameterSets = getParameterSetsForExport(),
+                categorizationMetadata = scopedCategorization
             )
             val manifest = backupManager.writeArchive(
                 payload = payload,
@@ -2892,6 +3047,7 @@ class RushRepository(
     }
 
     suspend fun exportAllToApkj(outputStream: OutputStream): ApkjManifest {
+        val fullCategorization = loadReconciledCategorizationMetadata()
         val payload = ApkjPayload(
             categories = categoryDao.getAllOnce(),
             decks = deckDao.getAllOnce(),
@@ -2904,7 +3060,8 @@ class RushRepository(
             deckNotes = noteDao.getAllOnce(),
             cramSessions = cramSessionDao.getAllSessionsOnce(),
             cramQuestionStates = cramSessionDao.getAllQuestionStatesOnce(),
-            fsrsParameterSets = getParameterSetsForExport()
+            fsrsParameterSets = getParameterSetsForExport(),
+            categorizationMetadata = fullCategorization
         )
         return backupManager.writeArchive(payload, ExportScope.FULL, outputStream, imageStorage, noteAttachmentStorage)
     }
@@ -2930,6 +3087,10 @@ class RushRepository(
         }
         val categories = allCats.filter { it.id in catIds }
         val cardIds = cards.map { it.id }.toSet()
+        val scopedCategorization = HierarchyCategorizer.filterForDecks(
+            loadReconciledCategorizationMetadata(),
+            decks.map { it.id }.toSet()
+        )
         val payload = ApkjPayload(
             categories = categories,
             decks = decks,
@@ -2938,7 +3099,8 @@ class RushRepository(
             reviewHistory = historyDao.getByDeckIdsOnce(idList),
             settings = emptyList(),
             deckNotes = noteDao.getByDeckIdsOnce(idList),
-            fsrsParameterSets = getParameterSetsForExport()
+            fsrsParameterSets = getParameterSetsForExport(),
+            categorizationMetadata = scopedCategorization
         )
         return backupManager.writeArchive(payload, ExportScope.SELECTED_DECKS, outputStream, imageStorage, noteAttachmentStorage)
     }
@@ -3050,6 +3212,11 @@ class RushRepository(
                 mergeCramSessionsInTransaction(scoped.cramSessions, scoped.cramQuestionStates)
             }
             mergeFsrsParameterSetsInTransaction(scoped.fsrsParameterSets)
+            persistRestoredCategorizationInTransaction(
+                incoming = scoped.categorizationMetadata,
+                categoryIdRemap = catMerge.idRemap,
+                replaceExisting = false
+            )
 
             ApkjRestoreSummary(
                 decksAdded = newDecks.size,
@@ -3277,6 +3444,7 @@ class RushRepository(
         val cramQuestionStates = cramSessionDao.getAllQuestionStatesOnce()
         val fsrsParameterSets = getParameterSetsForExport()
 
+        val categorizationMetadata = loadReconciledCategorizationMetadata()
         val payload = RushSyncPayload(
             categories = categories,
             decks = decks,
@@ -3290,7 +3458,8 @@ class RushRepository(
             deckNotes = deckNotes,
             cramSessions = cramSessions,
             cramQuestionStates = cramQuestionStates,
-            fsrsParameterSets = fsrsParameterSets
+            fsrsParameterSets = fsrsParameterSets,
+            categorizationMetadata = categorizationMetadata
         )
         val apkjPayload = ApkjPayload(
             categories = categories,
@@ -3305,7 +3474,8 @@ class RushRepository(
             cramSessions = cramSessions,
             cramQuestionStates = cramQuestionStates,
             activityLogs = activityLogs,
-            fsrsParameterSets = fsrsParameterSets
+            fsrsParameterSets = fsrsParameterSets,
+            categorizationMetadata = categorizationMetadata
         )
         val tempRush = File(targetRushFile.parentFile ?: dir, "${targetRushFile.name}.tmp")
         val manifest = java.io.BufferedOutputStream(FileOutputStream(tempRush), 65_536).use { fos ->
@@ -3391,6 +3561,7 @@ class RushRepository(
         val cramQuestionStates = cramSessionDao.getAllQuestionStatesOnce()
         val fsrsParameterSets = getParameterSetsForExport()
 
+        val categorizationMetadata = loadReconciledCategorizationMetadata()
         val payload = RushSyncPayload(
             categories = categories,
             decks = decks,
@@ -3404,7 +3575,8 @@ class RushRepository(
             deckNotes = deckNotes,
             cramSessions = cramSessions,
             cramQuestionStates = cramQuestionStates,
-            fsrsParameterSets = fsrsParameterSets
+            fsrsParameterSets = fsrsParameterSets,
+            categorizationMetadata = categorizationMetadata
         )
         val payloadSha = RushSyncMetadata.computePayloadSha256(payload)
         val embeddedMeta = RushSyncMetadata(
@@ -3697,6 +3869,11 @@ class RushRepository(
                     payload.cramQuestionStates.chunked(500).forEach { cramSessionDao.upsertQuestionStates(it) }
                 }
                 mergeFsrsParameterSetsInTransaction(payload.fsrsParameterSets)
+                persistRestoredCategorizationInTransaction(
+                    incoming = payload.categorizationMetadata,
+                    categoryIdRemap = emptyMap(),
+                    replaceExisting = true
+                )
 
                 ApkjRestoreSummary(
                     decksAdded = payload.decks.size,
@@ -3799,6 +3976,11 @@ class RushRepository(
                 )
                 mergeCramSessionsInTransaction(payload.cramSessions, payload.cramQuestionStates)
                 mergeFsrsParameterSetsInTransaction(payload.fsrsParameterSets)
+                persistRestoredCategorizationInTransaction(
+                    incoming = payload.categorizationMetadata,
+                    categoryIdRemap = catMerge.idRemap,
+                    replaceExisting = false
+                )
 
                 ApkjRestoreSummary(
                     decksAdded = decksToInsert.size,
@@ -3817,6 +3999,7 @@ class RushRepository(
 
     suspend fun exportAllToApkjFile(targetFile: File): ApkjManifest {
         val tempFile = File(targetFile.parentFile ?: cacheDir, "${targetFile.name}.tmp")
+        val categorizationMetadata = loadReconciledCategorizationMetadata()
         val payload = ApkjPayload(
             categories = categoryDao.getAllOnce(),
             decks = deckDao.getAllOnce(),
@@ -3829,7 +4012,8 @@ class RushRepository(
             deckNotes = noteDao.getAllOnce(),
             cramSessions = cramSessionDao.getAllSessionsOnce(),
             cramQuestionStates = cramSessionDao.getAllQuestionStatesOnce(),
-            fsrsParameterSets = getParameterSetsForExport()
+            fsrsParameterSets = getParameterSetsForExport(),
+            categorizationMetadata = categorizationMetadata
         )
         val manifest = FileOutputStream(tempFile).use { fos ->
             backupManager.writeArchive(payload, ExportScope.FULL, fos, imageStorage, noteAttachmentStorage)
@@ -3947,6 +4131,11 @@ class RushRepository(
                     payload.cramQuestionStates.chunked(500).forEach { cramSessionDao.upsertQuestionStates(it) }
                 }
                 mergeFsrsParameterSetsInTransaction(payload.fsrsParameterSets)
+                persistRestoredCategorizationInTransaction(
+                    incoming = payload.categorizationMetadata,
+                    categoryIdRemap = emptyMap(),
+                    replaceExisting = true
+                )
 
                 ApkjRestoreSummary(
                     decksAdded = payload.decks.size,
@@ -4046,6 +4235,11 @@ class RushRepository(
                 )
                 mergeCramSessionsInTransaction(payload.cramSessions, payload.cramQuestionStates)
                 mergeFsrsParameterSetsInTransaction(payload.fsrsParameterSets)
+                persistRestoredCategorizationInTransaction(
+                    incoming = payload.categorizationMetadata,
+                    categoryIdRemap = catMerge.idRemap,
+                    replaceExisting = false
+                )
 
                 ApkjRestoreSummary(
                     decksAdded = decksToInsert.size,

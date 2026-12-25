@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rush.flashcards.RushApplication
+import com.rush.flashcards.data.backup.HierarchicalCategorizationMetadataDto
 import com.rush.flashcards.data.drive.DriveBackupFile
 import com.rush.flashcards.data.drive.DriveBackupStatus
 import com.rush.flashcards.data.update.AppUpdateInstallLaunch
@@ -300,6 +301,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val _analyticsDashboard = MutableStateFlow<StudyAnalyticsDashboard?>(null)
     val analyticsDashboard: StateFlow<StudyAnalyticsDashboard?> = _analyticsDashboard.asStateFlow()
     private var analyticsDirty: Boolean = true
+
+    private val _categorizationMetadata = MutableStateFlow(HierarchicalCategorizationMetadataDto())
+    val categorizationMetadata: StateFlow<HierarchicalCategorizationMetadataDto> = _categorizationMetadata.asStateFlow()
 
     private val _selectedDeckAnalytics = MutableStateFlow<DeckDetailAnalytics?>(null)
     val selectedDeckAnalytics: StateFlow<DeckDetailAnalytics?> = _selectedDeckAnalytics.asStateFlow()
@@ -636,7 +640,59 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val built = repo.loadAnalyticsDashboard()
             _analyticsDashboard.value = built
+            _categorizationMetadata.value = built.categorizationMetadata
             analyticsDirty = false
+        }
+    }
+
+    fun refreshCategorizationMetadata() {
+        viewModelScope.launch {
+            val meta = repo.loadReconciledCategorizationMetadata()
+            _categorizationMetadata.value = meta
+        }
+    }
+
+    fun confirmDeckHierarchy(deckId: String) {
+        viewModelScope.launch {
+            val updated = repo.confirmDeckHierarchy(deckId)
+            _categorizationMetadata.value = updated
+            analyticsDirty = true
+            refreshAnalyticsDashboardIfNeeded(force = true)
+            _statusMessage.value = "Hierarchy role confirmed"
+        }
+    }
+
+    fun setManualDeckHierarchy(
+        deckId: String,
+        assignedLevel: HierarchyLevel,
+        customNodeNames: Map<HierarchyLevel, String> = emptyMap()
+    ) {
+        viewModelScope.launch {
+            val updated = repo.setManualDeckHierarchy(deckId, assignedLevel, customNodeNames)
+            _categorizationMetadata.value = updated
+            analyticsDirty = true
+            refreshAnalyticsDashboardIfNeeded(force = true)
+            _statusMessage.value = "Updated hierarchy to ${assignedLevel.label}"
+        }
+    }
+
+    fun resetDeckHierarchyToAuto(deckId: String) {
+        viewModelScope.launch {
+            val updated = repo.resetDeckHierarchyToAuto(deckId)
+            _categorizationMetadata.value = updated
+            analyticsDirty = true
+            refreshAnalyticsDashboardIfNeeded(force = true)
+            _statusMessage.value = "Reset hierarchy to automatic detection"
+        }
+    }
+
+    fun redetectUnconfirmedHierarchies() {
+        viewModelScope.launch {
+            val updated = repo.redetectUnconfirmedHierarchies()
+            _categorizationMetadata.value = updated
+            analyticsDirty = true
+            refreshAnalyticsDashboardIfNeeded(force = true)
+            _statusMessage.value = "Re-detected deck hierarchies"
         }
     }
 

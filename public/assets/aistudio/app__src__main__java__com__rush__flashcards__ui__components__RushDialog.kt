@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.rush.flashcards.ui.theme.LocalRushThemeTokens
@@ -235,17 +236,25 @@ fun RushProgressTile(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
+            AdaptiveFitText(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
+                maxFontSize = 14.sp,
+                minFontSize = 10.5.sp,
+                maxLines = 2,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.fillMaxWidth()
             )
             if (!subtitle.isNullOrBlank()) {
-                Text(
+                AdaptiveFitText(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    maxFontSize = 12.sp,
+                    minFontSize = 9.5.sp,
+                    maxLines = 2,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
             Spacer(modifier = Modifier.height(2.dp))
@@ -276,7 +285,7 @@ fun RushProgressTile(
             onClick = onClick,
             modifier = modifier
                 .fillMaxWidth()
-                .heightIn(min = 96.dp),
+                .heightIn(min = 108.dp),
             shape = RoundedCornerShape(16.dp),
             color = tileSurfaceColor,
             border = BorderStroke(1.dp, borderColor)
@@ -287,7 +296,7 @@ fun RushProgressTile(
         Surface(
             modifier = modifier
                 .fillMaxWidth()
-                .heightIn(min = 96.dp),
+                .heightIn(min = 108.dp),
             shape = RoundedCornerShape(16.dp),
             color = tileSurfaceColor,
             border = BorderStroke(1.dp, borderColor)

@@ -660,7 +660,11 @@ fun RushAppShell(vm: RushViewModel) {
                         totalCardsCount = totalCardCount,
                         totalReviews = totalReviews,
                         knownReviews = knownReviews,
-                        onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) }
+                        onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
+                        onConfirmDeckHierarchy = vm::confirmDeckHierarchy,
+                        onSetManualDeckHierarchy = vm::setManualDeckHierarchy,
+                        onResetDeckHierarchy = vm::resetDeckHierarchyToAuto,
+                        onRedetectHierarchies = vm::redetectUnconfirmedHierarchies
                     )
                 }
                 composable(RushRoutes.IMPORT) {
@@ -860,6 +864,12 @@ fun RushAppShell(vm: RushViewModel) {
                     val scopedCardsState = if (deckCardsState.deckId == deckId) deckCardsState else null
                     val modeStats by remember(deckId) { vm.observeDeckModeStats(deckId) }.collectAsState(initial = com.rush.flashcards.domain.DeckModeStats())
                     val notesCount by remember(deckId) { vm.observeDeckNoteCount(deckId) }.collectAsState(initial = 0)
+                    val categorizationMeta by vm.categorizationMetadata.collectAsState()
+                    LaunchedEffect(deckId) {
+                        if (deckId !in categorizationMeta.records) {
+                            vm.refreshCategorizationMetadata()
+                        }
+                    }
                     DeckDetailScreen(
                         deck = deck,
                         subdecks = subdecks,
@@ -955,7 +965,13 @@ fun RushAppShell(vm: RushViewModel) {
                             navController.navigate(RushRoutes.deckNotes(deckId)) {
                                 launchSingleTop = true
                             }
-                        }
+                        },
+                        categorizationRecord = categorizationMeta.records[deckId],
+                        onConfirmDeckHierarchy = { vm.confirmDeckHierarchy(deckId) },
+                        onSetManualDeckHierarchy = { level, customNames ->
+                            vm.setManualDeckHierarchy(deckId, level, customNames)
+                        },
+                        onResetDeckHierarchy = { vm.resetDeckHierarchyToAuto(deckId) }
                     )
                 }
                 composable(

@@ -1,5 +1,7 @@
 package com.rush.flashcards.domain
 
+import com.rush.flashcards.data.backup.DeckCategorizationRecordDto
+import com.rush.flashcards.data.backup.HierarchicalCategorizationMetadataDto
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CategoryLevel
@@ -11,6 +13,7 @@ import com.rush.flashcards.data.local.entity.ReviewRating
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 enum class DeckPerformanceCategory(val label: String) {
@@ -47,7 +50,11 @@ data class DeckAnalyticsSummary(
     val activityPercent: Int = 0,
     val hasInsufficientData: Boolean = false,
     val masteryPercent: Int = learnedPercent,
-    val retentionPercent: Int = accuracyPercent
+    val retentionPercent: Int = accuracyPercent,
+    val hierarchyLevel: HierarchyLevel? = null,
+    val hierarchyPath: String = "",
+    val hierarchySource: String = HierarchyCategorizer.SOURCE_AUTO,
+    val hierarchyConfidence: Double = 0.0
 )
 
 enum class DeckMasteryCategoryTab(val label: String) {
@@ -168,6 +175,27 @@ data class CollectionLearningOverview(
     val overallLearningPercent: Int = 0
 )
 
+data class HierarchyAnalyticsNode(
+    val id: String,
+    val level: HierarchyLevel,
+    val name: String,
+    val parentId: String? = null,
+    val deckIds: Set<String> = emptySet(),
+    val primaryDeckId: String? = null,
+    val totalCards: Int = 0,
+    val attemptedCards: Int = 0,
+    val reviewProgressPercent: Int = 0,
+    val masteryPercent: Int = 0,
+    val accuracyPercent: Int = 0,
+    val retentionPercent: Int = 0,
+    val coveragePercent: Int = 0,
+    val totalReviews: Int = 0,
+    val improvementDelta: Int = 0,
+    val strengthsCount: Int = 0,
+    val weaknessesCount: Int = 0,
+    val children: List<HierarchyAnalyticsNode> = emptyList()
+)
+
 data class StudyAnalyticsDashboard(
     val majorDecks: List<DeckAnalyticsSummary>,
     val subdecks: List<DeckAnalyticsSummary>,
@@ -184,7 +212,9 @@ data class StudyAnalyticsDashboard(
     val mostRepeatedSubdecks: List<DeckAnalyticsSummary> = emptyList(),
     val insufficientDataDecks: List<DeckAnalyticsSummary> = emptyList(),
     val courseMasteryDecks: List<DeckAnalyticsSummary> = majorDecks,
-    val topicMasteryDecks: List<DeckAnalyticsSummary> = subdecks
+    val topicMasteryDecks: List<DeckAnalyticsSummary> = subdecks,
+    val categorizationMetadata: HierarchicalCategorizationMetadataDto = HierarchicalCategorizationMetadataDto(),
+    val hierarchyTree: List<HierarchyAnalyticsNode> = emptyList()
 )
 
 object AnalyticsEngine {
@@ -197,17 +227,39 @@ object AnalyticsEngine {
         history: List<ReviewHistoryEntity>,
         today: LocalDate = LocalDate.now(),
         zoneId: ZoneId = ZoneId.systemDefault(),
-        categories: List<CategoryEntity> = emptyList()
+        categories: List<CategoryEntity> = emptyList(),
+        categorizationMetadata: HierarchicalCategorizationMetadataDto? = null
     ): StudyAnalyticsDashboard {
+        val nowMs = today.atStartOfDay(zoneId).toInstant().toEpochMilli() + 86_400_000L - 1L
+        val resolvedMeta = HierarchyCategorizer.reconcileMetadata(
+            decks = decks,
+            cards = cards,
+            categories = categories,
+            existing = categorizationMetadata,
+            now = nowMs
+        )
         val cardsByDeck = cards.groupBy { it.deckId }
         val historyByDeck = history.groupBy { it.deckId }
         val historyByCard = history.groupBy { it.cardId }
+        val parentIdsWithChildren = decks.mapNotNull { it.parentDeckId }.toSet()
+
+        fun attachHierarchy(summary: DeckAnalyticsSummary): DeckAnalyticsSummary {
+            val rec = resolvedMeta.records[summary.deck.id] ?: return summary
+            return summary.copy(
+                hierarchyLevel = HierarchyCategorizer.getAssignedLevel(rec),
+                hierarchyPath = HierarchyCategorizer.formatHierarchyPath(rec),
+                hierarchySource = rec.source,
+                hierarchyConfidence = rec.confidence
+            )
+        }
 
         val majorDeckEntities = decks.filter { it.isMainDeck || it.parentDeckId == null }
         val subdeckEntities = decks.filter { !it.isMainDeck && it.parentDeckId != null }
 
         val rawMajorSummaries = majorDeckEntities.map {
-            buildDeckSummary(it, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = true)
+            attachHierarchy(
+                buildDeckSummary(it, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = true, nowMs = nowMs)
+            )
         }
         val maxMajorActivity = rawMajorSummaries.maxOfOrNull { it.totalActivityCount } ?: 0
         val majorSummaries = rawMajorSummaries
@@ -221,7 +273,9 @@ object AnalyticsEngine {
             )
 
         val rawSubdeckSummaries = subdeckEntities.map {
-            buildDeckSummary(it, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = false)
+            attachHierarchy(
+                buildDeckSummary(it, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = false, nowMs = nowMs)
+            )
         }
         val maxSubdeckActivity = rawSubdeckSummaries.maxOfOrNull { it.totalActivityCount } ?: 0
         val subdeckSummaries = rawSubdeckSummaries
@@ -268,7 +322,40 @@ object AnalyticsEngine {
             .filter { it.hasInsufficientData && it.availableCards > 0 }
             .sortedWith(compareBy<DeckAnalyticsSummary> { it.coveragePercent }.thenBy { it.deck.title.lowercase() })
 
-        val nowMs = today.atStartOfDay(zoneId).toInstant().toEpochMilli() + 86_400_000L - 1L
+        // Build full-subtree summaries for unified Deck Mastery Overview (Courses vs Topics)
+        val allTreeSummaries = decks
+            .filter { it.deletedAt == null }
+            .map { deck ->
+                val includeDesc = deck.isMainDeck || deck.id in parentIdsWithChildren
+                attachHierarchy(
+                    buildDeckSummary(deck, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = includeDesc, nowMs = nowMs)
+                )
+            }
+        val maxAllActivity = allTreeSummaries.maxOfOrNull { it.totalActivityCount } ?: 0
+        val normalizedTreeSummaries = allTreeSummaries.map {
+            it.copy(activityPercent = computeActivityPercent(it.totalActivityCount, maxAllActivity))
+        }
+
+        val classifiedCourseDecks = normalizedTreeSummaries.filter {
+            it.hierarchyLevel == HierarchyLevel.COURSE
+        }.ifEmpty {
+            normalizedTreeSummaries.filter { it.hierarchyLevel == HierarchyLevel.PROGRAM }.ifEmpty { majorSummaries }
+        }
+        val classifiedTopicDecks = normalizedTreeSummaries.filter {
+            it.hierarchyLevel == HierarchyLevel.MAJOR_TOPIC ||
+                it.hierarchyLevel == HierarchyLevel.SUBTOPIC ||
+                it.hierarchyLevel == HierarchyLevel.SPECIFIC_LEARNING_AREA
+        }.ifEmpty { subdeckSummaries }
+
+        val hierarchyTree = buildHierarchyAnalyticsTree(
+            decks = decks,
+            cards = cards,
+            history = history,
+            metadata = resolvedMeta,
+            deckSummariesById = normalizedTreeSummaries.associateBy { it.deck.id },
+            nowMs = nowMs
+        )
+
         val recommendations = buildRecommendations(decks, cards, history, nowMs = nowMs)
         val categoryProgress = buildCategoryProgress(categories, decks, cards, history)
         val overview = buildCollectionOverview(cards, historyByCard)
@@ -288,8 +375,10 @@ object AnalyticsEngine {
             mostRepeatedMajorDecks = mostRepeatedMajorDecks,
             mostRepeatedSubdecks = mostRepeatedSubdecks,
             insufficientDataDecks = insufficientDataDecks,
-            courseMasteryDecks = majorSummaries,
-            topicMasteryDecks = subdeckSummaries
+            courseMasteryDecks = classifiedCourseDecks,
+            topicMasteryDecks = classifiedTopicDecks,
+            categorizationMetadata = resolvedMeta,
+            hierarchyTree = hierarchyTree
         )
     }
 
@@ -345,13 +434,213 @@ object AnalyticsEngine {
         )
     }
 
+    private fun computeRetentionPercent(
+        cards: List<CardEntity>,
+        nowMs: Long,
+        fallbackPercent: Int
+    ): Int {
+        val scheduled = cards.filter { it.reviewCount > 0 && it.stability > 0.0 && it.lastReviewedAt != null }
+        if (scheduled.isEmpty()) return fallbackPercent
+        val factor = 19.0 / 81.0
+        val avgRetrievability = scheduled.map { card ->
+            val elapsedDays = ((nowMs - (card.lastReviewedAt ?: nowMs)).coerceAtLeast(0L)).toDouble() / 86_400_000.0
+            (1.0 + factor * (elapsedDays / card.stability.coerceAtLeast(0.1))).pow(-0.5).coerceIn(0.0, 1.0)
+        }.average()
+        return (avgRetrievability * 100.0).roundToInt().coerceIn(0, 100)
+    }
+
+    private fun computeMasteryPercent(cards: List<CardEntity>): Int {
+        if (cards.isEmpty()) return 0
+        val totalScore = cards.sumOf { card ->
+            if (card.reviewCount == 0 && card.status == CardStatus.NEW) {
+                0.0
+            } else {
+                val statusWeight = when (card.status) {
+                    CardStatus.REVIEW -> 0.55
+                    CardStatus.LEARNING -> 0.25
+                    CardStatus.RELEARNING -> 0.20
+                    CardStatus.NEW -> 0.0
+                }
+                val stabilityWeight = (kotlin.math.ln(1.0 + card.stability.coerceAtLeast(0.0)) / kotlin.math.ln(31.0)).coerceIn(0.0, 1.0) * 0.30
+                val difficultyEase = ((10.0 - card.difficulty.coerceIn(1.0, 10.0)) / 9.0).coerceIn(0.0, 1.0) * 0.15
+                val lapsePenalty = (card.lapses * 0.06).coerceAtMost(0.28)
+                (statusWeight + stabilityWeight + difficultyEase - lapsePenalty).coerceIn(0.05, 1.0)
+            }
+        }
+        return ((totalScore / cards.size.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+    }
+
+    private fun buildHierarchyAnalyticsTree(
+        decks: List<DeckEntity>,
+        cards: List<CardEntity>,
+        history: List<ReviewHistoryEntity>,
+        metadata: HierarchicalCategorizationMetadataDto,
+        deckSummariesById: Map<String, DeckAnalyticsSummary>,
+        nowMs: Long
+    ): List<HierarchyAnalyticsNode> {
+        val activeDecks = decks.filter { it.deletedAt == null }
+        if (activeDecks.isEmpty()) return emptyList()
+
+        val cardsByDeck = cards.filter { it.deletedAt == null }.groupBy { it.deckId }
+        val historyByDeck = history.filter { it.deletedAt == null }.groupBy { it.deckId }
+        val historyByCard = history.filter { it.deletedAt == null }.groupBy { it.cardId }
+
+        data class MutableNode(
+            val id: String,
+            val level: HierarchyLevel,
+            val name: String,
+            var parentId: String? = null,
+            val deckIds: LinkedHashSet<String> = LinkedHashSet(),
+            var primaryDeckId: String? = null,
+            val childIds: LinkedHashSet<String> = LinkedHashSet()
+        )
+
+        val nodesById = LinkedHashMap<String, MutableNode>()
+
+        activeDecks.forEach { deck ->
+            val rec: DeckCategorizationRecordDto = metadata.records[deck.id] ?: return@forEach
+            val assignedLevel = HierarchyCategorizer.getAssignedLevel(rec) ?: return@forEach
+            val chain = HierarchyLevel.ORDERED.mapNotNull { lvl ->
+                rec.hierarchy[lvl.key]?.takeIf { it.name.isNotBlank() }?.let { lvl to it }
+            }
+            var prevNodeId: String? = null
+            chain.forEach { (lvl, ref) ->
+                val nodeId = ref.id.ifBlank { HierarchyCategorizer.slugId(lvl, ref.name) }
+                val node = nodesById.getOrPut(nodeId) {
+                    MutableNode(id = nodeId, level = lvl, name = ref.name.trim(), parentId = prevNodeId)
+                }
+                if (node.parentId == null && prevNodeId != null && prevNodeId != nodeId) {
+                    node.parentId = prevNodeId
+                }
+                if (prevNodeId != null && prevNodeId != nodeId) {
+                    nodesById[prevNodeId]?.childIds?.add(nodeId)
+                }
+                node.deckIds.add(deck.id)
+                if (lvl == assignedLevel && node.primaryDeckId == null) {
+                    node.primaryDeckId = deck.id
+                }
+                prevNodeId = nodeId
+            }
+        }
+
+        fun materialize(nodeId: String, visited: MutableSet<String>): HierarchyAnalyticsNode? {
+            if (!visited.add(nodeId)) return null
+            val raw = nodesById[nodeId] ?: return null
+
+            val children = raw.childIds
+                .mapNotNull { materialize(it, HashSet(visited)) }
+                .sortedWith(
+                    compareByDescending<HierarchyAnalyticsNode> { it.totalCards }
+                        .thenByDescending { it.masteryPercent }
+                        .thenBy { it.name.lowercase() }
+                )
+
+            val allDeckIds = LinkedHashSet<String>(raw.deckIds)
+            children.forEach { allDeckIds.addAll(it.deckIds) }
+            // Also include any descendant decks of included decks so metrics stay 100% faithful
+            val expandedDeckIds = LinkedHashSet<String>(allDeckIds)
+            allDeckIds.forEach { did ->
+                expandedDeckIds.addAll(DeckOrganizer.collectDescendantDeckIds(did, activeDecks))
+            }
+
+            val seenCardIds = HashSet<String>()
+            val scopedCards = ArrayList<CardEntity>()
+            val scopedHistory = ArrayList<ReviewHistoryEntity>()
+            expandedDeckIds.forEach { did ->
+                cardsByDeck[did]?.forEach { c ->
+                    if (seenCardIds.add(c.id)) scopedCards.add(c)
+                }
+                historyByDeck[did]?.let { scopedHistory.addAll(it) }
+            }
+            scopedHistory.sortBy { it.reviewedAt }
+
+            val totalCards = scopedCards.size
+            val attemptedCards = scopedCards.count { isCardAttempted(it, historyByCard[it.id].orEmpty()) }
+            val coveragePercent = if (totalCards > 0) {
+                ((attemptedCards.toDouble() / totalCards.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+            } else 0
+
+            var learnedCards = 0
+            var eligibleCards = 0
+            scopedCards.forEach { c ->
+                if (!(c.reviewCount == 0 && c.status == CardStatus.NEW)) {
+                    eligibleCards++
+                    if (classifyCardBucket(c, historyByCard[c.id].orEmpty()) == CardMasteryBucket.LEARNED) {
+                        learnedCards++
+                    }
+                }
+            }
+            val reviewProgressPercent = if (eligibleCards > 0) {
+                ((learnedCards.toDouble() / eligibleCards.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+            } else coveragePercent
+
+            val totalReviews = scopedHistory.size
+            val failedAttempts = scopedHistory.count { it.rating == ReviewRating.AGAIN }
+            val accuracyPercent = if (totalReviews > 0) {
+                (((totalReviews - failedAttempts).toDouble() / totalReviews.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+            } else 0
+            val masteryPercent = computeMasteryPercent(scopedCards)
+            val retentionPercent = computeRetentionPercent(
+                cards = scopedCards,
+                nowMs = nowMs,
+                fallbackPercent = if (totalReviews > 0) accuracyPercent else masteryPercent
+            )
+            val trend = buildPerformanceTrend(scopedHistory)
+
+            val scopedSummaries = expandedDeckIds.mapNotNull { deckSummariesById[it] }
+            val strengths = scopedSummaries.count {
+                !it.hasInsufficientData && (
+                    it.category == DeckPerformanceCategory.PERFORMING_WELL ||
+                        it.category == DeckPerformanceCategory.HIGH_REP_SOLID
+                    )
+            }
+            val weaknesses = scopedSummaries.count {
+                !it.hasInsufficientData && it.category == DeckPerformanceCategory.NEEDS_ATTENTION
+            }
+
+            return HierarchyAnalyticsNode(
+                id = raw.id,
+                level = raw.level,
+                name = raw.name,
+                parentId = raw.parentId,
+                deckIds = expandedDeckIds,
+                primaryDeckId = raw.primaryDeckId ?: allDeckIds.firstOrNull(),
+                totalCards = totalCards,
+                attemptedCards = attemptedCards,
+                reviewProgressPercent = reviewProgressPercent,
+                masteryPercent = masteryPercent,
+                accuracyPercent = accuracyPercent,
+                retentionPercent = retentionPercent,
+                coveragePercent = coveragePercent,
+                totalReviews = totalReviews,
+                improvementDelta = trend.accuracyDeltaPercent,
+                strengthsCount = strengths,
+                weaknessesCount = weaknesses,
+                children = children
+            )
+        }
+
+        val rootIds = nodesById.values
+            .filter { it.parentId == null || it.parentId !in nodesById }
+            .map { it.id }
+
+        return rootIds
+            .mapNotNull { materialize(it, HashSet()) }
+            .sortedWith(
+                compareBy<HierarchyAnalyticsNode> { it.level.depthOrder }
+                    .thenByDescending { it.totalCards }
+                    .thenBy { it.name.lowercase() }
+            )
+    }
+
     private fun buildDeckSummary(
         deck: DeckEntity,
         allDecks: List<DeckEntity>,
         cardsByDeck: Map<String, List<CardEntity>>,
         historyByDeck: Map<String, List<ReviewHistoryEntity>>,
         historyByCard: Map<String, List<ReviewHistoryEntity>>,
-        includeDescendants: Boolean
+        includeDescendants: Boolean,
+        nowMs: Long = System.currentTimeMillis()
     ): DeckAnalyticsSummary {
         val scopeIds = if (includeDescendants) {
             DeckOrganizer.collectDescendantDeckIds(deck.id, allDecks)
@@ -398,9 +687,6 @@ object AnalyticsEngine {
         val totalActivityCount = totalReviews + cramActivityCount
         val hasInsufficientData = totalReviews < MIN_REVIEWS_FOR_PERFORMANCE
 
-        // Distinguish unstudied/insufficient data from genuine weakness or mastery:
-        // Needs Attention = >= MIN_REVIEWS_FOR_PERFORMANCE and high failure rate (>= 25%) OR high FSRS difficulty (>= 5.8) with failures
-        // High Rep Solid = many reviews (>= 15) with high accuracy (>= 80%) and difficulty < 5.5
         val failRate = if (totalReviews > 0) failedAttempts.toDouble() / totalReviews.toDouble() else 0.0
         val category = when {
             attemptedCards == 0 && totalActivityCount == 0 ->
@@ -437,28 +723,12 @@ object AnalyticsEngine {
             ((learnedCount.toDouble() / eligible.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
         } else 0
 
-        val masteryPercent = if (scopedCards.isEmpty()) {
-            0
-        } else {
-            val totalScore = scopedCards.sumOf { card ->
-                if (card.reviewCount == 0 && card.status == CardStatus.NEW) {
-                    0.0
-                } else {
-                    val statusWeight = when (card.status) {
-                        CardStatus.REVIEW -> 0.55
-                        CardStatus.LEARNING -> 0.25
-                        CardStatus.RELEARNING -> 0.20
-                        CardStatus.NEW -> 0.0
-                    }
-                    val stabilityWeight = (kotlin.math.ln(1.0 + card.stability.coerceAtLeast(0.0)) / kotlin.math.ln(31.0)).coerceIn(0.0, 1.0) * 0.30
-                    val difficultyEase = ((10.0 - card.difficulty.coerceIn(1.0, 10.0)) / 9.0).coerceIn(0.0, 1.0) * 0.15
-                    val lapsePenalty = (card.lapses * 0.06).coerceAtMost(0.28)
-                    (statusWeight + stabilityWeight + difficultyEase - lapsePenalty).coerceIn(0.05, 1.0)
-                }
-            }
-            ((totalScore / scopedCards.size.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
-        }
-        val retentionPercent = if (totalReviews > 0) accuracyPercent else masteryPercent
+        val masteryPercent = computeMasteryPercent(scopedCards)
+        val retentionPercent = computeRetentionPercent(
+            cards = scopedCards,
+            nowMs = nowMs,
+            fallbackPercent = if (totalReviews > 0) accuracyPercent else masteryPercent
+        )
 
         return DeckAnalyticsSummary(
             deck = deck,

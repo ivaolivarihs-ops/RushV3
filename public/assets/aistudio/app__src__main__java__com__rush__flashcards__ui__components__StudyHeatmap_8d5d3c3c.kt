@@ -541,36 +541,35 @@ private fun HeatmapStatTile(
 ) {
     RushGlassSubSurface(
         shape = RoundedCornerShape(10.dp),
-        modifier = modifier.height(54.dp)
+        modifier = modifier.height(58.dp)
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 6.dp)
+                .padding(horizontal = 4.dp, vertical = 5.dp)
         ) {
-            Text(
+            AdaptiveFitText(
                 text = value,
                 style = MaterialTheme.typography.titleSmall,
+                maxFontSize = 14.sp,
+                minFontSize = 9.5.sp,
+                maxLines = 1,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                modifier = Modifier.fillMaxWidth()
             )
-            Text(
+            AdaptiveFitText(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
-                    lineHeight = 12.sp
-                ),
+                style = MaterialTheme.typography.labelSmall,
+                maxFontSize = 10.5.sp,
+                minFontSize = 8.sp,
+                maxLines = 1,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }

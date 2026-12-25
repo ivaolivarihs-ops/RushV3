@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -41,50 +42,64 @@ import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 /**
  * Automatically reduces font size in fine steps when text overflows its container
  * or [maxLines] budget, keeping shorter text at [maxFontSize] and preventing
- * clipping or uneven box heights across grid tiles and metric cards.
+ * clipping, ellipsis truncation, or uneven box heights across grid tiles and metric cards.
  */
 @Composable
 fun AdaptiveFitText(
     text: String,
     style: TextStyle,
     maxFontSize: TextUnit,
-    minFontSize: TextUnit = 10.sp,
+    minFontSize: TextUnit = 9.5.sp,
     maxLines: Int = 2,
     fontWeight: FontWeight? = null,
     color: Color = Color.Unspecified,
+    textAlign: TextAlign? = null,
     modifier: Modifier = Modifier
 ) {
-    var currentSize by remember(text, maxFontSize, minFontSize, maxLines) {
-        mutableStateOf(maxFontSize)
-    }
-    var readyToDraw by remember(text, maxFontSize, minFontSize, maxLines) {
-        mutableStateOf(false)
-    }
-
-    Text(
-        text = text,
-        style = style.copy(
-            fontSize = currentSize,
-            lineHeight = (currentSize.value * 1.24f).sp
-        ),
-        fontWeight = fontWeight,
-        color = color,
-        maxLines = maxLines,
-        softWrap = maxLines > 1,
-        overflow = TextOverflow.Ellipsis,
-        onTextLayout = { result ->
-            if ((result.didOverflowHeight || result.didOverflowWidth) && currentSize.value > minFontSize.value) {
-                currentSize = (currentSize.value - 0.75f).coerceAtLeast(minFontSize.value).sp
-            } else {
-                readyToDraw = true
-            }
-        },
-        modifier = modifier.drawWithContent {
-            if (readyToDraw || currentSize.value <= minFontSize.value) {
-                drawContent()
-            }
+    val safeMin = minFontSize.value.coerceAtMost(maxFontSize.value)
+    BoxWithConstraints(modifier = modifier) {
+        val widthKey = maxWidth
+        var currentSizeSp by remember(text, widthKey, maxFontSize, safeMin, maxLines) {
+            mutableFloatStateOf(maxFontSize.value)
         }
-    )
+        var readyToDraw by remember(text, widthKey, maxFontSize, safeMin, maxLines) {
+            mutableStateOf(false)
+        }
+
+        Text(
+            text = text,
+            style = style.copy(
+                fontSize = currentSizeSp.sp,
+                lineHeight = (currentSizeSp * 1.22f).sp
+            ),
+            fontWeight = fontWeight,
+            color = color,
+            textAlign = textAlign,
+            maxLines = maxLines,
+            softWrap = maxLines > 1,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { result ->
+                val lastLineEllipsized = result.lineCount > 0 && result.isLineEllipsized(result.lineCount - 1)
+                val overflows = result.hasVisualOverflow ||
+                    result.didOverflowHeight ||
+                    result.didOverflowWidth ||
+                    lastLineEllipsized
+                if (overflows && currentSizeSp > safeMin + 0.05f) {
+                    val step = if (currentSizeSp - safeMin > 4f) 0.75f else 0.5f
+                    currentSizeSp = (currentSizeSp - step).coerceAtLeast(safeMin)
+                } else {
+                    readyToDraw = true
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawWithContent {
+                    if (readyToDraw || currentSizeSp <= safeMin + 0.05f) {
+                        drawContent()
+                    }
+                }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -286,7 +301,8 @@ fun DeckCard(
                         minFontSize = 11.5.sp,
                         maxLines = 2,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
@@ -602,7 +618,8 @@ fun MainDeckGridTile(
                         minFontSize = 10.sp,
                         maxLines = 3,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Text(
                         text = "${item.totalCards} Card${if (item.totalCards == 1) "" else "s"}",

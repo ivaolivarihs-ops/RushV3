@@ -1,5 +1,6 @@
 package com.rush.flashcards.data.drive
 
+import com.rush.flashcards.data.backup.HierarchicalCategorizationMetadataDto
 import com.rush.flashcards.data.local.entity.ActivityLogEntity
 import com.rush.flashcards.data.local.entity.AppSettingsEntity
 import com.rush.flashcards.data.local.entity.CardEntity
@@ -36,7 +37,8 @@ data class RushSyncPayload(
     val deckNotes: List<DeckNoteEntity> = emptyList(),
     val cramSessions: List<CramSessionEntity> = emptyList(),
     val cramQuestionStates: List<CramQuestionStateEntity> = emptyList(),
-    val fsrsParameterSets: List<FsrsParameterSetEntity> = emptyList()
+    val fsrsParameterSets: List<FsrsParameterSetEntity> = emptyList(),
+    val categorizationMetadata: HierarchicalCategorizationMetadataDto? = null
 )
 
 @Serializable

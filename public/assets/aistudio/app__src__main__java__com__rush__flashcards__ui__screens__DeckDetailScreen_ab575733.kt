@@ -34,7 +34,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.rush.flashcards.data.backup.DeckCategorizationRecordDto
 import com.rush.flashcards.data.drive.GoogleDriveBackupCoordinator
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.local.dao.DeckWithStats
@@ -50,7 +52,10 @@ import com.rush.flashcards.data.local.entity.CardType
 import com.rush.flashcards.data.local.entity.StudyCardFilter
 import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.domain.DeckOrganizer
+import com.rush.flashcards.domain.HierarchyCategorizer
+import com.rush.flashcards.domain.HierarchyLevel
 import com.rush.flashcards.domain.McqMetadata
+import com.rush.flashcards.ui.components.AdaptiveFitText
 import com.rush.flashcards.ui.components.CardEditorDialog
 import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.DeckCard
@@ -125,7 +130,11 @@ fun DeckDetailScreen(
     onOpenMoveCardsPicker: ((Set<String>, String) -> Unit)? = null,
     onDeleteCardsBatch: (List<String>) -> Unit = { ids -> ids.forEach { onDeleteCard(it) } },
     notesCount: Int = 0,
-    onOpenNotes: () -> Unit = {}
+    onOpenNotes: () -> Unit = {},
+    categorizationRecord: DeckCategorizationRecordDto? = null,
+    onConfirmDeckHierarchy: (() -> Unit)? = null,
+    onSetManualDeckHierarchy: ((HierarchyLevel, Map<HierarchyLevel, String>) -> Unit)? = null,
+    onResetDeckHierarchy: (() -> Unit)? = null
 ) {
     if (deck == null) {
         Box(modifier = Modifier.fillMaxSize().padding(24.dp)) {
@@ -142,6 +151,7 @@ fun DeckDetailScreen(
     var deletingDeckTarget by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     var movingSubdeckId by remember { mutableStateOf<String?>(null) }
     var showCategoryDialog by remember { mutableStateOf(false) }
+    var showHierarchyEditDialog by remember { mutableStateOf(false) }
     var pendingArchiveExport by remember { mutableStateOf<Pair<ExportFormat, String>?>(null) }
     var showDeckMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
@@ -353,14 +363,16 @@ fun DeckDetailScreen(
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(26.dp)
                                 )
-                                Column {
-                                    Text(
-                                        deck.title,
+                                Column(modifier = Modifier.weight(1f)) {
+                                    AdaptiveFitText(
+                                        text = deck.title,
                                         style = MaterialTheme.typography.headlineSmall,
+                                        maxFontSize = 22.sp,
+                                        minFontSize = 14.sp,
+                                        maxLines = 2,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                     val cardBreakdownText = if (modeStats.hasMcq) {
                                         "${modeStats.flashcardCount} flashcards • ${modeStats.mcqCount} MCQ"
@@ -486,6 +498,73 @@ fun DeckDetailScreen(
                                             contentDescription = if (notesCount > 0) "Deck Notes ($notesCount)" else "Deck Notes",
                                             tint = if (notesCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (categorizationRecord != null && onSetManualDeckHierarchy != null) {
+                            val assignedLevel = HierarchyCategorizer.getAssignedLevel(categorizationRecord)
+                            val pathStr = HierarchyCategorizer.formatHierarchyPath(categorizationRecord)
+                            val sourceTag = when (categorizationRecord.source) {
+                                HierarchyCategorizer.SOURCE_MANUAL -> "Manual"
+                                HierarchyCategorizer.SOURCE_CONFIRMED -> "Confirmed"
+                                else -> "Auto"
+                            }
+                            RushGlassSubSurface(
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showHierarchyEditDialog = true }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccountTree,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        AdaptiveFitText(
+                                            text = "${assignedLevel?.label ?: "Deck"} • $sourceTag",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxFontSize = 12.sp,
+                                            minFontSize = 9.5.sp,
+                                            maxLines = 1,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        if (pathStr.isNotBlank()) {
+                                            AdaptiveFitText(
+                                                text = pathStr,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxFontSize = 11.sp,
+                                                minFontSize = 8.5.sp,
+                                                maxLines = 1,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                    if (categorizationRecord.source == HierarchyCategorizer.SOURCE_AUTO && onConfirmDeckHierarchy != null) {
+                                        TextButton(
+                                            onClick = onConfirmDeckHierarchy,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Confirm", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = { showHierarchyEditDialog = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("Edit", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
@@ -1558,6 +1637,26 @@ fun DeckDetailScreen(
             dismissButton = {
                 TextButton(onClick = { showBulkCardDeleteDialog = false }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (showHierarchyEditDialog && onSetManualDeckHierarchy != null) {
+        DeckHierarchyEditDialog(
+            deckTitle = deck.title,
+            record = categorizationRecord,
+            onConfirmAuto = {
+                onConfirmDeckHierarchy?.invoke()
+                showHierarchyEditDialog = false
+            },
+            onSaveManual = { level, customNames ->
+                onSetManualDeckHierarchy(level, customNames)
+                showHierarchyEditDialog = false
+            },
+            onResetToAuto = {
+                onResetDeckHierarchy?.invoke()
+                showHierarchyEditDialog = false
+            },
+            onDismiss = { showHierarchyEditDialog = false }
         )
     }
 
