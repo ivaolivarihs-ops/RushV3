@@ -17,14 +17,16 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import type {
-  CardEntity,
-  CardType,
-  CategoryEntity,
-  CategoryLevel,
-  DeckEntity,
-  DeckNoteEntity,
-  StudyCardFilter,
+import {
+  HIERARCHY_LEVEL_LABELS,
+  type CardEntity,
+  type CardType,
+  type CategoryEntity,
+  type CategoryLevel,
+  type DeckEntity,
+  type DeckNoteEntity,
+  type HierarchicalCategorizationMetadata,
+  type StudyCardFilter,
 } from '../types/rush';
 import {
   buildDeckBreadcrumbs,
@@ -32,8 +34,13 @@ import {
   collectDescendantDeckIds,
   computeHierarchicalDeckStats,
 } from '../utils/deckOrganizer';
+import {
+  formatHierarchyPath,
+  type ManualCategorizationInput,
+} from '../utils/hierarchyCategorizer';
 import { resolveEffectiveCardType } from '../utils/noteCodec';
 import { createUuid } from '../utils/sha256';
+import { AdaptiveFitText } from './AdaptiveFitText';
 import { DeckGridTile } from './DeckGridTile';
 import {
   CategorizeDeckModal,
@@ -50,6 +57,7 @@ interface DeckDetailViewProps {
   allCards: readonly CardEntity[];
   allNotes: readonly DeckNoteEntity[];
   categories: readonly CategoryEntity[];
+  categorizationMetadata?: HierarchicalCategorizationMetadata;
   onBack: () => void;
   onOpenDeck: (deckId: string) => void;
   onOpenDeckNotes: (deckId: string) => void;
@@ -69,7 +77,10 @@ interface DeckDetailViewProps {
       topicCategoryId: string | null;
       categoryId: string | null;
     },
+    manualHierarchy?: ManualCategorizationInput | null,
   ) => void;
+  onConfirmDeckHierarchy?: (deckId: string) => void;
+  onResetDeckHierarchy?: (deckId: string) => void;
   onCreateCategoryQuick: (name: string, level: CategoryLevel, parentId: string | null) => CategoryEntity;
   onMoveDecks: (deckIds: readonly string[], targetParentId: string | null) => void;
   onDeleteDecks: (deckIds: readonly string[]) => void;
@@ -81,6 +92,7 @@ export function DeckDetailView({
   allCards,
   allNotes,
   categories,
+  categorizationMetadata,
   onBack,
   onOpenDeck,
   onOpenDeckNotes,
@@ -93,6 +105,8 @@ export function DeckDetailView({
   onCreateSubdeck,
   onEditDeck,
   onCategorizeDeck,
+  onConfirmDeckHierarchy,
+  onResetDeckHierarchy,
   onCreateCategoryQuick,
   onMoveDecks,
   onDeleteDecks,
@@ -275,19 +289,29 @@ export function DeckDetailView({
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <button
-                type="button"
-                onClick={() => setCategorizingDeckTarget(deck)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border hover:opacity-85"
-                style={{
-                  backgroundColor: categorizationLabel ? 'var(--rush-primary-container)' : 'var(--rush-surface-2)',
-                  color: categorizationLabel ? 'var(--rush-on-primary-container)' : 'var(--rush-on-muted)',
-                  borderColor: 'var(--rush-border)',
-                }}
-              >
-                <Tags className="w-3.5 h-3.5" />
-                <span>{categorizationLabel ?? 'Assign Program / Course'}</span>
-              </button>
+              {(() => {
+                const rec = categorizationMetadata?.records[deck.id] ?? null;
+                const hierarchyDisplay =
+                  rec && rec.assignedLevel !== 'UNCLASSIFIED'
+                    ? `${HIERARCHY_LEVEL_LABELS[rec.assignedLevel]} · ${formatHierarchyPath(rec) || deck.title}`
+                    : categorizationLabel;
+                return (
+                  <button
+                    type="button"
+                    data-testid="deck-detail-categorize-btn"
+                    onClick={() => setCategorizingDeckTarget(deck)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border hover:opacity-85 max-w-full"
+                    style={{
+                      backgroundColor: hierarchyDisplay ? 'var(--rush-primary-container)' : 'var(--rush-surface-2)',
+                      color: hierarchyDisplay ? 'var(--rush-on-primary-container)' : 'var(--rush-on-muted)',
+                      borderColor: 'var(--rush-border)',
+                    }}
+                  >
+                    <Tags className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{hierarchyDisplay ?? 'Assign Program / Course'}</span>
+                  </button>
+                );
+              })()}
               <span className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
                 {stats.total} cards · {childSubdecks.length} subdecks · {directNoteCount} notes
               </span>
@@ -469,6 +493,7 @@ export function DeckDetailView({
                     key={sub.id}
                     item={item}
                     noteCount={subdeckNoteCounts.get(sub.id) ?? 0}
+                    categorizationRecord={categorizationMetadata?.records[sub.id] ?? null}
                     onOpenDeck={() => onOpenDeck(sub.id)}
                     onOpenNotes={() => onOpenDeckNotes(sub.id)}
                     onToggleFavorite={() => onToggleFavoriteDeck(sub.id)}
@@ -488,45 +513,53 @@ export function DeckDetailView({
         </section>
       )}
 
-      {/* Two-Step Study Format Selector */}
+      {/* Two-Step Study Format Selector — uniform fixed-height boxes with adaptive text */}
       <section className="rounded-2xl p-5 rush-card space-y-4">
         <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => setFormat('FLASHCARDS')}
-            className="p-3.5 rounded-xl border text-left transition-colors"
+            className="p-3.5 rounded-xl border text-left transition-colors h-[78px] flex flex-col justify-between min-w-0"
             style={{
               backgroundColor: format === 'FLASHCARDS' ? 'var(--rush-primary-container)' : 'var(--rush-surface)',
               color: format === 'FLASHCARDS' ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
               borderColor: format === 'FLASHCARDS' ? 'var(--rush-primary)' : 'var(--rush-border)',
             }}
           >
-            <div className="flex items-center gap-2 text-sm font-semibold">
-              <Layers className="w-4 h-4" />
-              <span>Flashcards</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <Layers className="w-4 h-4 shrink-0" />
+              <AdaptiveFitText text="Flashcards" maxFontSize={14} minFontSize={11} maxLines={1} className="font-semibold" />
             </div>
-            <p className="text-xs tabular-nums mt-1 opacity-80">
-              {stats.flashcardCount} cards · {stats.flashcardDue} due
-            </p>
+            <AdaptiveFitText
+              text={`${stats.flashcardCount} cards · ${stats.flashcardDue} due`}
+              maxFontSize={12}
+              minFontSize={10}
+              maxLines={1}
+              className="tabular-nums opacity-80"
+            />
           </button>
 
           <button
             type="button"
             onClick={() => setFormat('MCQ')}
-            className="p-3.5 rounded-xl border text-left transition-colors"
+            className="p-3.5 rounded-xl border text-left transition-colors h-[78px] flex flex-col justify-between min-w-0"
             style={{
               backgroundColor: format === 'MCQ' ? 'var(--rush-primary-container)' : 'var(--rush-surface)',
               color: format === 'MCQ' ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
               borderColor: format === 'MCQ' ? 'var(--rush-primary)' : 'var(--rush-border)',
             }}
           >
-            <div className="flex items-center gap-2 text-sm font-semibold">
-              <ListChecks className="w-4 h-4" />
-              <span>Multiple Choice</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <ListChecks className="w-4 h-4 shrink-0" />
+              <AdaptiveFitText text="Multiple Choice" maxFontSize={14} minFontSize={11} maxLines={1} className="font-semibold" />
             </div>
-            <p className="text-xs tabular-nums mt-1 opacity-80">
-              {stats.mcqCount} cards · {stats.mcqDue} due
-            </p>
+            <AdaptiveFitText
+              text={`${stats.mcqCount} cards · ${stats.mcqDue} due`}
+              maxFontSize={12}
+              minFontSize={10}
+              maxLines={1}
+              className="tabular-nums opacity-80"
+            />
           </button>
         </div>
 
@@ -652,8 +685,23 @@ export function DeckDetailView({
         <CategorizeDeckModal
           deck={categorizingDeckTarget}
           categories={categories}
+          categorizationRecord={
+            categorizationMetadata?.records[categorizingDeckTarget.id] ?? null
+          }
           onCreateCategory={onCreateCategoryQuick}
-          onApply={(assignment) => onCategorizeDeck(categorizingDeckTarget.id, assignment)}
+          onApply={(assignment, manualHierarchy) =>
+            onCategorizeDeck(categorizingDeckTarget.id, assignment, manualHierarchy)
+          }
+          onConfirmAuto={
+            onConfirmDeckHierarchy
+              ? () => onConfirmDeckHierarchy(categorizingDeckTarget.id)
+              : undefined
+          }
+          onResetAuto={
+            onResetDeckHierarchy
+              ? () => onResetDeckHierarchy(categorizingDeckTarget.id)
+              : undefined
+          }
           onClose={() => setCategorizingDeckTarget(null)}
         />
       )}

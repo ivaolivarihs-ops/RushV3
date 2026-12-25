@@ -91,6 +91,7 @@ class ApkjBackupManager(
         }
 
         val activeCategories = normalizedPayload.categories.filter { it.deletedAt == null }
+        val metaRecords = normalizedPayload.categorizationMetadata?.records.orEmpty()
         val manifest = ApkjManifest(
             format = formatId,
             formatVersion = ApkjManifest.CURRENT_VERSION,
@@ -116,7 +117,10 @@ class ApkjBackupManager(
             },
             programCount = activeCategories.count { it.level == CategoryLevel.PROGRAM },
             courseCount = activeCategories.count { it.level == CategoryLevel.COURSE },
-            topicCount = activeCategories.count { it.level == CategoryLevel.TOPIC }
+            topicCount = activeCategories.count { it.level == CategoryLevel.TOPIC },
+            categorizationSchemaVersion = normalizedPayload.categorizationMetadata?.schemaVersion ?: 1,
+            classifiedDeckCount = metaRecords.size,
+            manualOverrideCount = metaRecords.values.count { it.source == "MANUAL" || it.source == "CONFIRMED" }
         )
         val manifestBytes = json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
 
@@ -302,6 +306,10 @@ class ApkjBackupManager(
         }
         val scopedSessions = fullPayload.cramSessions.filter { it.deckId in deckIdSet }
         val scopedSessionIds = scopedSessions.map { it.id }.toSet()
+        val scopedCategorization = fullPayload.categorizationMetadata?.let { meta ->
+            val filtered = meta.records.filterKeys { it in deckIdSet }
+            if (filtered.isNotEmpty()) meta.copy(records = filtered) else null
+        }
         return ApkjPayload(
             categories = fullPayload.categories.filter { it.id in categoryIds },
             decks = selectedDecks,
@@ -315,7 +323,8 @@ class ApkjBackupManager(
             cramSessions = scopedSessions,
             cramQuestionStates = fullPayload.cramQuestionStates.filter { it.sessionId in scopedSessionIds },
             activityLogs = emptyList(),
-            fsrsParameterSets = fullPayload.fsrsParameterSets
+            fsrsParameterSets = fullPayload.fsrsParameterSets,
+            categorizationMetadata = scopedCategorization
         )
     }
 

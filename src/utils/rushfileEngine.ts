@@ -1,20 +1,28 @@
 import JSZip from 'jszip';
 import {
+  HIERARCHY_METADATA_SCHEMA_VERSION,
   createDefaultFsrsParameterSet,
   normalizeCategoryLevel,
   normalizeFsrsParameterSets,
+  normalizeHierarchyLevel,
   normalizeReviewType,
   type CardEntity,
   type CardImageEntity,
   type CategoryEntity,
   type CategoryLevel,
+  type DeckCategorizationRecord,
   type DeckEntity,
   type DeckNoteEntity,
   type FsrsParameterSetEntity,
+  type HierarchicalCategorizationMetadata,
   type ReviewHistoryEntity,
   type RushCollection,
 } from '../types/rush';
 import { resolveDeckCategorizationIds } from './deckOrganizer';
+import {
+  reconcileCategorizationMetadata,
+  remapCategorizationRecordForImport,
+} from './hierarchyCategorizer';
 import {
   computeNoteContentHash,
   decodeNoteDocument,
@@ -103,6 +111,10 @@ export interface RushFileManifest {
   historyCount?: number;
   /** Additive count of exported FSRS parameter sets (optional for legacy readers) */
   parameterSetCount?: number;
+  /** Additive hierarchical categorization metadata summary (optional for legacy readers) */
+  categorizationSchemaVersion?: number;
+  classifiedDeckCount?: number;
+  manualOverrideCount?: number;
   payloadSha256: string;
   attachments: RushFileAttachmentManifest[];
 }
@@ -117,6 +129,8 @@ export interface RushFilePayload {
   deckNotes: DeckNoteEntity[];
   /** Additive FSRS-6 parameter-set storage (optional for backward compatibility) */
   fsrsParameterSets?: FsrsParameterSetEntity[];
+  /** Additive 5-tier hierarchical categorization metadata (portable across Android & desktop/web) */
+  categorizationMetadata?: HierarchicalCategorizationMetadata;
 }
 
 export interface BinaryAttachmentRecord {
@@ -284,6 +298,24 @@ function selectScopedData(
       ? collection.fsrsParameterSets.map((p) => ({ ...p, parameters: [...p.parameters] }))
       : [createDefaultFsrsParameterSet()];
 
+  // Include scoped hierarchical categorization metadata (preserving manual overrides & stable IDs)
+  const reconciledCategorization = reconcileCategorizationMetadata(collection);
+  const scopedCatRecords: Record<string, DeckCategorizationRecord> = {};
+  for (const deck of scopedDecks) {
+    const rec = reconciledCategorization.records[deck.id];
+    if (rec) {
+      scopedCatRecords[deck.id] = {
+        ...rec,
+        categoryIds: { ...rec.categoryIds },
+      };
+    }
+  }
+  const categorizationMetadata: HierarchicalCategorizationMetadata = {
+    schemaVersion: HIERARCHY_METADATA_SCHEMA_VERSION,
+    generatedAt: reconciledCategorization.generatedAt,
+    records: scopedCatRecords,
+  };
+
   return {
     schemaVersion: RUSHFILE_CURRENT_VERSION,
     categories,
@@ -293,6 +325,7 @@ function selectScopedData(
     reviewHistory,
     deckNotes,
     fsrsParameterSets,
+    categorizationMetadata,
   };
 }
 
@@ -409,6 +442,12 @@ export async function buildRushFileArchive(params: {
     reviewHistoryCount: payload.reviewHistory.length,
     historyCount: payload.reviewHistory.length,
     parameterSetCount: payload.fsrsParameterSets?.length ?? 0,
+    categorizationSchemaVersion:
+      payload.categorizationMetadata?.schemaVersion ?? HIERARCHY_METADATA_SCHEMA_VERSION,
+    classifiedDeckCount: Object.keys(payload.categorizationMetadata?.records ?? {}).length,
+    manualOverrideCount: Object.values(payload.categorizationMetadata?.records ?? {}).filter(
+      (r) => r.isManualOverride || r.source === 'MANUAL',
+    ).length,
     payloadSha256,
     attachments: attachmentManifests,
   };
@@ -578,6 +617,54 @@ export async function inspectRushFileArchive(
           : normalizedReviewHistory.length,
   };
 
+  let normalizedCategorizationMetadata: HierarchicalCategorizationMetadata | undefined;
+  if (
+    payload.categorizationMetadata &&
+    typeof payload.categorizationMetadata === 'object' &&
+    payload.categorizationMetadata.records &&
+    typeof payload.categorizationMetadata.records === 'object'
+  ) {
+    const cleanRecords: Record<string, DeckCategorizationRecord> = {};
+    for (const [key, rawRec] of Object.entries(payload.categorizationMetadata.records)) {
+      if (!rawRec || typeof rawRec !== 'object') continue;
+      const deckId = typeof rawRec.deckId === 'string' && rawRec.deckId ? rawRec.deckId : key;
+      cleanRecords[deckId] = {
+        ...rawRec,
+        deckId,
+        assignedLevel: normalizeHierarchyLevel(rawRec.assignedLevel),
+        parentDeckId: rawRec.parentDeckId ?? null,
+        source:
+          rawRec.source === 'MANUAL' || rawRec.source === 'CONFIRMED' ? rawRec.source : 'AUTO',
+        isManualOverride: Boolean(rawRec.isManualOverride || rawRec.source === 'MANUAL'),
+        confidence: typeof rawRec.confidence === 'number' ? rawRec.confidence : 0.8,
+        reason: typeof rawRec.reason === 'string' ? rawRec.reason : '',
+        program: rawRec.program ?? null,
+        course: rawRec.course ?? null,
+        majorTopic: rawRec.majorTopic ?? null,
+        subtopic: rawRec.subtopic ?? null,
+        specificLearningArea: rawRec.specificLearningArea ?? null,
+        categoryIds: {
+          categoryId: rawRec.categoryIds?.categoryId ?? null,
+          programCategoryId: rawRec.categoryIds?.programCategoryId ?? null,
+          courseCategoryId: rawRec.categoryIds?.courseCategoryId ?? null,
+          topicCategoryId: rawRec.categoryIds?.topicCategoryId ?? null,
+        },
+        updatedAt: typeof rawRec.updatedAt === 'number' ? rawRec.updatedAt : Date.now(),
+      };
+    }
+    normalizedCategorizationMetadata = {
+      schemaVersion:
+        typeof payload.categorizationMetadata.schemaVersion === 'number'
+          ? payload.categorizationMetadata.schemaVersion
+          : HIERARCHY_METADATA_SCHEMA_VERSION,
+      generatedAt:
+        typeof payload.categorizationMetadata.generatedAt === 'number'
+          ? payload.categorizationMetadata.generatedAt
+          : Date.now(),
+      records: cleanRecords,
+    };
+  }
+
   return {
     manifest: normalizedManifest,
     payload: {
@@ -586,6 +673,9 @@ export async function inspectRushFileArchive(
       cardImages: Array.isArray(payload.cardImages) ? payload.cardImages : [],
       reviewHistory: normalizedReviewHistory,
       fsrsParameterSets: Array.isArray(payload.fsrsParameterSets) ? payload.fsrsParameterSets : [],
+      ...(normalizedCategorizationMetadata
+        ? { categorizationMetadata: normalizedCategorizationMetadata }
+        : {}),
     },
     attachments,
     warnings,
@@ -1391,16 +1481,60 @@ export async function applyImportPayloadToCollection(params: {
   }
   const fsrsParameterSets = normalizeFsrsParameterSets(mergedCandidates);
 
+  // Restore saved hierarchical categorization metadata by stable deck/category IDs,
+  // prioritizing saved metadata & manual overrides over recalculation, and auto-detecting
+  // only when incoming categorization metadata is missing or incomplete.
+  const mergedCatRecords: Record<string, DeckCategorizationRecord> = {
+    ...(existing.categorizationMetadata?.records ?? {}),
+  };
+  if (includeCategorization && payload.categorizationMetadata?.records) {
+    for (const incomingRec of Object.values(payload.categorizationMetadata.records)) {
+      const remapped = remapCategorizationRecordForImport(incomingRec, deckIdMap, categoryIdMap);
+      if (!remapped) continue;
+      const existingRec = mergedCatRecords[remapped.deckId];
+      if (!existingRec) {
+        mergedCatRecords[remapped.deckId] = remapped;
+        continue;
+      }
+      const existingLocked = existingRec.isManualOverride || existingRec.source === 'MANUAL';
+      const incomingLocked = remapped.isManualOverride || remapped.source === 'MANUAL';
+      if (strategy === 'MERGE') {
+        if (incomingLocked || !existingLocked || remapped.updatedAt >= existingRec.updatedAt) {
+          mergedCatRecords[remapped.deckId] = remapped;
+        }
+      } else if (strategy === 'SKIP') {
+        if (!existingLocked && (incomingLocked || remapped.source === 'CONFIRMED')) {
+          mergedCatRecords[remapped.deckId] = remapped;
+        }
+      } else {
+        // KEEP_BOTH produces a fresh deckId; if collision occurred, prefer incoming
+        mergedCatRecords[remapped.deckId] = remapped;
+      }
+    }
+  }
+
+  const preReconciledCollection: RushCollection = {
+    ...existing,
+    categories,
+    decks,
+    cards,
+    cardImages,
+    deckNotes,
+    reviewHistory,
+    fsrsParameterSets,
+    categorizationMetadata: {
+      schemaVersion: HIERARCHY_METADATA_SCHEMA_VERSION,
+      generatedAt: Date.now(),
+      records: mergedCatRecords,
+    },
+  };
+
+  const categorizationMetadata = reconcileCategorizationMetadata(preReconciledCollection);
+
   return {
     nextCollection: {
-      ...existing,
-      categories,
-      decks,
-      cards,
-      cardImages,
-      deckNotes,
-      reviewHistory,
-      fsrsParameterSets,
+      ...preReconciledCollection,
+      categorizationMetadata,
     },
     summary,
   };

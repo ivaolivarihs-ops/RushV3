@@ -45,8 +45,26 @@ data class DeckAnalyticsSummary(
     val cramActivityCount: Int = 0,
     val totalActivityCount: Int = totalReviews,
     val activityPercent: Int = 0,
-    val hasInsufficientData: Boolean = false
+    val hasInsufficientData: Boolean = false,
+    val masteryPercent: Int = learnedPercent,
+    val retentionPercent: Int = accuracyPercent
 )
+
+enum class DeckMasteryCategoryTab(val label: String) {
+    COURSES("Courses"),
+    TOPICS("Topics")
+}
+
+enum class DeckMasterySortMode(val label: String, val isDescending: Boolean) {
+    MOST_REVIEWED("Most reviewed", true),
+    LEAST_REVIEWED("Least reviewed", false),
+    HIGHEST_MASTERY("Highest mastery", true),
+    LOWEST_MASTERY("Lowest mastery", false),
+    HIGHEST_ACCURACY("Highest accuracy", true),
+    LOWEST_ACCURACY("Lowest accuracy", false),
+    MOST_IMPROVED("Most improved", true),
+    LEAST_IMPROVED("Least improved", false)
+}
 
 data class DailyReviewTrend(
     val date: LocalDate,
@@ -164,7 +182,9 @@ data class StudyAnalyticsDashboard(
     val leastReviewedSubdecks: List<DeckAnalyticsSummary> = emptyList(),
     val mostRepeatedMajorDecks: List<DeckAnalyticsSummary> = emptyList(),
     val mostRepeatedSubdecks: List<DeckAnalyticsSummary> = emptyList(),
-    val insufficientDataDecks: List<DeckAnalyticsSummary> = emptyList()
+    val insufficientDataDecks: List<DeckAnalyticsSummary> = emptyList(),
+    val courseMasteryDecks: List<DeckAnalyticsSummary> = majorDecks,
+    val topicMasteryDecks: List<DeckAnalyticsSummary> = subdecks
 )
 
 object AnalyticsEngine {
@@ -267,7 +287,9 @@ object AnalyticsEngine {
             leastReviewedSubdecks = leastReviewedSubdecks,
             mostRepeatedMajorDecks = mostRepeatedMajorDecks,
             mostRepeatedSubdecks = mostRepeatedSubdecks,
-            insufficientDataDecks = insufficientDataDecks
+            insufficientDataDecks = insufficientDataDecks,
+            courseMasteryDecks = majorSummaries,
+            topicMasteryDecks = subdeckSummaries
         )
     }
 
@@ -415,6 +437,29 @@ object AnalyticsEngine {
             ((learnedCount.toDouble() / eligible.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
         } else 0
 
+        val masteryPercent = if (scopedCards.isEmpty()) {
+            0
+        } else {
+            val totalScore = scopedCards.sumOf { card ->
+                if (card.reviewCount == 0 && card.status == CardStatus.NEW) {
+                    0.0
+                } else {
+                    val statusWeight = when (card.status) {
+                        CardStatus.REVIEW -> 0.55
+                        CardStatus.LEARNING -> 0.25
+                        CardStatus.RELEARNING -> 0.20
+                        CardStatus.NEW -> 0.0
+                    }
+                    val stabilityWeight = (kotlin.math.ln(1.0 + card.stability.coerceAtLeast(0.0)) / kotlin.math.ln(31.0)).coerceIn(0.0, 1.0) * 0.30
+                    val difficultyEase = ((10.0 - card.difficulty.coerceIn(1.0, 10.0)) / 9.0).coerceIn(0.0, 1.0) * 0.15
+                    val lapsePenalty = (card.lapses * 0.06).coerceAtMost(0.28)
+                    (statusWeight + stabilityWeight + difficultyEase - lapsePenalty).coerceIn(0.05, 1.0)
+                }
+            }
+            ((totalScore / scopedCards.size.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+        }
+        val retentionPercent = if (totalReviews > 0) accuracyPercent else masteryPercent
+
         return DeckAnalyticsSummary(
             deck = deck,
             pathLabel = DeckOrganizer.buildDeckPathLabel(deck.id, allDecks),
@@ -438,7 +483,9 @@ object AnalyticsEngine {
             cramActivityCount = cramActivityCount,
             totalActivityCount = totalActivityCount,
             activityPercent = 0,
-            hasInsufficientData = hasInsufficientData
+            hasInsufficientData = hasInsufficientData,
+            masteryPercent = masteryPercent,
+            retentionPercent = retentionPercent
         )
     }
 
@@ -842,6 +889,66 @@ object AnalyticsEngine {
             ProgressSortOrder.LOWEST_FIRST ->
                 compareBy<DeckAnalyticsSummary> { it.learnedPercent }
                     .thenByDescending { it.cardCount }
+                    .thenBy { it.deck.title.lowercase() }
+        }
+        return items.sortedWith(comparator)
+    }
+
+    fun toggleDeckMasterySortDirection(mode: DeckMasterySortMode): DeckMasterySortMode = when (mode) {
+        DeckMasterySortMode.MOST_REVIEWED -> DeckMasterySortMode.LEAST_REVIEWED
+        DeckMasterySortMode.LEAST_REVIEWED -> DeckMasterySortMode.MOST_REVIEWED
+        DeckMasterySortMode.HIGHEST_MASTERY -> DeckMasterySortMode.LOWEST_MASTERY
+        DeckMasterySortMode.LOWEST_MASTERY -> DeckMasterySortMode.HIGHEST_MASTERY
+        DeckMasterySortMode.HIGHEST_ACCURACY -> DeckMasterySortMode.LOWEST_ACCURACY
+        DeckMasterySortMode.LOWEST_ACCURACY -> DeckMasterySortMode.HIGHEST_ACCURACY
+        DeckMasterySortMode.MOST_IMPROVED -> DeckMasterySortMode.LEAST_IMPROVED
+        DeckMasterySortMode.LEAST_IMPROVED -> DeckMasterySortMode.MOST_IMPROVED
+    }
+
+    /**
+     * Sorts unified Deck Mastery Overview items across all 8 interactive sort modes without
+     * conflating review frequency with mastery.
+     */
+    fun sortDeckMasteryItems(
+        items: List<DeckAnalyticsSummary>,
+        sortMode: DeckMasterySortMode
+    ): List<DeckAnalyticsSummary> {
+        val comparator = when (sortMode) {
+            DeckMasterySortMode.MOST_REVIEWED ->
+                compareByDescending<DeckAnalyticsSummary> { it.totalActivityCount }
+                    .thenByDescending { it.totalReviews }
+                    .thenBy { it.deck.title.lowercase() }
+            DeckMasterySortMode.LEAST_REVIEWED ->
+                compareBy<DeckAnalyticsSummary> { it.totalActivityCount }
+                    .thenBy { it.coveragePercent }
+                    .thenBy { it.deck.title.lowercase() }
+            DeckMasterySortMode.HIGHEST_MASTERY ->
+                compareByDescending<DeckAnalyticsSummary> { it.masteryPercent }
+                    .thenByDescending { it.accuracyPercent }
+                    .thenBy { it.deck.title.lowercase() }
+            DeckMasterySortMode.LOWEST_MASTERY ->
+                compareBy<DeckAnalyticsSummary> { it.masteryPercent }
+                    .thenBy { it.accuracyPercent }
+                    .thenBy { it.deck.title.lowercase() }
+            DeckMasterySortMode.HIGHEST_ACCURACY ->
+                compareByDescending<DeckAnalyticsSummary> { it.totalReviews > 0 }
+                    .thenByDescending { it.accuracyPercent }
+                    .thenByDescending { it.totalReviews }
+                    .thenBy { it.deck.title.lowercase() }
+            DeckMasterySortMode.LOWEST_ACCURACY ->
+                compareByDescending<DeckAnalyticsSummary> { it.totalReviews > 0 }
+                    .thenBy { it.accuracyPercent }
+                    .thenByDescending { it.failedAttempts }
+                    .thenBy { it.deck.title.lowercase() }
+            DeckMasterySortMode.MOST_IMPROVED ->
+                compareByDescending<DeckAnalyticsSummary> { it.totalReviews >= 2 }
+                    .thenByDescending { it.accuracyTrendDelta }
+                    .thenByDescending { it.masteryPercent }
+                    .thenBy { it.deck.title.lowercase() }
+            DeckMasterySortMode.LEAST_IMPROVED ->
+                compareByDescending<DeckAnalyticsSummary> { it.totalReviews >= 2 }
+                    .thenBy { it.accuracyTrendDelta }
+                    .thenBy { it.masteryPercent }
                     .thenBy { it.deck.title.lowercase() }
         }
         return items.sortedWith(comparator)

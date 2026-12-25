@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.rush.flashcards.data.local.dao.DeckWithStats
@@ -56,9 +57,12 @@ import com.rush.flashcards.domain.CategoryLearningProgress
 import com.rush.flashcards.domain.DailyReviewTrend
 import com.rush.flashcards.domain.DeckAnalyticsSummary
 import com.rush.flashcards.domain.DeckDetailAnalytics
+import com.rush.flashcards.domain.DeckMasteryCategoryTab
+import com.rush.flashcards.domain.DeckMasterySortMode
 import com.rush.flashcards.domain.FsrsScheduler
 import com.rush.flashcards.domain.ProgressSortOrder
 import com.rush.flashcards.domain.StudyAnalyticsDashboard
+import com.rush.flashcards.ui.components.AdaptiveFitText
 import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.RushDialog
 import com.rush.flashcards.ui.components.RushGlassSubSurface
@@ -632,49 +636,9 @@ fun LearningHistoryScreen(
         }
 
         item {
-            BatteryHealthSectionCard(
-                title = "Least Reviewed Major Decks",
-                subtitle = "Study coverage (% of cards studied)",
-                items = dashboard.leastReviewedMajorDecks,
-                emptyText = "No major decks created yet.",
-                percentSelector = { it.coveragePercent },
-                colorSelector = { pct -> coverageHealthColor(pct) },
-                onOpenDeck = onOpenDeck
-            )
-        }
-
-        item {
-            BatteryHealthSectionCard(
-                title = "Least Reviewed Subdecks",
-                subtitle = "Study coverage (% of cards studied)",
-                items = dashboard.leastReviewedSubdecks,
-                emptyText = "No subdecks created yet.",
-                percentSelector = { it.coveragePercent },
-                colorSelector = { pct -> coverageHealthColor(pct) },
-                onOpenDeck = onOpenDeck
-            )
-        }
-
-        item {
-            BatteryHealthSectionCard(
-                title = "Most Repeated Major Decks",
-                subtitle = "Study frequency (% of peak deck activity)",
-                items = dashboard.mostRepeatedMajorDecks,
-                emptyText = "No major deck study activity recorded yet.",
-                percentSelector = { it.activityPercent },
-                colorSelector = { MaterialTheme.colorScheme.primary },
-                onOpenDeck = onOpenDeck
-            )
-        }
-
-        item {
-            BatteryHealthSectionCard(
-                title = "Most Repeated Subdecks",
-                subtitle = "Study frequency (% of peak subdeck activity)",
-                items = dashboard.mostRepeatedSubdecks,
-                emptyText = "No subdeck study activity recorded yet.",
-                percentSelector = { it.activityPercent },
-                colorSelector = { MaterialTheme.colorScheme.primary },
+            UnifiedDeckMasteryOverviewCard(
+                courseDecks = dashboard.courseMasteryDecks,
+                topicDecks = dashboard.topicMasteryDecks,
                 onOpenDeck = onOpenDeck
             )
         }
@@ -1949,6 +1913,209 @@ private fun OrganizerDeckTile(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnifiedDeckMasteryOverviewCard(
+    courseDecks: List<DeckAnalyticsSummary>,
+    topicDecks: List<DeckAnalyticsSummary>,
+    onOpenDeck: (String) -> Unit
+) {
+    var activeTab by remember { mutableStateOf(DeckMasteryCategoryTab.COURSES) }
+    var sortMode by remember { mutableStateOf(DeckMasterySortMode.HIGHEST_MASTERY) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    val baseItems = if (activeTab == DeckMasteryCategoryTab.COURSES) courseDecks else topicDecks
+    val sortedItems = remember(baseItems, sortMode) {
+        AnalyticsEngine.sortDeckMasteryItems(baseItems, sortMode)
+    }
+
+    RushModernCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Deck Mastery Overview",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "FSRS mastery separated from review frequency",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = { sortMode = AnalyticsEngine.toggleDeckMasterySortDirection(sortMode) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (sortMode.isDescending) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                            contentDescription = "Toggle sort direction",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Box {
+                        OutlinedButton(
+                            onClick = { sortMenuExpanded = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = sortMode.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuExpanded,
+                            onDismissRequest = { sortMenuExpanded = false }
+                        ) {
+                            DeckMasterySortMode.entries.forEach { mode ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = mode.label,
+                                            fontWeight = if (mode == sortMode) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (mode == sortMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    onClick = {
+                                        sortMode = mode
+                                        sortMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                DeckMasteryCategoryTab.entries.forEach { tab ->
+                    val count = if (tab == DeckMasteryCategoryTab.COURSES) courseDecks.size else topicDecks.size
+                    val selected = activeTab == tab
+                    FilterChip(
+                        selected = selected,
+                        onClick = { activeTab = tab },
+                        label = { Text("${tab.label} ($count)", style = MaterialTheme.typography.labelMedium) }
+                    )
+                }
+            }
+
+            if (sortedItems.isEmpty()) {
+                Text(
+                    text = if (activeTab == DeckMasteryCategoryTab.COURSES) {
+                        "No course decks available yet."
+                    } else {
+                        "No topic decks available yet."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                val rows = sortedItems.chunked(2)
+                rows.forEach { pair ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        pair.forEach { summary ->
+                            val primaryColor = coverageHealthColor(summary.masteryPercent)
+                            RushGlassSubSurface(
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(138.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOpenDeck(summary.deck.id) }
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxSize().padding(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        AdaptiveFitText(
+                                            text = summary.deck.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxFontSize = 13.5.sp,
+                                            minFontSize = 10.sp,
+                                            maxLines = 2,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "${summary.masteryPercent}%",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = primaryColor
+                                        )
+                                    }
+
+                                    LinearProgressIndicator(
+                                        progress = { (summary.masteryPercent / 100f).coerceIn(0f, 1f) },
+                                        color = primaryColor,
+                                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp))
+                                    )
+
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Acc ${summary.accuracyPercent}% • Cov ${summary.coveragePercent}%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val deltaLabel = if (summary.totalReviews >= 2) {
+                                            val sign = if (summary.accuracyTrendDelta > 0) "+" else ""
+                                            "$sign${summary.accuracyTrendDelta}%"
+                                        } else {
+                                            "—"
+                                        }
+                                        Text(
+                                            text = "${summary.totalReviews} rev • Trend $deltaLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (pair.size < 2) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
             }
         }
     }

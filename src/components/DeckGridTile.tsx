@@ -11,11 +11,14 @@ import {
   Tags,
   Trash2,
 } from 'lucide-react';
+import { HIERARCHY_LEVEL_LABELS, type DeckCategorizationRecord } from '../types/rush';
 import { completionPercent, type DeckWithStats } from '../utils/deckOrganizer';
+import { AdaptiveFitText } from './AdaptiveFitText';
 
 export interface DeckGridTileProps {
   item: DeckWithStats;
   noteCount: number;
+  categorizationRecord?: DeckCategorizationRecord | null;
   onOpenDeck: () => void;
   onOpenNotes?: () => void;
   onToggleFavorite: () => void;
@@ -34,23 +37,10 @@ const RING_STROKE = 4;
 const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-function getDeckTitleTypographyClass(title: string): string {
-  const len = title.trim().length;
-  if (len > 72) {
-    return 'text-[10.5px] leading-[1.16] line-clamp-4';
-  }
-  if (len > 48) {
-    return 'text-[11.5px] leading-[1.2] line-clamp-3';
-  }
-  if (len > 28) {
-    return 'text-[12.5px] leading-[1.22] line-clamp-3';
-  }
-  return 'text-[13.5px] sm:text-[14px] leading-[1.26] line-clamp-2';
-}
-
 export function DeckGridTile({
   item,
   noteCount,
+  categorizationRecord,
   onOpenDeck,
   onOpenNotes,
   onToggleFavorite,
@@ -79,11 +69,23 @@ export function DeckGridTile({
 
   const progress = completionPercent(item.totalCards, item.knownCards);
   const dashOffset = RING_CIRCUMFERENCE * (1 - progress / 100);
-  const showSubdeckBadge = item.deck.isMainDeck || item.subdeckCount > 0;
+  const showSubdeckCount = item.deck.isMainDeck || item.subdeckCount > 0;
   const hasMenuActions = Boolean(
     onToggleSelect || onEditDeck || onCategorizeDeck || onMoveDeck || onExportDeck || onDeleteDeck,
   );
-  const titleClass = getDeckTitleTypographyClass(item.deck.title);
+
+  const hierarchyLabel =
+    categorizationRecord && categorizationRecord.assignedLevel !== 'UNCLASSIFIED'
+      ? HIERARCHY_LEVEL_LABELS[categorizationRecord.assignedLevel]
+      : null;
+
+  const topMetaText = [
+    showSubdeckCount ? `${item.subdeckCount} Subdeck${item.subdeckCount === 1 ? '' : 's'}` : null,
+    hierarchyLabel,
+    item.categoryName,
+  ]
+    .filter((v): v is string => Boolean(v))
+    .join(' · ');
 
   const handleTileClick = () => {
     if (isSelectionMode && onToggleSelect) {
@@ -96,7 +98,7 @@ export function DeckGridTile({
   return (
     <div
       data-testid={`deck-tile-${item.deck.id}`}
-      className="relative rounded-2xl p-3 sm:p-4 rush-card h-[168px] w-full min-w-0 flex flex-col justify-between select-none transition-transform hover:-translate-y-[1px]"
+      className="relative rounded-2xl p-3 sm:p-4 rush-card h-[172px] w-full min-w-0 flex flex-col justify-between select-none transition-transform hover:-translate-y-[1px]"
       style={
         isSelected
           ? {
@@ -129,33 +131,22 @@ export function DeckGridTile({
             </button>
           )}
 
-          {showSubdeckBadge ? (
-            <span
-              className="inline-flex items-center px-1.5 sm:px-2 py-0.5 rounded-md text-[10px] sm:text-[11px] font-semibold whitespace-nowrap shrink-0 tabular-nums"
-              style={{
-                backgroundColor: 'var(--rush-primary-container)',
-                color: 'var(--rush-on-primary-container)',
-              }}
-            >
-              {item.subdeckCount} Subdeck{item.subdeckCount === 1 ? '' : 's'}
-            </span>
-          ) : (
-            <Folder
-              className="w-4 h-4 shrink-0"
-              style={{ color: 'var(--rush-primary)' }}
-              aria-hidden="true"
-            />
-          )}
+          <Folder
+            className="w-3.5 h-3.5 shrink-0"
+            style={{ color: 'var(--rush-primary)' }}
+            aria-hidden="true"
+          />
 
-          {item.categoryName && (
-            <span
-              className="text-[10px] sm:text-[11px] font-medium truncate min-w-0"
+          <div className="min-w-0 flex-1">
+            <AdaptiveFitText
+              text={topMetaText || 'Deck'}
+              maxFontSize={11}
+              minFontSize={9.5}
+              maxLines={1}
+              className="font-medium tabular-nums"
               style={{ color: 'var(--rush-on-muted)' }}
-              title={item.categoryName}
-            >
-              {item.categoryName}
-            </span>
-          )}
+            />
+          </div>
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
@@ -286,15 +277,18 @@ export function DeckGridTile({
       <button
         type="button"
         onClick={handleTileClick}
-        className="w-full h-[60px] flex items-center justify-between gap-3 text-left shrink-0 overflow-hidden focus:outline-none"
+        className="w-full h-[64px] flex items-center justify-between gap-3 text-left shrink-0 overflow-hidden focus:outline-none"
       >
-        <div className="min-w-0 flex-1 flex flex-col justify-center overflow-hidden">
-          <h3
-            className={`font-bold break-words ${titleClass}`}
-            title={item.deck.title}
-          >
-            {item.deck.title}
-          </h3>
+        <div className="min-w-0 flex-1 h-full flex items-center overflow-hidden">
+          <AdaptiveFitText
+            as="h3"
+            text={item.deck.title}
+            maxFontSize={15}
+            minFontSize={10.5}
+            lineHeight={1.2}
+            maxLines={3}
+            className="font-bold tracking-tight"
+          />
         </div>
 
         {/* Circular Progress Ring */}

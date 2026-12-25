@@ -43,7 +43,7 @@ const EXPORT_FORMATS: {
     label: 'RUSH (.rush)',
     extension: 'rush',
     description:
-      'Native RUSH backup preserving decks, subdecks, BASIC/CLOZE/MCQ cards, Program/Course/Topic categories, FSRS scheduling, rich notes, original PDF/DOC/DOCX documents, images, versioning, and SHA-256 verification.',
+      'Native RUSH backup preserving decks, subdecks, BASIC/CLOZE/MCQ cards, 5-tier hierarchical categorization metadata & manual overrides, FSRS scheduling, rich notes, original PDF/DOC/DOCX documents, images, versioning, and SHA-256 verification.',
     usesPackageIcon: true,
   },
   {
@@ -169,7 +169,7 @@ export function ExportView({
         });
         const fileName = buildStandardRushFilename('rush');
         triggerFileDownload(blobBytes, fileName, 'application/octet-stream');
-        const msg = `Exported ${fileName} (v${manifest.formatVersion} · ${manifest.deckCount} decks, ${manifest.cardCount} cards, ${manifest.categoryCount} categories, ${manifest.noteCount} notes, ${manifest.attachmentCount} files)`;
+        const msg = `Exported ${fileName} (v${manifest.formatVersion} · ${manifest.deckCount} decks, ${manifest.cardCount} cards, ${manifest.classifiedDeckCount ?? 0} hierarchy records, ${manifest.manualOverrideCount ?? 0} manual override(s), ${manifest.noteCount} notes, ${manifest.attachmentCount} files)`;
         setLastResult(msg);
         onNotify('Exported .rush backup');
       } else if (selectedFormat === 'APKG') {
@@ -695,11 +695,17 @@ export function ImportView({
               <div>
                 Card types: {pendingRush.manifest.cardTypeBreakdown.basic} Basic · {pendingRush.manifest.cardTypeBreakdown.cloze} Cloze · {pendingRush.manifest.cardTypeBreakdown.multipleChoice} Multiple Choice · Integrity SHA-256 verified
               </div>
-              {((pendingRush.manifest.programCount ?? 0) > 0 ||
+              {((pendingRush.manifest.classifiedDeckCount ?? 0) > 0 ||
+                (pendingRush.manifest.programCount ?? 0) > 0 ||
                 (pendingRush.manifest.courseCount ?? 0) > 0 ||
                 (pendingRush.manifest.topicCount ?? 0) > 0) && (
                 <div style={{ color: 'var(--rush-on-muted)' }}>
-                  Classifications preserved: {pendingRush.manifest.programCount ?? 0} Program(s) · {pendingRush.manifest.courseCount ?? 0} Course(s) · {pendingRush.manifest.topicCount ?? 0} Topic(s)
+                  Hierarchical categorization preserved: {pendingRush.manifest.classifiedDeckCount ?? 0} classified deck(s)
+                  {(pendingRush.manifest.manualOverrideCount ?? 0) > 0
+                    ? ` · ${pendingRush.manifest.manualOverrideCount} manual override(s)`
+                    : ''}
+                  {' · '}
+                  {pendingRush.manifest.programCount ?? 0} Program(s) · {pendingRush.manifest.courseCount ?? 0} Course(s) · {pendingRush.manifest.topicCount ?? 0} Topic(s)
                 </div>
               )}
             </div>

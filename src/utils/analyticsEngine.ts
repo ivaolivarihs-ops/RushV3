@@ -1,0 +1,794 @@
+import {
+  HIERARCHY_LEVEL_LABELS,
+  type CardEntity,
+  type DeckCategorizationRecord,
+  type DeckEntity,
+  type HierarchicalCategorizationMetadata,
+  type HierarchyLevel,
+  type HierarchyNodeRef,
+  type ReviewHistoryEntity,
+  type ReviewRating,
+  type RushCollection,
+} from '../types/rush';
+import { collectDescendantDeckIds } from './deckOrganizer';
+import { formatHierarchyPath, reconcileCategorizationMetadata } from './hierarchyCategorizer';
+
+export const MIN_REVIEWS_FOR_PERFORMANCE = 3;
+
+export type DeckMasteryCategoryTab = 'COURSES' | 'TOPICS';
+
+export type DeckMasterySortMode =
+  | 'MOST_REVIEWED'
+  | 'LEAST_REVIEWED'
+  | 'HIGHEST_MASTERY'
+  | 'LOWEST_MASTERY'
+  | 'HIGHEST_ACCURACY'
+  | 'LOWEST_ACCURACY'
+  | 'MOST_IMPROVED'
+  | 'LEAST_IMPROVED';
+
+export const DECK_MASTERY_SORT_OPTIONS: ReadonlyArray<{
+  mode: DeckMasterySortMode;
+  label: string;
+  shortLabel: string;
+  metricGroup: 'REVIEWS' | 'MASTERY' | 'ACCURACY' | 'IMPROVEMENT';
+  direction: 'DESC' | 'ASC';
+}> = [
+  { mode: 'MOST_REVIEWED', label: 'Most reviewed', shortLabel: 'Most reviewed', metricGroup: 'REVIEWS', direction: 'DESC' },
+  { mode: 'LEAST_REVIEWED', label: 'Least reviewed', shortLabel: 'Least reviewed', metricGroup: 'REVIEWS', direction: 'ASC' },
+  { mode: 'HIGHEST_MASTERY', label: 'Highest mastery', shortLabel: 'Highest mastery', metricGroup: 'MASTERY', direction: 'DESC' },
+  { mode: 'LOWEST_MASTERY', label: 'Lowest mastery', shortLabel: 'Lowest mastery', metricGroup: 'MASTERY', direction: 'ASC' },
+  { mode: 'HIGHEST_ACCURACY', label: 'Highest accuracy', shortLabel: 'Highest accuracy', metricGroup: 'ACCURACY', direction: 'DESC' },
+  { mode: 'LOWEST_ACCURACY', label: 'Lowest accuracy', shortLabel: 'Lowest accuracy', metricGroup: 'ACCURACY', direction: 'ASC' },
+  { mode: 'MOST_IMPROVED', label: 'Most improved', shortLabel: 'Most improved', metricGroup: 'IMPROVEMENT', direction: 'DESC' },
+  { mode: 'LEAST_IMPROVED', label: 'Least improved', shortLabel: 'Least improved', metricGroup: 'IMPROVEMENT', direction: 'ASC' },
+];
+
+export type StrengthClassification =
+  | 'STRENGTH'
+  | 'IMPROVING'
+  | 'NEEDS_REVIEW'
+  | 'INSUFFICIENT_DATA';
+
+export interface ScopeAnalyticsMetrics {
+  totalCards: number;
+  studiedCards: number;
+  learnedCards: number;
+  learningCards: number;
+  newCards: number;
+  difficultCards: number;
+  dueCards: number;
+  totalReviews: number;
+  recentReviews7d: number;
+  reviewProgressPercent: number;
+  masteryPercent: number;
+  accuracyPercent: number | null;
+  retentionPercent: number | null;
+  coveragePercent: number;
+  improvementDeltaPercent: number | null;
+  averageDifficulty: number | null;
+  averageStabilityDays: number | null;
+  strengthStatus: StrengthClassification;
+  lastStudiedAt: number | null;
+}
+
+export interface DeckMasteryOverviewItem {
+  id: string;
+  deckId: string | null;
+  deckIds: string[];
+  title: string;
+  subtitle: string;
+  categoryTab: DeckMasteryCategoryTab;
+  hierarchyLevel: HierarchyLevel;
+  hierarchyLevelLabel: string;
+  subdeckCount: number;
+  metrics: ScopeAnalyticsMetrics;
+  record: DeckCategorizationRecord | null;
+}
+
+export interface HierarchyAnalyticsNode {
+  id: string;
+  label: string;
+  level: HierarchyLevel;
+  levelLabel: string;
+  deckId: string | null;
+  deckIds: string[];
+  metrics: ScopeAnalyticsMetrics;
+  children: HierarchyAnalyticsNode[];
+  path: Array<{ id: string; label: string; level: HierarchyLevel }>;
+}
+
+export interface CollectionAnalyticsReport {
+  overall: ScopeAnalyticsMetrics;
+  coursesOverview: DeckMasteryOverviewItem[];
+  topicsOverview: DeckMasteryOverviewItem[];
+  hierarchyRoots: HierarchyAnalyticsNode[];
+  nodeIndex: Map<string, HierarchyAnalyticsNode>;
+  strengths: DeckMasteryOverviewItem[];
+  weaknesses: DeckMasteryOverviewItem[];
+  categorizationMetadata: HierarchicalCategorizationMetadata;
+}
+
+const DAY_MS = 86_400_000;
+
+function ratingQualityScore(rating: ReviewRating): number {
+  switch (rating) {
+    case 'AGAIN':
+      return 0;
+    case 'HARD':
+      return 0.55;
+    case 'GOOD':
+      return 0.85;
+    case 'EASY':
+      return 1;
+  }
+}
+
+/**
+ * Computes individual card mastery (0..1) grounded strictly in FSRS stability,
+ * recall accuracy, status, and lapse history — never raw review volume.
+ */
+export function computeCardMasteryScore(card: CardEntity): number {
+  if (card.status === 'NEW' && card.reviewCount === 0 && card.cramReviewCount === 0) {
+    return 0;
+  }
+
+  const stability = Math.max(0, Number.isFinite(card.stability) ? card.stability : 0);
+  // Logarithmic maturity curve: stability=1d -> 0.20, 7d -> 0.60, 14d -> 0.79, 30d+ -> 1.0
+  const stabilityScore = Math.min(1, Math.log1p(stability) / Math.log1p(30));
+
+  const accuracyScore =
+    card.reviewCount > 0
+      ? Math.max(0, Math.min(1, card.correctCount / card.reviewCount))
+      : card.cramDifficulty === 'EASY'
+        ? 0.75
+        : card.cramDifficulty === 'MODERATE'
+          ? 0.5
+          : 0.35;
+
+  const lapseFactor = Math.max(0.25, 1 - Math.min(0.65, Math.max(0, card.lapses) * 0.14));
+
+  const statusCap =
+    card.status === 'REVIEW'
+      ? 1.0
+      : card.status === 'LEARNING'
+        ? 0.55
+        : card.status === 'RELEARNING'
+          ? 0.45
+          : 0.25;
+
+  const raw = (0.58 * stabilityScore + 0.42 * accuracyScore) * lapseFactor;
+  return Math.max(0, Math.min(statusCap, raw));
+}
+
+/**
+ * Computes FSRS-6 power-law retrievability R(t, S) = (1 + (19/81) * (t / S))^-0.5
+ * for a reviewed card with positive stability.
+ */
+export function computeCardRetrievability(card: CardEntity, nowMs: number): number | null {
+  if (card.stability <= 0 || card.lastReviewedAt === null) return null;
+  const elapsedDays = Math.max(0, (nowMs - card.lastReviewedAt) / DAY_MS);
+  const retrievability = Math.pow(1 + (19 / 81) * (elapsedDays / card.stability), -0.5);
+  return Math.max(0, Math.min(1, retrievability));
+}
+
+/**
+ * Computes real, deduplicated analytics metrics for any set of cards and review history.
+ */
+export function computeScopeMetrics(params: {
+  cards: readonly CardEntity[];
+  reviewHistory: readonly ReviewHistoryEntity[];
+  nowMs?: number;
+}): ScopeAnalyticsMetrics {
+  const { cards, reviewHistory, nowMs = Date.now() } = params;
+
+  // Deduplicate cards by ID
+  const uniqueCardsMap = new Map<string, CardEntity>();
+  for (const c of cards) {
+    if (!c.deletedAt && !uniqueCardsMap.has(c.id)) {
+      uniqueCardsMap.set(c.id, c);
+    }
+  }
+  const uniqueCards = Array.from(uniqueCardsMap.values());
+  const cardIdSet = new Set(uniqueCardsMap.keys());
+
+  // Filter and sort history for these cards chronologically
+  const scopedHistory = reviewHistory
+    .filter((h) => !h.deletedAt && cardIdSet.has(h.cardId) && Number.isFinite(h.reviewedAt))
+    .sort((a, b) => a.reviewedAt - b.reviewedAt);
+
+  const historyCountByCard = new Map<string, number>();
+  for (const h of scopedHistory) {
+    historyCountByCard.set(h.cardId, (historyCountByCard.get(h.cardId) ?? 0) + 1);
+  }
+
+  let studiedCards = 0;
+  let learnedCards = 0;
+  let learningCards = 0;
+  let newCards = 0;
+  let difficultCards = 0;
+  let dueCards = 0;
+  let masterySum = 0;
+  let retrievabilitySum = 0;
+  let retrievabilityCount = 0;
+  let difficultySum = 0;
+  let difficultyCount = 0;
+  let stabilitySum = 0;
+  let stabilityCount = 0;
+  let totalReviews = 0;
+  let fallbackPassed = 0;
+  let fallbackTotal = 0;
+  let lastStudiedAt: number | null = null;
+
+  for (const card of uniqueCards) {
+    const histCount = historyCountByCard.get(card.id) ?? 0;
+    const cardTotalReviews = Math.max(histCount, card.reviewCount);
+    totalReviews += cardTotalReviews;
+
+    if (histCount === 0 && card.reviewCount > 0) {
+      fallbackTotal += card.reviewCount;
+      fallbackPassed += Math.min(card.reviewCount, card.correctCount);
+    }
+
+    const isStudied = cardTotalReviews > 0 || card.cramReviewCount > 0 || card.status !== 'NEW';
+    if (isStudied) {
+      studiedCards++;
+      difficultySum += card.difficulty;
+      difficultyCount++;
+    }
+
+    if (card.status === 'NEW') {
+      newCards++;
+      if (card.dueAt === null || card.dueAt <= nowMs) dueCards++;
+    } else if (card.status === 'REVIEW') {
+      learnedCards++;
+      if (card.dueAt !== null && card.dueAt <= nowMs) dueCards++;
+    } else {
+      learningCards++;
+      if (card.dueAt === null || card.dueAt <= nowMs) dueCards++;
+    }
+
+    if (
+      card.status === 'RELEARNING' ||
+      (card.status === 'LEARNING' && card.lapses > 0) ||
+      (isStudied && card.difficulty >= 7.0)
+    ) {
+      difficultCards++;
+    }
+
+    masterySum += computeCardMasteryScore(card);
+
+    const r = computeCardRetrievability(card, nowMs);
+    if (r !== null) {
+      retrievabilitySum += r;
+      retrievabilityCount++;
+    }
+    if (card.stability > 0) {
+      stabilitySum += card.stability;
+      stabilityCount++;
+    }
+
+    const cardLast = Math.max(card.lastReviewedAt ?? 0, card.lastCramStudiedAt ?? 0);
+    if (cardLast > 0 && (lastStudiedAt === null || cardLast > lastStudiedAt)) {
+      lastStudiedAt = cardLast;
+    }
+  }
+
+  for (const h of scopedHistory) {
+    if (lastStudiedAt === null || h.reviewedAt > lastStudiedAt) {
+      lastStudiedAt = h.reviewedAt;
+    }
+  }
+
+  const totalCards = uniqueCards.length;
+  const coveragePercent = totalCards > 0 ? Math.round((studiedCards / totalCards) * 100) : 0;
+  const reviewProgressPercent =
+    totalCards > 0
+      ? Math.max(
+          0,
+          Math.min(100, Math.round(((learnedCards + learningCards * 0.4) / totalCards) * 100)),
+        )
+      : 0;
+  const masteryPercent = totalCards > 0 ? Math.round((masterySum / totalCards) * 100) : 0;
+
+  // Accuracy from actual graded reviews (history + fallback for cards without history rows)
+  const historyPassed = scopedHistory.filter((h) => h.rating !== 'AGAIN').length;
+  const gradedTotal = scopedHistory.length + fallbackTotal;
+  const gradedPassed = historyPassed + fallbackPassed;
+  const accuracyPercent =
+    gradedTotal > 0 ? Math.round((gradedPassed / gradedTotal) * 100) : null;
+
+  // Retention: FSRS retrievability blended with review-stage recall rate
+  const reviewStageHistory = scopedHistory.filter((h) => h.previousIntervalDays >= 1);
+  const reviewStagePassRate =
+    reviewStageHistory.length > 0
+      ? reviewStageHistory.filter((h) => h.rating !== 'AGAIN').length / reviewStageHistory.length
+      : null;
+  const avgRetrievability =
+    retrievabilityCount > 0 ? retrievabilitySum / retrievabilityCount : null;
+
+  let retentionPercent: number | null = null;
+  if (avgRetrievability !== null && reviewStagePassRate !== null) {
+    retentionPercent = Math.round((0.6 * avgRetrievability + 0.4 * reviewStagePassRate) * 100);
+  } else if (avgRetrievability !== null) {
+    retentionPercent = Math.round(avgRetrievability * 100);
+  } else if (reviewStagePassRate !== null) {
+    retentionPercent = Math.round(reviewStagePassRate * 100);
+  }
+
+  // Improvement over time: compare chronological earlier half vs recent half of review history
+  let improvementDeltaPercent: number | null = null;
+  if (scopedHistory.length >= 2) {
+    const mid = Math.floor(scopedHistory.length / 2);
+    const earlier = scopedHistory.slice(0, mid);
+    const recent = scopedHistory.slice(mid);
+
+    const earlierAcc =
+      (earlier.filter((h) => h.rating !== 'AGAIN').length / earlier.length) * 100;
+    const recentAcc = (recent.filter((h) => h.rating !== 'AGAIN').length / recent.length) * 100;
+    const accDelta = recentAcc - earlierAcc;
+
+    const earlierQual =
+      (earlier.reduce((sum, h) => sum + ratingQualityScore(h.rating), 0) / earlier.length) * 100;
+    const recentQual =
+      (recent.reduce((sum, h) => sum + ratingQualityScore(h.rating), 0) / recent.length) * 100;
+    const qualDelta = recentQual - earlierQual;
+
+    // Blend accuracy shift (primary) with rating quality progression (captures HARD -> GOOD/EASY growth)
+    improvementDeltaPercent = Math.round(accDelta * 0.7 + qualDelta * 0.3);
+  }
+
+  const sevenDaysAgo = nowMs - 7 * DAY_MS;
+  const recentReviews7d = scopedHistory.filter((h) => h.reviewedAt >= sevenDaysAgo).length;
+
+  let strengthStatus: StrengthClassification;
+  if (totalReviews < MIN_REVIEWS_FOR_PERFORMANCE) {
+    strengthStatus = 'INSUFFICIENT_DATA';
+  } else if (
+    masteryPercent >= 70 &&
+    (accuracyPercent ?? 0) >= 80 &&
+    (retentionPercent ?? 80) >= 75
+  ) {
+    strengthStatus = 'STRENGTH';
+  } else if (
+    masteryPercent < 55 ||
+    (accuracyPercent !== null && accuracyPercent < 70) ||
+    (improvementDeltaPercent !== null && improvementDeltaPercent <= -10)
+  ) {
+    strengthStatus = 'NEEDS_REVIEW';
+  } else {
+    strengthStatus = 'IMPROVING';
+  }
+
+  return {
+    totalCards,
+    studiedCards,
+    learnedCards,
+    learningCards,
+    newCards,
+    difficultCards,
+    dueCards,
+    totalReviews,
+    recentReviews7d,
+    reviewProgressPercent,
+    masteryPercent,
+    accuracyPercent,
+    retentionPercent,
+    coveragePercent,
+    improvementDeltaPercent,
+    averageDifficulty:
+      difficultyCount > 0 ? Number((difficultySum / difficultyCount).toFixed(2)) : null,
+    averageStabilityDays:
+      stabilityCount > 0 ? Number((stabilitySum / stabilityCount).toFixed(1)) : null,
+    strengthStatus,
+    lastStudiedAt,
+  };
+}
+
+/**
+ * Sorts Deck Mastery Overview items according to all 8 interactive sort criteria.
+ * Keeps unstudied null-metric items cleanly positioned without drowning out real weak topics.
+ */
+export function sortDeckMasteryItems(
+  items: readonly DeckMasteryOverviewItem[],
+  mode: DeckMasterySortMode,
+): DeckMasteryOverviewItem[] {
+  const copy = [...items];
+
+  const compareNullable = (
+    a: number | null,
+    b: number | null,
+    direction: 'ASC' | 'DESC',
+  ): number => {
+    if (a === null && b === null) return 0;
+    if (a === null) return 1; // Always push missing/ungraded values to the end
+    if (b === null) return -1;
+    return direction === 'DESC' ? b - a : a - b;
+  };
+
+  copy.sort((a, b) => {
+    let cmp = 0;
+    switch (mode) {
+      case 'MOST_REVIEWED':
+        cmp = b.metrics.totalReviews - a.metrics.totalReviews;
+        break;
+      case 'LEAST_REVIEWED':
+        cmp = a.metrics.totalReviews - b.metrics.totalReviews;
+        break;
+      case 'HIGHEST_MASTERY':
+        cmp = b.metrics.masteryPercent - a.metrics.masteryPercent;
+        break;
+      case 'LOWEST_MASTERY':
+        cmp = a.metrics.masteryPercent - b.metrics.masteryPercent;
+        break;
+      case 'HIGHEST_ACCURACY':
+        cmp = compareNullable(a.metrics.accuracyPercent, b.metrics.accuracyPercent, 'DESC');
+        break;
+      case 'LOWEST_ACCURACY':
+        cmp = compareNullable(a.metrics.accuracyPercent, b.metrics.accuracyPercent, 'ASC');
+        break;
+      case 'MOST_IMPROVED':
+        cmp = compareNullable(
+          a.metrics.improvementDeltaPercent,
+          b.metrics.improvementDeltaPercent,
+          'DESC',
+        );
+        break;
+      case 'LEAST_IMPROVED':
+        cmp = compareNullable(
+          a.metrics.improvementDeltaPercent,
+          b.metrics.improvementDeltaPercent,
+          'ASC',
+        );
+        break;
+    }
+    if (cmp !== 0) return cmp;
+    // Deterministic secondary tie-breakers
+    const masteryTie = b.metrics.masteryPercent - a.metrics.masteryPercent;
+    if (masteryTie !== 0) return masteryTie;
+    return a.title.localeCompare(b.title);
+  });
+
+  return copy;
+}
+
+export function toggleSortDirection(mode: DeckMasterySortMode): DeckMasterySortMode {
+  switch (mode) {
+    case 'MOST_REVIEWED':
+      return 'LEAST_REVIEWED';
+    case 'LEAST_REVIEWED':
+      return 'MOST_REVIEWED';
+    case 'HIGHEST_MASTERY':
+      return 'LOWEST_MASTERY';
+    case 'LOWEST_MASTERY':
+      return 'HIGHEST_MASTERY';
+    case 'HIGHEST_ACCURACY':
+      return 'LOWEST_ACCURACY';
+    case 'LOWEST_ACCURACY':
+      return 'HIGHEST_ACCURACY';
+    case 'MOST_IMPROVED':
+      return 'LEAST_IMPROVED';
+    case 'LEAST_IMPROVED':
+      return 'MOST_IMPROVED';
+  }
+}
+
+/**
+ * Builds the complete RUSH Analytics Report:
+ * - Overall collection metrics
+ * - Unified Deck Mastery Overview partitioned into Courses and Topics
+ * - Interactive 5-level Hierarchical Drill-Down Tree (skipping absent levels cleanly)
+ * - Strengths & Weaknesses lists grounded in real FSRS + review history
+ */
+export function buildCollectionAnalyticsReport(
+  collection: RushCollection,
+  nowMs = Date.now(),
+): CollectionAnalyticsReport {
+  const categorizationMetadata = reconcileCategorizationMetadata(collection, { nowMs });
+  const activeDecks = collection.decks.filter((d) => !d.deletedAt && !d.isArchived);
+  const activeDeckIds = new Set(activeDecks.map((d) => d.id));
+  const activeCards = collection.cards.filter((c) => !c.deletedAt && activeDeckIds.has(c.deckId));
+  const activeHistory = collection.reviewHistory.filter((h) => !h.deletedAt);
+
+  const cardsByDeck = new Map<string, CardEntity[]>();
+  for (const c of activeCards) {
+    const list = cardsByDeck.get(c.deckId);
+    if (list) list.push(c);
+    else cardsByDeck.set(c.deckId, [c]);
+  }
+
+  const directChildrenByDeck = new Map<string, DeckEntity[]>();
+  for (const d of activeDecks) {
+    if (d.parentDeckId && activeDeckIds.has(d.parentDeckId)) {
+      const list = directChildrenByDeck.get(d.parentDeckId);
+      if (list) list.push(d);
+      else directChildrenByDeck.set(d.parentDeckId, [d]);
+    }
+  }
+
+  const cardsForDeckScope = (deckIds: readonly string[]): CardEntity[] => {
+    const scoped: CardEntity[] = [];
+    for (const id of deckIds) {
+      const list = cardsByDeck.get(id);
+      if (list) scoped.push(...list);
+    }
+    return scoped;
+  };
+
+  const overall = computeScopeMetrics({
+    cards: activeCards,
+    reviewHistory: activeHistory,
+    nowMs,
+  });
+
+  // --- 1. Build Unified Deck Mastery Overview (Courses vs Topics) ---
+  const coursesOverview: DeckMasteryOverviewItem[] = [];
+  const topicsOverview: DeckMasteryOverviewItem[] = [];
+  const representedCourseGroupIds = new Set<string>();
+
+  // First, include every actual deck classified as COURSE
+  for (const deck of activeDecks) {
+    const rec = categorizationMetadata.records[deck.id] ?? null;
+    const lvl = rec?.assignedLevel ?? 'MAJOR_TOPIC';
+    const descendantIds = collectDescendantDeckIds(deck.id, activeDecks);
+    const scopeCards = cardsForDeckScope(descendantIds);
+    const metrics = computeScopeMetrics({
+      cards: scopeCards,
+      reviewHistory: activeHistory,
+      nowMs,
+    });
+
+    if (lvl === 'COURSE') {
+      const courseKey = rec?.course?.id ?? `deck:${deck.id}`;
+      representedCourseGroupIds.add(courseKey);
+      coursesOverview.push({
+        id: `course:${deck.id}`,
+        deckId: deck.id,
+        deckIds: descendantIds,
+        title: deck.title,
+        subtitle: rec?.program?.label ?? 'Course',
+        categoryTab: 'COURSES',
+        hierarchyLevel: 'COURSE',
+        hierarchyLevelLabel: HIERARCHY_LEVEL_LABELS.COURSE,
+        subdeckCount: Math.max(0, descendantIds.length - 1),
+        metrics,
+        record: rec,
+      });
+    } else if (lvl === 'PROGRAM') {
+      // Program container decks are shown in drill-down; only surface in Courses if it has direct cards and no child courses
+      const directCards = cardsByDeck.get(deck.id) ?? [];
+      if (directCards.length > 0 && descendantIds.length === 1) {
+        coursesOverview.push({
+          id: `course:${deck.id}`,
+          deckId: deck.id,
+          deckIds: descendantIds,
+          title: deck.title,
+          subtitle: 'Program',
+          categoryTab: 'COURSES',
+          hierarchyLevel: 'PROGRAM',
+          hierarchyLevelLabel: HIERARCHY_LEVEL_LABELS.PROGRAM,
+          subdeckCount: 0,
+          metrics,
+          record: rec,
+        });
+      }
+    } else {
+      // MAJOR_TOPIC, SUBTOPIC, SPECIFIC_LEARNING_AREA, UNCLASSIFIED -> Topics tab
+      const parentLabels = [
+        rec?.course?.label,
+        lvl !== 'MAJOR_TOPIC' ? rec?.majorTopic?.label : null,
+        lvl === 'SPECIFIC_LEARNING_AREA' ? rec?.subtopic?.label : null,
+      ].filter((v): v is string => Boolean(v && v.trim().length > 0 && v.trim() !== deck.title.trim()));
+
+      topicsOverview.push({
+        id: `topic:${deck.id}`,
+        deckId: deck.id,
+        deckIds: descendantIds,
+        title: deck.title,
+        subtitle:
+          parentLabels.length > 0
+            ? Array.from(new Set(parentLabels)).join(' › ')
+            : (rec?.program?.label ?? HIERARCHY_LEVEL_LABELS[lvl]),
+        categoryTab: 'TOPICS',
+        hierarchyLevel: lvl,
+        hierarchyLevelLabel: HIERARCHY_LEVEL_LABELS[lvl],
+        subdeckCount: Math.max(0, descendantIds.length - 1),
+        metrics,
+        record: rec,
+      });
+    }
+  }
+
+  // Also include synthetic Course groups from CategoryEntity assignments that don't have a dedicated Course deck
+  const groupedDecksByCourseRef = new Map<
+    string,
+    { ref: HierarchyNodeRef; programLabel: string | null; decks: DeckEntity[] }
+  >();
+  for (const deck of activeDecks) {
+    const rec = categorizationMetadata.records[deck.id];
+    if (!rec?.course) continue;
+    if (representedCourseGroupIds.has(rec.course.id)) continue;
+    const entry = groupedDecksByCourseRef.get(rec.course.id);
+    if (entry) {
+      entry.decks.push(deck);
+    } else {
+      groupedDecksByCourseRef.set(rec.course.id, {
+        ref: rec.course,
+        programLabel: rec.program?.label ?? null,
+        decks: [deck],
+      });
+    }
+  }
+
+  for (const { ref, programLabel, decks: groupedDecks } of groupedDecksByCourseRef.values()) {
+    const scopeDeckIdSet = new Set<string>();
+    for (const d of groupedDecks) {
+      for (const id of collectDescendantDeckIds(d.id, activeDecks)) {
+        scopeDeckIdSet.add(id);
+      }
+    }
+    const scopeIds = Array.from(scopeDeckIdSet);
+    const metrics = computeScopeMetrics({
+      cards: cardsForDeckScope(scopeIds),
+      reviewHistory: activeHistory,
+      nowMs,
+    });
+    coursesOverview.push({
+      id: `course-group:${ref.id}`,
+      deckId: groupedDecks.length === 1 ? groupedDecks[0].id : null,
+      deckIds: scopeIds,
+      title: ref.label,
+      subtitle: programLabel ?? 'Course',
+      categoryTab: 'COURSES',
+      hierarchyLevel: 'COURSE',
+      hierarchyLevelLabel: HIERARCHY_LEVEL_LABELS.COURSE,
+      subdeckCount: scopeIds.length,
+      metrics,
+      record: null,
+    });
+  }
+
+  // --- 2. Build 5-Level Hierarchical Drill-Down Tree (skipping absent levels cleanly) ---
+  interface MutableTreeNode {
+    id: string;
+    label: string;
+    level: HierarchyLevel;
+    deckId: string | null;
+    deckIdSet: Set<string>;
+    children: Map<string, MutableTreeNode>;
+  }
+
+  const rootMap = new Map<string, MutableTreeNode>();
+
+  for (const deck of activeDecks) {
+    const rec = categorizationMetadata.records[deck.id];
+    const chainRefs: Array<{ id: string; label: string; level: HierarchyLevel; deckId: string | null }> =
+      [];
+
+    const pushRef = (ref: HierarchyNodeRef | null | undefined, matchLevel: HierarchyLevel) => {
+      if (!ref || !ref.label.trim()) return;
+      const isSelfDeck = rec?.assignedLevel === matchLevel && ref.id === `deck:${deck.id}`;
+      // Avoid duplicating identical adjacent label
+      if (chainRefs.length > 0 && chainRefs[chainRefs.length - 1].id === ref.id) {
+        if (isSelfDeck) chainRefs[chainRefs.length - 1].deckId = deck.id;
+        return;
+      }
+      chainRefs.push({
+        id: ref.id,
+        label: ref.label.trim(),
+        level: matchLevel,
+        deckId: isSelfDeck ? deck.id : ref.id.startsWith('deck:') ? ref.id.slice(5) : null,
+      });
+    };
+
+    pushRef(rec?.program, 'PROGRAM');
+    pushRef(rec?.course, 'COURSE');
+    pushRef(rec?.majorTopic, 'MAJOR_TOPIC');
+    pushRef(rec?.subtopic, 'SUBTOPIC');
+    pushRef(rec?.specificLearningArea, 'SPECIFIC_LEARNING_AREA');
+
+    if (chainRefs.length === 0) {
+      chainRefs.push({
+        id: `deck:${deck.id}`,
+        label: deck.title.trim() || 'Untitled Deck',
+        level: rec?.assignedLevel ?? 'UNCLASSIFIED',
+        deckId: deck.id,
+      });
+    }
+
+    const deckDescendantIds = collectDescendantDeckIds(deck.id, activeDecks);
+    let currentChildren = rootMap;
+    for (let i = 0; i < chainRefs.length; i++) {
+      const step = chainRefs[i];
+      const nodeKey = `${step.level}::${step.id}`;
+      let node = currentChildren.get(nodeKey);
+      if (!node) {
+        node = {
+          id: nodeKey,
+          label: step.label,
+          level: step.level,
+          deckId: step.deckId,
+          deckIdSet: new Set<string>(),
+          children: new Map<string, MutableTreeNode>(),
+        };
+        currentChildren.set(nodeKey, node);
+      } else if (!node.deckId && step.deckId) {
+        node.deckId = step.deckId;
+      }
+      for (const did of deckDescendantIds) {
+        node.deckIdSet.add(did);
+      }
+      currentChildren = node.children;
+    }
+  }
+
+  const nodeIndex = new Map<string, HierarchyAnalyticsNode>();
+
+  const finalizeTree = (
+    map: Map<string, MutableTreeNode>,
+    parentPath: Array<{ id: string; label: string; level: HierarchyLevel }>,
+  ): HierarchyAnalyticsNode[] => {
+    const finalized: HierarchyAnalyticsNode[] = [];
+    for (const raw of map.values()) {
+      const currentPath = [
+        ...parentPath,
+        { id: raw.id, label: raw.label, level: raw.level },
+      ];
+      const deckIds = Array.from(raw.deckIdSet);
+      const metrics = computeScopeMetrics({
+        cards: cardsForDeckScope(deckIds),
+        reviewHistory: activeHistory,
+        nowMs,
+      });
+      const children = finalizeTree(raw.children, currentPath);
+      const built: HierarchyAnalyticsNode = {
+        id: raw.id,
+        label: raw.label,
+        level: raw.level,
+        levelLabel: HIERARCHY_LEVEL_LABELS[raw.level],
+        deckId: raw.deckId,
+        deckIds,
+        metrics,
+        children,
+        path: currentPath,
+      };
+      nodeIndex.set(built.id, built);
+      finalized.push(built);
+    }
+
+    finalized.sort((a, b) => {
+      // Order roots by total cards then name for clean, stable navigation
+      if (b.metrics.totalCards !== a.metrics.totalCards) {
+        return b.metrics.totalCards - a.metrics.totalCards;
+      }
+      return a.label.localeCompare(b.label);
+    });
+    return finalized;
+  };
+
+  const hierarchyRoots = finalizeTree(rootMap, []);
+
+  // --- 3. Strengths & Weaknesses (strictly grounded in real reviewed items) ---
+  const allTopicItems = topicsOverview.length > 0 ? topicsOverview : coursesOverview;
+  const strengths = sortDeckMasteryItems(
+    allTopicItems.filter((item) => item.metrics.strengthStatus === 'STRENGTH'),
+    'HIGHEST_MASTERY',
+  );
+  const weaknesses = sortDeckMasteryItems(
+    allTopicItems.filter((item) => item.metrics.strengthStatus === 'NEEDS_REVIEW'),
+    'LOWEST_MASTERY',
+  );
+
+  return {
+    overall,
+    coursesOverview: sortDeckMasteryItems(coursesOverview, 'HIGHEST_MASTERY'),
+    topicsOverview: sortDeckMasteryItems(topicsOverview, 'HIGHEST_MASTERY'),
+    hierarchyRoots,
+    nodeIndex,
+    strengths,
+    weaknesses,
+    categorizationMetadata,
+  };
+}
+
+export { formatHierarchyPath };

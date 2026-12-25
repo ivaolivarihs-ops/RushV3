@@ -24,6 +24,82 @@ export function normalizeCategoryLevel(raw: unknown): CategoryLevel {
   return 'GENERAL';
 }
 
+export type HierarchyLevel =
+  | 'PROGRAM'
+  | 'COURSE'
+  | 'MAJOR_TOPIC'
+  | 'SUBTOPIC'
+  | 'SPECIFIC_LEARNING_AREA'
+  | 'UNCLASSIFIED';
+
+export type CategorizationSource = 'AUTO' | 'MANUAL' | 'CONFIRMED';
+
+export const HIERARCHY_METADATA_SCHEMA_VERSION = 1;
+
+export const HIERARCHY_LEVEL_ORDER: readonly Exclude<HierarchyLevel, 'UNCLASSIFIED'>[] = [
+  'PROGRAM',
+  'COURSE',
+  'MAJOR_TOPIC',
+  'SUBTOPIC',
+  'SPECIFIC_LEARNING_AREA',
+];
+
+export const HIERARCHY_LEVEL_LABELS: Record<HierarchyLevel, string> = {
+  PROGRAM: 'Program',
+  COURSE: 'Course',
+  MAJOR_TOPIC: 'Major Topic',
+  SUBTOPIC: 'Subtopic',
+  SPECIFIC_LEARNING_AREA: 'Specific Learning Area',
+  UNCLASSIFIED: 'Unclassified',
+};
+
+export function normalizeHierarchyLevel(raw: unknown): HierarchyLevel {
+  if (typeof raw !== 'string') return 'UNCLASSIFIED';
+  const upper = raw.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (upper === 'PROGRAM') return 'PROGRAM';
+  if (upper === 'COURSE') return 'COURSE';
+  if (upper === 'MAJOR_TOPIC' || upper === 'TOPIC') return 'MAJOR_TOPIC';
+  if (upper === 'SUBTOPIC') return 'SUBTOPIC';
+  if (upper === 'SPECIFIC_LEARNING_AREA' || upper === 'LEARNING_AREA') {
+    return 'SPECIFIC_LEARNING_AREA';
+  }
+  return 'UNCLASSIFIED';
+}
+
+export interface HierarchyNodeRef {
+  id: string;
+  label: string;
+  level: Exclude<HierarchyLevel, 'UNCLASSIFIED'>;
+}
+
+export interface DeckCategorizationRecord {
+  deckId: string;
+  assignedLevel: HierarchyLevel;
+  parentDeckId: string | null;
+  source: CategorizationSource;
+  isManualOverride: boolean;
+  confidence: number;
+  reason: string;
+  program: HierarchyNodeRef | null;
+  course: HierarchyNodeRef | null;
+  majorTopic: HierarchyNodeRef | null;
+  subtopic: HierarchyNodeRef | null;
+  specificLearningArea: HierarchyNodeRef | null;
+  categoryIds: {
+    categoryId: string | null;
+    programCategoryId: string | null;
+    courseCategoryId: string | null;
+    topicCategoryId: string | null;
+  };
+  updatedAt: number;
+}
+
+export interface HierarchicalCategorizationMetadata {
+  schemaVersion: number;
+  generatedAt: number;
+  records: Record<string, DeckCategorizationRecord>;
+}
+
 export type NoteBlockType =
   | 'HEADING'
   | 'PARAGRAPH'
@@ -325,6 +401,8 @@ export interface RushCollection {
   settings: AppSettings;
   /** Additive FSRS-6 parameter-set storage (optional for backward compatibility) */
   fsrsParameterSets?: FsrsParameterSetEntity[];
+  /** Persistent 5-tier automatic/manual hierarchical categorization metadata */
+  categorizationMetadata?: HierarchicalCategorizationMetadata;
 }
 
 export type ExportFormat = 'RUSH' | 'APKG' | 'CSV' | 'TSV' | 'TXT' | 'JSON';
@@ -332,6 +410,7 @@ export type ExportFormat = 'RUSH' | 'APKG' | 'CSV' | 'TSV' | 'TXT' | 'JSON';
 export type Route =
   | { name: 'home' }
   | { name: 'all_decks' }
+  | { name: 'statistics' }
   | { name: 'deck'; deckId: string }
   | { name: 'notes'; deckId: string }
   | { name: 'review'; deckId: string; mode: 'RECALL' | 'CRAM'; filter: StudyCardFilter; cramFilter?: CramDifficulty }

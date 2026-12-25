@@ -5,6 +5,7 @@ import {
   type RushCollection,
 } from '../types/rush';
 import { resolveDeckCategorizationIds } from './deckOrganizer';
+import { reconcileCategorizationMetadata } from './hierarchyCategorizer';
 import type { BinaryAttachmentRecord } from './rushfileEngine';
 
 const COLLECTION_KEY = 'rush_web_collection_v1';
@@ -176,12 +177,16 @@ export function loadCollectionFromStorage(): RushCollection | null {
             : h,
         )
       : [];
-    return {
+    const loaded: RushCollection = {
       ...parsed,
       categories: rawCategories,
       decks: normalizedDecks,
       reviewHistory: normalizedHistory,
       fsrsParameterSets: normalizeFsrsParameterSets(parsed.fsrsParameterSets),
+    };
+    return {
+      ...loaded,
+      categorizationMetadata: reconcileCategorizationMetadata(loaded),
     };
   } catch {
     return null;

@@ -1,18 +1,22 @@
 import React, { useMemo, useState } from 'react';
 import {
+  BarChart3,
   Check,
   CheckSquare,
   Download,
   FolderInput,
   FolderPlus,
   Plus,
+  RefreshCw,
   Search,
+  Tags,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { RUSH_THEMES } from '../data/themes';
 import {
+  HIERARCHY_LEVEL_LABELS,
   normalizeCategoryLevel,
   type CategoryEntity,
   type CategoryLevel,
@@ -24,8 +28,14 @@ import {
   collectDescendantDeckIds,
   computeHierarchicalDeckStats,
 } from '../utils/deckOrganizer';
+import {
+  formatHierarchyPath,
+  reconcileCategorizationMetadata,
+  type ManualCategorizationInput,
+} from '../utils/hierarchyCategorizer';
 import { createUuid } from '../utils/sha256';
 import { triggerFileDownload } from '../utils/storage';
+import { AdaptiveFitText } from './AdaptiveFitText';
 import { DeckGridTile } from './DeckGridTile';
 import {
   CategorizeDeckModal,
@@ -159,6 +169,8 @@ export function HomeView({
   onToggleFavoriteDeck,
   onEditDeck,
   onCategorizeDeck,
+  onConfirmDeckHierarchy,
+  onResetDeckHierarchy,
   onCreateCategoryQuick,
   onMoveDecks,
   onDeleteDecks,
@@ -179,11 +191,14 @@ export function HomeView({
       topicCategoryId: string | null;
       categoryId: string | null;
     },
+    manualHierarchy?: ManualCategorizationInput | null,
   ) => void;
+  onConfirmDeckHierarchy?: (deckId: string) => void;
+  onResetDeckHierarchy?: (deckId: string) => void;
   onCreateCategoryQuick: (name: string, level: CategoryLevel, parentId: string | null) => CategoryEntity;
   onMoveDecks: (deckIds: readonly string[], targetParentId: string | null) => void;
   onDeleteDecks: (deckIds: readonly string[]) => void;
-  onNavigate: (dest: 'export' | 'import' | 'search' | 'categories' | 'settings') => void;
+  onNavigate: (dest: 'statistics' | 'export' | 'import' | 'search' | 'categories' | 'settings') => void;
 }) {
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -297,42 +312,56 @@ export function HomeView({
         totalCardsInCollection={activeCards.length}
       />
 
-      {/* Quick actions */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+      {/* Quick actions — uniform fixed-height boxes with adaptive text */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <button
+          type="button"
+          onClick={() => onNavigate('statistics')}
+          data-testid="home-quick-statistics"
+          className="rounded-xl px-3.5 py-2.5 h-[64px] rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform min-w-0"
+        >
+          <div
+            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
+            style={{ backgroundColor: 'var(--rush-primary-container)', color: 'var(--rush-on-primary-container)' }}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <AdaptiveFitText text="Statistics & Mastery" maxFontSize={13} minFontSize={10.5} maxLines={1} className="font-semibold" />
+            <AdaptiveFitText text="Overview & drill-down" maxFontSize={11} minFontSize={9.5} maxLines={1} style={{ color: 'var(--rush-on-muted)' }} />
+          </div>
+        </button>
+
         <button
           type="button"
           onClick={() => onNavigate('export')}
-          className="rounded-xl px-3.5 py-2.5 rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform"
+          className="rounded-xl px-3.5 py-2.5 h-[64px] rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform min-w-0"
         >
           <RushExportIconBadge size={28} label="Export icon" />
-          <div className="min-w-0">
-            <div className="text-xs sm:text-sm font-semibold">Export Backup</div>
-            <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
-              .rush &amp; .apkg formats
-            </div>
+          <div className="min-w-0 flex-1">
+            <AdaptiveFitText text="Export Backup" maxFontSize={13} minFontSize={10.5} maxLines={1} className="font-semibold" />
+            <AdaptiveFitText text=".rush & .apkg formats" maxFontSize={11} minFontSize={9.5} maxLines={1} style={{ color: 'var(--rush-on-muted)' }} />
           </div>
-          <Download className="w-4 h-4 ml-auto shrink-0 opacity-60" />
+          <Download className="w-4 h-4 shrink-0 opacity-60 hidden sm:block" />
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('import')}
-          className="rounded-xl px-3.5 py-2.5 rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform"
+          className="rounded-xl px-3.5 py-2.5 h-[64px] rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform min-w-0"
         >
           <RushExportIconBadge size={28} label="Import icon" />
-          <div className="min-w-0">
-            <div className="text-xs sm:text-sm font-semibold">Import Archive</div>
-            <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
-              Restore &amp; validate backups
-            </div>
+          <div className="min-w-0 flex-1">
+            <AdaptiveFitText text="Import Archive" maxFontSize={13} minFontSize={10.5} maxLines={1} className="font-semibold" />
+            <AdaptiveFitText text="Restore & validate backups" maxFontSize={11} minFontSize={9.5} maxLines={1} style={{ color: 'var(--rush-on-muted)' }} />
           </div>
-          <Upload className="w-4 h-4 ml-auto shrink-0 opacity-60" />
+          <Upload className="w-4 h-4 shrink-0 opacity-60 hidden sm:block" />
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('search')}
-          className="rounded-xl px-3.5 py-2.5 rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform"
+          className="rounded-xl px-3.5 py-2.5 h-[64px] rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform min-w-0"
         >
           <div
             className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
@@ -340,11 +369,9 @@ export function HomeView({
           >
             <Search className="w-3.5 h-3.5" />
           </div>
-          <div className="min-w-0">
-            <div className="text-xs sm:text-sm font-semibold">Search Library</div>
-            <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
-              Decks, cards &amp; notes
-            </div>
+          <div className="min-w-0 flex-1">
+            <AdaptiveFitText text="Search Library" maxFontSize={13} minFontSize={10.5} maxLines={1} className="font-semibold" />
+            <AdaptiveFitText text="Decks, cards & notes" maxFontSize={11} minFontSize={9.5} maxLines={1} style={{ color: 'var(--rush-on-muted)' }} />
           </div>
         </button>
       </div>
@@ -423,6 +450,7 @@ export function HomeView({
                   key={deck.id}
                   item={item}
                   noteCount={noteCountByRootDeck.get(deck.id) ?? 0}
+                  categorizationRecord={collection.categorizationMetadata?.records[deck.id] ?? null}
                   onOpenDeck={() => onOpenDeck(deck.id)}
                   onOpenNotes={() => onOpenDeckNotes(deck.id)}
                   onToggleFavorite={() => onToggleFavoriteDeck(deck.id)}
@@ -456,8 +484,21 @@ export function HomeView({
         <CategorizeDeckModal
           deck={categorizingDeck}
           categories={collection.categories}
+          categorizationRecord={
+            collection.categorizationMetadata?.records[categorizingDeck.id] ?? null
+          }
           onCreateCategory={onCreateCategoryQuick}
-          onApply={(assignment) => onCategorizeDeck(categorizingDeck.id, assignment)}
+          onApply={(assignment, manualHierarchy) =>
+            onCategorizeDeck(categorizingDeck.id, assignment, manualHierarchy)
+          }
+          onConfirmAuto={
+            onConfirmDeckHierarchy
+              ? () => onConfirmDeckHierarchy(categorizingDeck.id)
+              : undefined
+          }
+          onResetAuto={
+            onResetDeckHierarchy ? () => onResetDeckHierarchy(categorizingDeck.id) : undefined
+          }
           onClose={() => setCategorizingDeck(null)}
         />
       )}
@@ -507,6 +548,9 @@ export function CategoriesView({
   onOpenDeck,
   onOpenDeckNotes,
   onToggleFavoriteDeck,
+  onCategorizeDeck,
+  onConfirmDeckHierarchy,
+  onRedetectUnconfirmed,
 }: {
   collection: RushCollection;
   onAddCategory: (cat: CategoryEntity) => void;
@@ -514,6 +558,9 @@ export function CategoriesView({
   onOpenDeck: (deckId: string) => void;
   onOpenDeckNotes: (deckId: string) => void;
   onToggleFavoriteDeck: (deckId: string) => void;
+  onCategorizeDeck?: (deck: DeckEntity) => void;
+  onConfirmDeckHierarchy?: (deckId: string) => void;
+  onRedetectUnconfirmed?: () => void;
 }) {
   const [name, setName] = useState('');
   const [level, setLevel] = useState<CategoryLevel>('PROGRAM');
@@ -521,6 +568,11 @@ export function CategoriesView({
   const [filterLevel, setFilterLevel] = useState<CategoryLevel | 'ALL'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+
+  const hierarchyMetadata = useMemo(
+    () => collection.categorizationMetadata ?? reconcileCategorizationMetadata(collection),
+    [collection],
+  );
 
   const active = useMemo(
     () => collection.categories.filter((c) => !c.deletedAt),
@@ -768,6 +820,101 @@ export function CategoriesView({
         })}
       </div>
 
+      {/* Automatic 5-Tier Hierarchical Classification Overview */}
+      <section className="rounded-2xl p-5 rush-card space-y-4" data-testid="auto-hierarchy-explorer">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <h2 className="text-base font-bold">Automatic Hierarchical Classification</h2>
+            <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
+              Program → Course → Major Topic → Subtopic → Specific Learning Area. Saved directly inside .rush files.
+            </p>
+          </div>
+          {onRedetectUnconfirmed && (
+            <button
+              type="button"
+              onClick={onRedetectUnconfirmed}
+              className="h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border hover:opacity-85"
+              style={{ borderColor: 'var(--rush-border)', backgroundColor: 'var(--rush-surface-2)' }}
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Re-detect Unconfirmed</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {activeDecks.map((deck) => {
+            const rec = hierarchyMetadata.records[deck.id];
+            const pathText = formatHierarchyPath(rec) || deck.title;
+            return (
+              <div
+                key={deck.id}
+                data-testid={`hierarchy-row-${deck.id}`}
+                className="rounded-xl p-3.5 border h-[108px] flex flex-col justify-between min-w-0"
+                style={{
+                  backgroundColor: 'var(--rush-surface)',
+                  borderColor: 'var(--rush-border)',
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 h-4 shrink-0">
+                  <span className="text-[11px] font-semibold" style={{ color: 'var(--rush-primary)' }}>
+                    {rec ? HIERARCHY_LEVEL_LABELS[rec.assignedLevel] : 'Unclassified'}
+                  </span>
+                  <span className="text-[10.5px] font-medium" style={{ color: 'var(--rush-on-muted)' }}>
+                    {rec?.source === 'MANUAL'
+                      ? 'Manual'
+                      : rec?.source === 'CONFIRMED'
+                        ? 'Confirmed'
+                        : 'Auto-detected'}
+                  </span>
+                </div>
+
+                <div className="min-w-0">
+                  <AdaptiveFitText
+                    text={deck.title}
+                    maxFontSize={13.5}
+                    minFontSize={10.5}
+                    maxLines={1}
+                    className="font-bold"
+                  />
+                  <AdaptiveFitText
+                    text={pathText}
+                    maxFontSize={11}
+                    minFontSize={9.5}
+                    maxLines={1}
+                    style={{ color: 'var(--rush-on-muted)' }}
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-3 text-[11px] font-semibold shrink-0">
+                  {rec?.source === 'AUTO' && onConfirmDeckHierarchy && (
+                    <button
+                      type="button"
+                      onClick={() => onConfirmDeckHierarchy(deck.id)}
+                      className="hover:underline"
+                      style={{ color: 'var(--rush-primary)' }}
+                    >
+                      Confirm
+                    </button>
+                  )}
+                  {onCategorizeDeck && (
+                    <button
+                      type="button"
+                      onClick={() => onCategorizeDeck(deck)}
+                      className="inline-flex items-center gap-1 hover:underline"
+                      style={{ color: 'var(--rush-on-surface)' }}
+                    >
+                      <Tags className="w-3 h-3" />
+                      <span>Adjust</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Decks associated with selected category */}
       {selectedCategory && (
         <section className="space-y-3 pt-2">
@@ -799,6 +946,7 @@ export function CategoriesView({
                     key={d.id}
                     item={item}
                     noteCount={notesCount}
+                    categorizationRecord={hierarchyMetadata.records[d.id] ?? null}
                     onOpenDeck={() => onOpenDeck(d.id)}
                     onOpenNotes={() => onOpenDeckNotes(d.id)}
                     onToggleFavorite={() => onToggleFavoriteDeck(d.id)}

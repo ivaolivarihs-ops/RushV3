@@ -28,13 +28,64 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.theme.LocalRushThemeTokens
+
+/**
+ * Automatically reduces font size in fine steps when text overflows its container
+ * or [maxLines] budget, keeping shorter text at [maxFontSize] and preventing
+ * clipping or uneven box heights across grid tiles and metric cards.
+ */
+@Composable
+fun AdaptiveFitText(
+    text: String,
+    style: TextStyle,
+    maxFontSize: TextUnit,
+    minFontSize: TextUnit = 10.sp,
+    maxLines: Int = 2,
+    fontWeight: FontWeight? = null,
+    color: Color = Color.Unspecified,
+    modifier: Modifier = Modifier
+) {
+    var currentSize by remember(text, maxFontSize, minFontSize, maxLines) {
+        mutableStateOf(maxFontSize)
+    }
+    var readyToDraw by remember(text, maxFontSize, minFontSize, maxLines) {
+        mutableStateOf(false)
+    }
+
+    Text(
+        text = text,
+        style = style.copy(
+            fontSize = currentSize,
+            lineHeight = (currentSize.value * 1.24f).sp
+        ),
+        fontWeight = fontWeight,
+        color = color,
+        maxLines = maxLines,
+        softWrap = maxLines > 1,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { result ->
+            if ((result.didOverflowHeight || result.didOverflowWidth) && currentSize.value > minFontSize.value) {
+                currentSize = (currentSize.value - 0.75f).coerceAtLeast(minFontSize.value).sp
+            } else {
+                readyToDraw = true
+            }
+        },
+        modifier = modifier.drawWithContent {
+            if (readyToDraw || currentSize.value <= minFontSize.value) {
+                drawContent()
+            }
+        }
+    )
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -228,13 +279,14 @@ fun DeckCard(
                             modifier = Modifier.padding(top = 2.dp).size(16.dp)
                         )
                     }
-                    Text(
+                    AdaptiveFitText(
                         text = item.deck.title,
                         style = MaterialTheme.typography.titleMedium,
+                        maxFontSize = 16.sp,
+                        minFontSize = 11.5.sp,
+                        maxLines = 2,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
@@ -534,20 +586,6 @@ fun MainDeckGridTile(
 
             Spacer(Modifier.height(6.dp))
 
-            val titleLength = item.deck.title.trim().length
-            val titleFontSize = when {
-                titleLength > 72 -> 10.5.sp
-                titleLength > 48 -> 11.5.sp
-                titleLength > 28 -> 12.5.sp
-                else -> 14.sp
-            }
-            val titleLineHeight = when {
-                titleLength > 72 -> 13.sp
-                titleLength > 48 -> 14.sp
-                titleLength > 28 -> 15.sp
-                else -> 18.sp
-            }
-
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -557,16 +595,14 @@ fun MainDeckGridTile(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(
+                    AdaptiveFitText(
                         text = item.deck.title,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontSize = titleFontSize,
-                            lineHeight = titleLineHeight
-                        ),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxFontSize = 14.5.sp,
+                        minFontSize = 10.sp,
                         maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = "${item.totalCards} Card${if (item.totalCards == 1) "" else "s"}",

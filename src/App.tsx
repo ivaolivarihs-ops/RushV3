@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  BarChart3,
   Download,
   FolderTree,
   Home,
@@ -29,6 +30,13 @@ import {
   resolveDeckCategorizationIds,
   wouldCreateDeckCycle,
 } from './utils/deckOrganizer';
+import {
+  confirmDeckCategorization,
+  reconcileCategorizationMetadata,
+  resetDeckCategorizationToAuto,
+  setManualDeckCategorization,
+  type ManualCategorizationInput,
+} from './utils/hierarchyCategorizer';
 import { createUuid } from './utils/sha256';
 import {
   loadCollectionFromStorage,
@@ -36,6 +44,7 @@ import {
   saveCollectionToStorage,
 } from './utils/storage';
 import { DeckDetailView } from './components/DeckDetailView';
+import { CategorizeDeckModal } from './components/DeckModals';
 import { DeckNotesView } from './components/DeckNotesView';
 import { ExportView, ImportView } from './components/ExportImportViews';
 import { ReviewerView } from './components/ReviewerView';
@@ -46,6 +55,7 @@ import {
   SearchView,
   SettingsView,
 } from './components/SecondaryViews';
+import { StatisticsView } from './components/StatisticsView';
 
 export default function App() {
   const [collection, setCollection] = useState<RushCollection | null>(null);
@@ -57,6 +67,7 @@ export default function App() {
   const [newDeckProgramId, setNewDeckProgramId] = useState('');
   const [newDeckCourseId, setNewDeckCourseId] = useState('');
   const [newDeckCatId, setNewDeckCatId] = useState('');
+  const [globalCategorizingDeckId, setGlobalCategorizingDeckId] = useState<string | null>(null);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -151,7 +162,13 @@ export default function App() {
       lastStudiedAt: null,
       deletedAt: null,
     };
-    commit((prev) => ({ ...prev, decks: [...prev.decks, deck] }));
+    commit((prev) => {
+      const next = { ...prev, decks: [...prev.decks, deck] };
+      return {
+        ...next,
+        categorizationMetadata: reconcileCategorizationMetadata(next, { nowMs: now }),
+      };
+    });
     setNewDeckTitle('');
     setNewDeckDesc('');
     setNewDeckProgramId('');
@@ -187,15 +204,21 @@ export default function App() {
         lastStudiedAt: null,
         deletedAt: null,
       };
-      commit((prev) => ({
-        ...prev,
-        decks: [
-          ...prev.decks.map((d) =>
-            d.id === parentDeck.id ? { ...d, isMainDeck: true, updatedAt: now } : d,
-          ),
-          subdeck,
-        ],
-      }));
+      commit((prev) => {
+        const next = {
+          ...prev,
+          decks: [
+            ...prev.decks.map((d) =>
+              d.id === parentDeck.id ? { ...d, isMainDeck: true, updatedAt: now } : d,
+            ),
+            subdeck,
+          ],
+        };
+        return {
+          ...next,
+          categorizationMetadata: reconcileCategorizationMetadata(next, { nowMs: now }),
+        };
+      });
       notify(`Created subdeck "${subdeck.title}"`);
     },
     [collection?.decks.length, commit, notify],
@@ -204,12 +227,21 @@ export default function App() {
   const handleEditDeck = useCallback(
     (deckId: string, title: string, description: string) => {
       const now = Date.now();
-      commit((prev) => ({
-        ...prev,
-        decks: prev.decks.map((d) =>
-          d.id === deckId ? { ...d, title, description, updatedAt: now } : d,
-        ),
-      }));
+      commit((prev) => {
+        const next = {
+          ...prev,
+          decks: prev.decks.map((d) =>
+            d.id === deckId ? { ...d, title, description, updatedAt: now } : d,
+          ),
+        };
+        return {
+          ...next,
+          categorizationMetadata: reconcileCategorizationMetadata(next, {
+            nowMs: now,
+            forceAutoRedetect: true,
+          }),
+        };
+      });
       notify('Deck updated');
     },
     [commit, notify],
@@ -224,27 +256,69 @@ export default function App() {
         topicCategoryId: string | null;
         categoryId: string | null;
       },
+      manualHierarchy?: ManualCategorizationInput | null,
     ) => {
       const now = Date.now();
-      commit((prev) => ({
-        ...prev,
-        decks: prev.decks.map((d) =>
-          d.id === deckId
-            ? {
-                ...d,
-                programCategoryId: assignment.programCategoryId,
-                courseCategoryId: assignment.courseCategoryId,
-                topicCategoryId: assignment.topicCategoryId,
-                categoryId: assignment.categoryId,
-                updatedAt: now,
-              }
-            : d,
-        ),
-      }));
-      notify('Deck categorization updated');
+      commit((prev) => {
+        const updatedCollection: RushCollection = {
+          ...prev,
+          decks: prev.decks.map((d) =>
+            d.id === deckId
+              ? {
+                  ...d,
+                  programCategoryId: assignment.programCategoryId,
+                  courseCategoryId: assignment.courseCategoryId,
+                  topicCategoryId: assignment.topicCategoryId,
+                  categoryId: assignment.categoryId,
+                  updatedAt: now,
+                }
+              : d,
+          ),
+        };
+        const categorizationMetadata = manualHierarchy
+          ? setManualDeckCategorization(updatedCollection, deckId, manualHierarchy, now)
+          : reconcileCategorizationMetadata(updatedCollection, { nowMs: now });
+        return {
+          ...updatedCollection,
+          categorizationMetadata,
+        };
+      });
+      notify('Deck categorization saved');
     },
     [commit, notify],
   );
+
+  const handleConfirmDeckHierarchy = useCallback(
+    (deckId: string) => {
+      commit((prev) => ({
+        ...prev,
+        categorizationMetadata: confirmDeckCategorization(prev, deckId),
+      }));
+      notify('Categorization confirmed');
+    },
+    [commit, notify],
+  );
+
+  const handleResetDeckHierarchy = useCallback(
+    (deckId: string) => {
+      commit((prev) => ({
+        ...prev,
+        categorizationMetadata: resetDeckCategorizationToAuto(prev, deckId),
+      }));
+      notify('Reset to automatic detection');
+    },
+    [commit, notify],
+  );
+
+  const handleRedetectUnconfirmed = useCallback(() => {
+    commit((prev) => ({
+      ...prev,
+      categorizationMetadata: reconcileCategorizationMetadata(prev, {
+        forceAutoRedetect: true,
+      }),
+    }));
+    notify('Re-detected unconfirmed deck hierarchies');
+  }, [commit, notify]);
 
   const handleCreateCategoryQuick = useCallback(
     (name: string, level: CategoryLevel, parentId: string | null): CategoryEntity => {
@@ -292,7 +366,7 @@ export default function App() {
         );
         if (safeMoving.length === 0) return prev;
         const safeSet = new Set(safeMoving);
-        return {
+        const next = {
           ...prev,
           decks: prev.decks.map((d) => {
             if (safeSet.has(d.id)) {
@@ -308,6 +382,10 @@ export default function App() {
             }
             return d;
           }),
+        };
+        return {
+          ...next,
+          categorizationMetadata: reconcileCategorizationMetadata(next, { nowMs: now }),
         };
       });
       notify(`Moved ${deckIds.length === 1 ? 'deck' : `${deckIds.length} decks`}`);
@@ -452,6 +530,7 @@ export default function App() {
 
   const navItems: { id: Route['name']; label: string; icon: React.ReactNode }[] = [
     { id: 'home', label: 'Decks', icon: <Home className="w-4 h-4" /> },
+    { id: 'statistics', label: 'Statistics', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'categories', label: 'Categories', icon: <FolderTree className="w-4 h-4" /> },
     { id: 'search', label: 'Search', icon: <Search className="w-4 h-4" /> },
     { id: 'export', label: 'Export', icon: <Download className="w-4 h-4" /> },
@@ -476,6 +555,8 @@ export default function App() {
       onToggleFavoriteDeck={handleToggleFavoriteDeck}
       onEditDeck={handleEditDeck}
       onCategorizeDeck={handleCategorizeDeck}
+      onConfirmDeckHierarchy={handleConfirmDeckHierarchy}
+      onResetDeckHierarchy={handleResetDeckHierarchy}
       onCreateCategoryQuick={handleCreateCategoryQuick}
       onMoveDecks={handleMoveDecks}
       onDeleteDecks={handleDeleteDecks}
@@ -484,6 +565,16 @@ export default function App() {
   );
 
   const renderMain = () => {
+    if (route.name === 'statistics') {
+      return (
+        <StatisticsView
+          collection={collection}
+          onOpenDeck={(id) => setRoute({ name: 'deck', deckId: id })}
+          onCategorizeDeck={(deck) => setGlobalCategorizingDeckId(deck.id)}
+        />
+      );
+    }
+
     if (route.name === 'deck') {
       const deck = collection.decks.find((d) => !d.deletedAt && d.id === route.deckId);
       if (!deck) {
@@ -496,6 +587,7 @@ export default function App() {
           allCards={collection.cards}
           allNotes={collection.deckNotes}
           categories={collection.categories}
+          categorizationMetadata={collection.categorizationMetadata}
           onBack={() => setRoute({ name: 'home' })}
           onOpenDeck={(id) => setRoute({ name: 'deck', deckId: id })}
           onOpenDeckNotes={(id) => setRoute({ name: 'notes', deckId: id })}
@@ -523,6 +615,8 @@ export default function App() {
           onCreateSubdeck={handleCreateSubdeck}
           onEditDeck={handleEditDeck}
           onCategorizeDeck={handleCategorizeDeck}
+          onConfirmDeckHierarchy={handleConfirmDeckHierarchy}
+          onResetDeckHierarchy={handleResetDeckHierarchy}
           onCreateCategoryQuick={handleCreateCategoryQuick}
           onMoveDecks={handleMoveDecks}
           onDeleteDecks={handleDeleteDecks}
@@ -591,6 +685,9 @@ export default function App() {
           onOpenDeck={(id) => setRoute({ name: 'deck', deckId: id })}
           onOpenDeckNotes={(id) => setRoute({ name: 'notes', deckId: id })}
           onToggleFavoriteDeck={handleToggleFavoriteDeck}
+          onCategorizeDeck={(deck) => setGlobalCategorizingDeckId(deck.id)}
+          onConfirmDeckHierarchy={handleConfirmDeckHierarchy}
+          onRedetectUnconfirmed={handleRedetectUnconfirmed}
         />
       );
     }
@@ -640,6 +737,10 @@ export default function App() {
     return renderHome();
   };
 
+  const globalCategorizingDeck = globalCategorizingDeckId
+    ? collection.decks.find((d) => !d.deletedAt && d.id === globalCategorizingDeckId) ?? null
+    : null;
+
   return (
     <div className="min-h-screen flex rush-backdrop">
       {/* Desktop sidebar */}
@@ -686,21 +787,23 @@ export default function App() {
           aria-label="Mobile navigation"
           className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 border-t grid grid-cols-5 items-center rush-sidebar"
         >
-          {navItems.filter((i) => i.id !== 'categories').map((item) => {
-            const active = isNavActive(item.id);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setRoute({ name: item.id } as Route)}
-                className="flex flex-col items-center justify-center gap-0.5 h-full text-[10px] font-medium whitespace-nowrap"
-                style={{ color: active ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+          {navItems
+            .filter((i) => i.id !== 'search' && i.id !== 'import')
+            .map((item) => {
+              const active = isNavActive(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setRoute({ name: item.id } as Route)}
+                  className="flex flex-col items-center justify-center gap-0.5 h-full text-[10px] font-medium whitespace-nowrap"
+                  style={{ color: active ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
         </nav>
       </div>
 
@@ -840,6 +943,23 @@ export default function App() {
             </div>
           </form>
         </div>
+      )}
+
+      {globalCategorizingDeck && (
+        <CategorizeDeckModal
+          deck={globalCategorizingDeck}
+          categories={collection.categories}
+          categorizationRecord={
+            collection.categorizationMetadata?.records[globalCategorizingDeck.id] ?? null
+          }
+          onCreateCategory={handleCreateCategoryQuick}
+          onApply={(assignment, manualHierarchy) =>
+            handleCategorizeDeck(globalCategorizingDeck.id, assignment, manualHierarchy)
+          }
+          onConfirmAuto={() => handleConfirmDeckHierarchy(globalCategorizingDeck.id)}
+          onResetAuto={() => handleResetDeckHierarchy(globalCategorizingDeck.id)}
+          onClose={() => setGlobalCategorizingDeckId(null)}
+        />
       )}
 
       {/* Subtle toast feedback */}

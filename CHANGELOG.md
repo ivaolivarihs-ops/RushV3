@@ -13,6 +13,25 @@ Use the following structure when recording future updates:
 
 ---
 
+## [2026-12-25] — Adaptive Box Text Sizing, Unified Deck Mastery Overview, 5-Tier Automatic Hierarchical Categorization & Portable `.rush` Metadata
+- **Summary:**
+  1. **Adaptive Text Sizing in Boxes (`AdaptiveFitText.tsx`, `DeckGridTile.tsx`, `DeckCard.kt`):** Added dynamic container-aware font-size fitting (`ResizeObserver` binary search on Web; `onTextLayout` auto-shrinking in Compose) across fixed-height deck tiles, KPI metric boxes, Deck Mastery Overview cards, drill-down nodes, and quick-action tiles so long titles gradually scale down cleanly without clipping, overflow, or uneven box stretching while shorter titles retain normal font size.
+  2. **Statistics Dashboard Redesign — Unified Deck Mastery Overview (`StatisticsView.tsx`, `analyticsEngine.ts`, `AnalyticsEngine.kt`, `LearningHistoryScreen.kt`):** Replaced separate static **Most Reviewed / Most Repeated** and **Least Reviewed** lists with a single unified **Deck Mastery Overview** divided into **Courses** and **Topics**, featuring an interactive sort-direction arrow button and 8-mode sort selector (**Most reviewed**, **Least reviewed**, **Highest mastery**, **Lowest mastery**, **Highest accuracy**, **Lowest accuracy**, **Most improved**, **Least improved**) strictly grounded in FSRS stability/difficulty/lapses without confusing review frequency with mastery.
+  3. **Automatic 5-Tier Hierarchical Categorization (`hierarchyCategorizer.ts`, `DeckModals.tsx`, `SecondaryViews.tsx`, `App.tsx`):** Implemented dynamic classification across **Program → Course → Major Topic → Subtopic → Specific Learning Area** using multi-signal inference (deck titles, subject diversity/counts, parent-child structure, card content, and existing categories) rather than fixed folder depth alone. Skips unsupported levels cleanly, guards against misclassifying diseases as courses or learning areas as major topics, works automatically on existing decks without rebuilding structures, and supports manual confirmation, reassignment, and reset to auto.
+  4. **Portable Categorization Metadata in `.rush` Files (`rushfileEngine.ts`, `ApkjFormat.kt`, `ApkjBackupManager.kt`, `ExportImportViews.tsx`):** Stored complete hierarchical categorization metadata (`schemaVersion`, `records` with assigned level, parent-child links, 5-tier path associations, and `AUTO`/`CONFIRMED`/`MANUAL` override provenance) inside `.rush` `payload.json` with additive summary counts in `manifest.json` (zero extra sidecar JSON files; full v1–v4 backward compatibility). Imports restore saved metadata directly and preserve manual overrides, falling back to auto-detection only when metadata is missing.
+  5. **Hierarchical Analytics Drill-Down (`StatisticsView.tsx`, `analyticsEngine.ts`):** Added interactive multi-level drill-down (`Program → Course → Major Topic → Subtopic → Specific Learning Area`) surfacing **Review Progress**, **Deck Mastery**, **Accuracy**, **Retention**, **Coverage**, **Improvement over time**, and **Strengths & Weaknesses** across every applicable level.
+- **Affected Files:**
+  - `src/types/rush.ts`, `src/utils/hierarchyCategorizer.ts`, `src/utils/analyticsEngine.ts`, `src/utils/rushfileEngine.ts`, `src/utils/storage.ts`, `src/data/seedData.ts`
+  - `src/components/AdaptiveFitText.tsx`, `src/components/StatisticsView.tsx`, `src/components/DeckGridTile.tsx`, `src/components/DeckModals.tsx`, `src/components/SecondaryViews.tsx`, `src/components/DeckDetailView.tsx`, `src/components/ExportImportViews.tsx`, `src/App.tsx`
+  - `src/utils/hierarchyCategorizer.test.ts`, `src/utils/analyticsEngine.test.ts`
+  - `app/src/main/java/com/rush/flashcards/data/backup/{ApkjFormat.kt,ApkjBackupManager.kt}`
+  - `app/src/main/java/com/rush/flashcards/domain/AnalyticsEngine.kt`
+  - `app/src/main/java/com/rush/flashcards/ui/components/DeckCard.kt`
+  - `app/src/main/java/com/rush/flashcards/ui/screens/LearningHistoryScreen.kt`
+  - `CHANGELOG.md`, `ARCHITECTURE.md`, `FEATURE_STATUS.md`
+- **Database / Migration Impact:** None (Room schema v14 unchanged; `.rush` format remains v4 with additive optional fields).
+- **Verification:** Web `node:test` unit suites, TypeScript lint, production Vite build, and headless Chromium visual/interactive verification completed; Android Gradle build/JUnit not run in this container (no JDK/Gradle installed).
+
 ## [2026-12-20] — Global Reverse Navigation Controller & Exact Two-Column Topic Organizer Grid
 - **Root Causes Fixed:**
   1. **Session Reset & Stale Reverse Ownership (`ReviewerScreen.kt`, `MainActivity.kt`):** Recall/non-persistent Cram previously keyed `sessionId`, `activeQueue`, `index`, and `promptStates` on raw `cards` list equality, so Room emitting updated FSRS fields could reset the active session and clear state. Global `onClearPreviousAction` lacked owner scoping, allowing a disposing reviewer route to clear a newly registered route's Reverse button. `PersistentMcqCramReviewer` depended on async Room `currentIndex` round-trips, causing rapid double-Reverse to read a stale index.

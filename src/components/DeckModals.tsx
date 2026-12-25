@@ -1,16 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import { Folder, FolderPlus, Layers, Plus, Tags, Trash2, X } from 'lucide-react';
 import {
+  HIERARCHY_LEVEL_LABELS,
+  HIERARCHY_LEVEL_ORDER,
   normalizeCategoryLevel,
   type CategoryEntity,
   type CategoryLevel,
+  type DeckCategorizationRecord,
   type DeckEntity,
+  type HierarchyLevel,
 } from '../types/rush';
 import {
   buildDeckBreadcrumbs,
   resolveDeckCategorizationIds,
   wouldCreateDeckCycle,
 } from '../utils/deckOrganizer';
+import {
+  formatHierarchyPath,
+  type ManualCategorizationInput,
+} from '../utils/hierarchyCategorizer';
 
 export function EditDeckModal({
   deck,
@@ -185,19 +193,28 @@ export function CreateSubdeckModal({
 export function CategorizeDeckModal({
   deck,
   categories,
+  categorizationRecord,
   onCreateCategory,
   onApply,
+  onConfirmAuto,
+  onResetAuto,
   onClose,
 }: {
   deck: DeckEntity;
   categories: readonly CategoryEntity[];
+  categorizationRecord?: DeckCategorizationRecord | null;
   onCreateCategory: (name: string, level: CategoryLevel, parentId: string | null) => CategoryEntity;
-  onApply: (assignment: {
-    programCategoryId: string | null;
-    courseCategoryId: string | null;
-    topicCategoryId: string | null;
-    categoryId: string | null;
-  }) => void;
+  onApply: (
+    assignment: {
+      programCategoryId: string | null;
+      courseCategoryId: string | null;
+      topicCategoryId: string | null;
+      categoryId: string | null;
+    },
+    manualHierarchy?: ManualCategorizationInput | null,
+  ) => void;
+  onConfirmAuto?: () => void;
+  onResetAuto?: () => void;
   onClose: () => void;
 }) {
   const activeCategories = useMemo(
@@ -218,6 +235,18 @@ export function CategorizeDeckModal({
   const [topicId, setTopicId] = useState<string>(initial.topicCategoryId ?? '');
   const [quickLevel, setQuickLevel] = useState<'PROGRAM' | 'COURSE' | 'TOPIC' | null>(null);
   const [quickName, setQuickName] = useState('');
+
+  // 5-tier hierarchical level override controls
+  const [assignedLevel, setAssignedLevel] = useState<HierarchyLevel>(
+    categorizationRecord?.assignedLevel ?? 'UNCLASSIFIED',
+  );
+  const [manualHierarchyDirty, setManualHierarchyDirty] = useState(
+    Boolean(categorizationRecord?.isManualOverride),
+  );
+  const [subtopicLabel, setSubtopicLabel] = useState(categorizationRecord?.subtopic?.label ?? '');
+  const [areaLabel, setAreaLabel] = useState(
+    categorizationRecord?.specificLearningArea?.label ?? '',
+  );
 
   const programs = useMemo(
     () => activeCategories.filter((c) => normalizeCategoryLevel(c.level) === 'PROGRAM'),
@@ -315,14 +344,37 @@ export function CategorizeDeckModal({
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     const effectiveCategoryId = topicId || courseId || programId || null;
-    onApply({
-      programCategoryId: programId || null,
-      courseCategoryId: courseId || null,
-      topicCategoryId: topicId || null,
-      categoryId: effectiveCategoryId,
-    });
+    const manualInput: ManualCategorizationInput | null =
+      manualHierarchyDirty && assignedLevel !== 'UNCLASSIFIED'
+        ? {
+            assignedLevel,
+            programLabel: programId
+              ? categoriesById.get(programId)?.name ?? null
+              : categorizationRecord?.program?.label ?? null,
+            courseLabel: courseId
+              ? categoriesById.get(courseId)?.name ?? null
+              : categorizationRecord?.course?.label ?? null,
+            majorTopicLabel: topicId
+              ? categoriesById.get(topicId)?.name ?? null
+              : categorizationRecord?.majorTopic?.label ?? null,
+            subtopicLabel: subtopicLabel.trim() || null,
+            specificLearningAreaLabel: areaLabel.trim() || null,
+          }
+        : null;
+
+    onApply(
+      {
+        programCategoryId: programId || null,
+        courseCategoryId: courseId || null,
+        topicCategoryId: topicId || null,
+        categoryId: effectiveCategoryId,
+      },
+      manualInput,
+    );
     onClose();
   };
+
+  const detectedPath = formatHierarchyPath(categorizationRecord);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
@@ -342,7 +394,101 @@ export function CategorizeDeckModal({
           </button>
         </div>
 
+        {/* Automatic 5-tier Hierarchy Status Banner */}
+        {categorizationRecord && (
+          <div
+            className="rounded-xl p-3.5 space-y-2 border"
+            style={{
+              backgroundColor: 'var(--rush-surface-2)',
+              borderColor: 'var(--rush-border)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold">
+                {categorizationRecord.source === 'MANUAL'
+                  ? 'Manual Override'
+                  : categorizationRecord.source === 'CONFIRMED'
+                    ? 'Confirmed Hierarchy'
+                    : `Auto-detected (${Math.round(categorizationRecord.confidence * 100)}%)`}
+                {' · '}
+                <span style={{ color: 'var(--rush-primary)' }}>
+                  {HIERARCHY_LEVEL_LABELS[categorizationRecord.assignedLevel]}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {categorizationRecord.source === 'AUTO' && onConfirmAuto && (
+                  <button
+                    type="button"
+                    data-testid="confirm-auto-hierarchy-btn"
+                    onClick={() => {
+                      onConfirmAuto();
+                      onClose();
+                    }}
+                    className="text-[11px] font-semibold hover:underline"
+                    style={{ color: 'var(--rush-primary)' }}
+                  >
+                    Confirm
+                  </button>
+                )}
+                {(categorizationRecord.isManualOverride || categorizationRecord.source === 'CONFIRMED') &&
+                  onResetAuto && (
+                    <button
+                      type="button"
+                      data-testid="reset-auto-hierarchy-btn"
+                      onClick={() => {
+                        onResetAuto();
+                        onClose();
+                      }}
+                      className="text-[11px] font-medium hover:underline"
+                      style={{ color: 'var(--rush-on-muted)' }}
+                    >
+                      Reset to Auto
+                    </button>
+                  )}
+              </div>
+            </div>
+            {detectedPath && (
+              <div className="text-xs font-medium" style={{ color: 'var(--rush-on-surface)' }}>
+                {detectedPath}
+              </div>
+            )}
+            {categorizationRecord.reason && (
+              <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+                {categorizationRecord.reason}
+              </div>
+            )}
+          </div>
+        )}
+
         <form onSubmit={handleSave} className="space-y-3.5">
+          {/* Manual 5-Tier Hierarchy Level Selector */}
+          <div className="space-y-1">
+            <label
+              htmlFor="cat-hierarchy-level-select"
+              className="text-xs font-semibold block"
+              style={{ color: 'var(--rush-on-muted)' }}
+            >
+              Hierarchy Role (saved inside .rush metadata)
+            </label>
+            <select
+              id="cat-hierarchy-level-select"
+              data-testid="hierarchy-level-select"
+              value={assignedLevel}
+              onChange={(e) => {
+                setAssignedLevel(e.target.value as HierarchyLevel);
+                setManualHierarchyDirty(true);
+              }}
+              className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
+              style={{ borderColor: 'var(--rush-border)' }}
+            >
+              {HIERARCHY_LEVEL_ORDER.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  {HIERARCHY_LEVEL_LABELS[lvl]}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {/* Program selector */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
@@ -407,11 +553,11 @@ export function CategorizeDeckModal({
             </select>
           </div>
 
-          {/* Topic selector */}
+          {/* Major Topic selector */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
               <label htmlFor="cat-topic-select" className="text-xs font-semibold" style={{ color: 'var(--rush-on-muted)' }}>
-                Topic (optional)
+                Major Topic (optional)
               </label>
               <button
                 type="button"
@@ -439,6 +585,56 @@ export function CategorizeDeckModal({
             </select>
           </div>
 
+          {/* Optional Subtopic & Specific Learning Area overrides */}
+          {(assignedLevel === 'SUBTOPIC' || assignedLevel === 'SPECIFIC_LEARNING_AREA') && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label
+                  htmlFor="cat-subtopic-input"
+                  className="text-xs font-semibold block"
+                  style={{ color: 'var(--rush-on-muted)' }}
+                >
+                  Subtopic (optional)
+                </label>
+                <input
+                  id="cat-subtopic-input"
+                  type="text"
+                  value={subtopicLabel}
+                  onChange={(e) => {
+                    setSubtopicLabel(e.target.value);
+                    setManualHierarchyDirty(true);
+                  }}
+                  placeholder="e.g., Asthma, Hypertension"
+                  className="w-full px-3 py-2 rounded-xl border bg-transparent text-sm outline-none"
+                  style={{ borderColor: 'var(--rush-border)' }}
+                />
+              </div>
+              {assignedLevel === 'SPECIFIC_LEARNING_AREA' && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="cat-area-input"
+                    className="text-xs font-semibold block"
+                    style={{ color: 'var(--rush-on-muted)' }}
+                  >
+                    Learning Area (optional)
+                  </label>
+                  <input
+                    id="cat-area-input"
+                    type="text"
+                    value={areaLabel}
+                    onChange={(e) => {
+                      setAreaLabel(e.target.value);
+                      setManualHierarchyDirty(true);
+                    }}
+                    placeholder="e.g., Medications, Nursing Management"
+                    className="w-full px-3 py-2 rounded-xl border bg-transparent text-sm outline-none"
+                    style={{ borderColor: 'var(--rush-border)' }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-2 pt-2">
             <button
               type="button"
@@ -450,7 +646,7 @@ export function CategorizeDeckModal({
               className="text-xs font-medium hover:opacity-80"
               style={{ color: 'var(--rush-on-muted)' }}
             >
-              Clear All
+              Clear Categories
             </button>
             <div className="flex items-center gap-2">
               <button
@@ -463,6 +659,7 @@ export function CategorizeDeckModal({
               </button>
               <button
                 type="submit"
+                data-testid="apply-categorization-btn"
                 className="px-4 py-2 rounded-xl text-sm font-semibold"
                 style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
               >

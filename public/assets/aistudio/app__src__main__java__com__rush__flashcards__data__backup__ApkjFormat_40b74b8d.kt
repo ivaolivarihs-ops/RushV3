@@ -12,6 +12,35 @@ data class RushAttachmentDigest(
 )
 
 @Serializable
+data class HierarchyNodeRefDto(
+    val id: String,
+    val level: String,
+    val name: String,
+    val categoryId: String? = null,
+    val parentId: String? = null
+)
+
+@Serializable
+data class DeckCategorizationRecordDto(
+    val deckId: String,
+    val assignedLevel: String,
+    val source: String = "AUTO",
+    val confidence: Double = 0.75,
+    val reason: String = "",
+    val parentDeckId: String? = null,
+    val hierarchy: Map<String, HierarchyNodeRefDto> = emptyMap(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val confirmedAt: Long? = null
+)
+
+@Serializable
+data class HierarchicalCategorizationMetadataDto(
+    val schemaVersion: Int = 1,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val records: Map<String, DeckCategorizationRecordDto> = emptyMap()
+)
+
+@Serializable
 data class ApkjManifest(
     val format: String = FORMAT_ID,
     val formatVersion: Int = CURRENT_VERSION,
@@ -32,7 +61,10 @@ data class ApkjManifest(
     val categorizedDeckCount: Int = 0,
     val programCount: Int = 0,
     val courseCount: Int = 0,
-    val topicCount: Int = 0
+    val topicCount: Int = 0,
+    val categorizationSchemaVersion: Int = 1,
+    val classifiedDeckCount: Int = 0,
+    val manualOverrideCount: Int = 0
 ) {
     companion object {
         const val FORMAT_ID = "RUSH_NATIVE_ARCHIVE"
@@ -62,7 +94,8 @@ data class ApkjPayload(
     val cramSessions: List<CramSessionEntity> = emptyList(),
     val cramQuestionStates: List<CramQuestionStateEntity> = emptyList(),
     val activityLogs: List<ActivityLogEntity> = emptyList(),
-    val fsrsParameterSets: List<FsrsParameterSetEntity> = emptyList()
+    val fsrsParameterSets: List<FsrsParameterSetEntity> = emptyList(),
+    val categorizationMetadata: HierarchicalCategorizationMetadataDto? = null
 )
 
 data class ApkjInspectResult(
