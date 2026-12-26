@@ -6,17 +6,15 @@ import {
   Download,
   FolderInput,
   FolderPlus,
+  Pin,
   Plus,
-  RefreshCw,
   Search,
-  Tags,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { RUSH_THEMES } from '../data/themes';
 import {
-  HIERARCHY_LEVEL_LABELS,
   normalizeCategoryLevel,
   type CategoryEntity,
   type CategoryLevel,
@@ -29,7 +27,6 @@ import {
   computeHierarchicalDeckStats,
 } from '../utils/deckOrganizer';
 import {
-  formatHierarchyPath,
   reconcileCategorizationMetadata,
   type ManualCategorizationInput,
 } from '../utils/hierarchyCategorizer';
@@ -167,6 +164,7 @@ export function HomeView({
   onCreateDeck,
   onExportDeck,
   onToggleFavoriteDeck,
+  onTogglePinDeck,
   onEditDeck,
   onCategorizeDeck,
   onConfirmDeckHierarchy,
@@ -182,6 +180,7 @@ export function HomeView({
   onCreateDeck: () => void;
   onExportDeck: (deckId: string) => void;
   onToggleFavoriteDeck: (deckId: string) => void;
+  onTogglePinDeck?: (deckId: string) => void;
   onEditDeck: (deckId: string, title: string, description: string) => void;
   onCategorizeDeck: (
     deckId: string,
@@ -213,8 +212,8 @@ export function HomeView({
         .filter((d) => !d.deletedAt)
         .sort(
           (a, b) =>
-            Number(b.isFavorite) - Number(a.isFavorite) ||
             Number(b.isPinned) - Number(a.isPinned) ||
+            Number(b.isFavorite) - Number(a.isFavorite) ||
             b.updatedAt - a.updatedAt,
         ),
     [collection.decks],
@@ -454,6 +453,7 @@ export function HomeView({
                   onOpenDeck={() => onOpenDeck(deck.id)}
                   onOpenNotes={() => onOpenDeckNotes(deck.id)}
                   onToggleFavorite={() => onToggleFavoriteDeck(deck.id)}
+                  onTogglePin={onTogglePinDeck ? () => onTogglePinDeck(deck.id) : undefined}
                   onEditDeck={() => setEditingDeck(deck)}
                   onCategorizeDeck={() => setCategorizingDeck(deck)}
                   onMoveDeck={() => setMovingIds([deck.id])}
@@ -541,31 +541,31 @@ const LEVEL_BADGE_LABEL: Record<CategoryLevel, string> = {
   GENERAL: 'General',
 };
 
+type PrimaryCategorySection = 'PROGRAM' | 'COURSE' | 'TOPIC';
+
 export function CategoriesView({
   collection,
   onAddCategory,
   onDeleteCategory,
+  onTogglePinCategory,
   onOpenDeck,
   onOpenDeckNotes,
   onToggleFavoriteDeck,
-  onCategorizeDeck,
-  onConfirmDeckHierarchy,
-  onRedetectUnconfirmed,
+  onTogglePinDeck,
 }: {
   collection: RushCollection;
   onAddCategory: (cat: CategoryEntity) => void;
   onDeleteCategory: (id: string) => void;
+  onTogglePinCategory?: (id: string) => void;
   onOpenDeck: (deckId: string) => void;
   onOpenDeckNotes: (deckId: string) => void;
   onToggleFavoriteDeck: (deckId: string) => void;
-  onCategorizeDeck?: (deck: DeckEntity) => void;
-  onConfirmDeckHierarchy?: (deckId: string) => void;
-  onRedetectUnconfirmed?: () => void;
+  onTogglePinDeck?: (deckId: string) => void;
 }) {
   const [name, setName] = useState('');
-  const [level, setLevel] = useState<CategoryLevel>('PROGRAM');
+  const [activeSection, setActiveSection] = useState<PrimaryCategorySection>('PROGRAM');
+  const [level, setLevel] = useState<PrimaryCategorySection>('PROGRAM');
   const [parentId, setParentId] = useState<string>('');
-  const [filterLevel, setFilterLevel] = useState<CategoryLevel | 'ALL'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
 
@@ -575,11 +575,28 @@ export function CategoriesView({
   );
 
   const active = useMemo(
-    () => collection.categories.filter((c) => !c.deletedAt),
+    () =>
+      collection.categories
+        .filter((c) => !c.deletedAt)
+        .sort(
+          (a, b) =>
+            Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)) ||
+            a.sortOrder - b.sortOrder ||
+            a.name.localeCompare(b.name),
+        ),
     [collection.categories],
   );
+  const categoriesById = useMemo(() => new Map(active.map((c) => [c.id, c])), [active]);
   const activeDecks = useMemo(
-    () => collection.decks.filter((d) => !d.deletedAt),
+    () =>
+      collection.decks
+        .filter((d) => !d.deletedAt)
+        .sort(
+          (a, b) =>
+            Number(b.isPinned) - Number(a.isPinned) ||
+            Number(b.isFavorite) - Number(a.isFavorite) ||
+            b.updatedAt - a.updatedAt,
+        ),
     [collection.decks],
   );
   const activeCards = useMemo(
@@ -596,29 +613,80 @@ export function CategoriesView({
     [activeDecks, activeCards, active],
   );
 
+  const sectionCounts = useMemo(() => {
+    let programs = 0;
+    let courses = 0;
+    let topics = 0;
+    for (const c of active) {
+      const lvl = normalizeCategoryLevel(c.level);
+      if (lvl === 'PROGRAM') programs++;
+      else if (lvl === 'COURSE') courses++;
+      else topics++; // TOPIC + legacy GENERAL preserved safely in Topics section
+    }
+    return { PROGRAM: programs, COURSE: courses, TOPIC: topics };
+  }, [active]);
+
   const parentOptions = useMemo(() => {
     if (level === 'PROGRAM') return [];
     if (level === 'COURSE') {
       return active.filter((c) => normalizeCategoryLevel(c.level) === 'PROGRAM');
     }
-    if (level === 'TOPIC') {
-      return active.filter((c) => {
-        const l = normalizeCategoryLevel(c.level);
-        return l === 'COURSE' || l === 'PROGRAM';
-      });
-    }
-    return active;
+    return active.filter((c) => normalizeCategoryLevel(c.level) === 'COURSE');
   }, [active, level]);
 
-  const filteredCategories = useMemo(() => {
+  const sectionCategories = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return active.filter((cat) => {
       const lvl = normalizeCategoryLevel(cat.level);
-      if (filterLevel !== 'ALL' && lvl !== filterLevel) return false;
-      if (q && !cat.name.toLowerCase().includes(q)) return false;
-      return true;
+      const inSection =
+        activeSection === 'PROGRAM'
+          ? lvl === 'PROGRAM'
+          : activeSection === 'COURSE'
+            ? lvl === 'COURSE'
+            : lvl === 'TOPIC' || lvl === 'GENERAL';
+      if (!inSection) return false;
+      if (!q) return true;
+      const parentName = cat.parentCategoryId
+        ? categoriesById.get(cat.parentCategoryId)?.name.toLowerCase() ?? ''
+        : '';
+      return cat.name.toLowerCase().includes(q) || parentName.includes(q);
     });
-  }, [active, filterLevel, searchQuery]);
+  }, [active, activeSection, searchQuery, categoriesById]);
+
+  const groupedTopics = useMemo(() => {
+    if (activeSection !== 'TOPIC') return [];
+    const groups = new Map<
+      string,
+      { courseId: string | null; courseName: string; isPinned: boolean; topics: CategoryEntity[] }
+    >();
+    const UNASSIGNED_KEY = '__unassigned__';
+
+    for (const topic of sectionCategories) {
+      const parent = topic.parentCategoryId ? categoriesById.get(topic.parentCategoryId) : undefined;
+      const parentIsCourse = parent && normalizeCategoryLevel(parent.level) === 'COURSE';
+      const key = parentIsCourse ? parent.id : UNASSIGNED_KEY;
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          courseId: parentIsCourse ? parent.id : null,
+          courseName: parentIsCourse ? parent.name : 'General / Unassigned',
+          isPinned: parentIsCourse ? Boolean(parent.isPinned) : false,
+          topics: [],
+        };
+        groups.set(key, group);
+      }
+      group.topics.push(topic);
+    }
+
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a.courseId === null && b.courseId !== null) return 1;
+      if (b.courseId === null && a.courseId !== null) return -1;
+      return (
+        Number(b.isPinned) - Number(a.isPinned) ||
+        a.courseName.localeCompare(b.courseName)
+      );
+    });
+  }, [activeSection, sectionCategories, categoriesById]);
 
   const selectedCategory = useMemo(
     () => active.find((c) => c.id === selectedCategoryId) ?? null,
@@ -638,22 +706,117 @@ export function CategoriesView({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    const clean = name.trim();
+    if (!clean) return;
+    const duplicate = active.some(
+      (c) =>
+        normalizeCategoryLevel(c.level) === level &&
+        (c.parentCategoryId ?? null) === (level === 'PROGRAM' ? null : parentId || null) &&
+        c.name.trim().toLowerCase() === clean.toLowerCase(),
+    );
+    if (duplicate) return;
     const now = Date.now();
     onAddCategory({
       id: createUuid(),
-      name: name.trim(),
+      name: clean,
       parentCategoryId: level === 'PROGRAM' ? null : parentId || null,
       level,
       description: '',
-      colorHex: '#A53860',
+      colorHex: level === 'PROGRAM' ? '#7C4DFF' : level === 'COURSE' ? '#A53860' : '#0F766E',
       sortOrder: active.length,
+      isPinned: false,
       createdAt: now,
       updatedAt: now,
       deletedAt: null,
     });
     setName('');
     setParentId('');
+    setActiveSection(level);
+  };
+
+  const renderCategoryRow = (cat: CategoryEntity) => {
+    const catLevel = normalizeCategoryLevel(cat.level);
+    const parent = cat.parentCategoryId ? categoriesById.get(cat.parentCategoryId) : undefined;
+    const deckCount = activeDecks.filter(
+      (d) =>
+        d.categoryId === cat.id ||
+        d.programCategoryId === cat.id ||
+        d.courseCategoryId === cat.id ||
+        d.topicCategoryId === cat.id,
+    ).length;
+    const cardCount = activeCards.filter((c) => c.categoryId === cat.id).length;
+    const isSelected = selectedCategoryId === cat.id;
+    const isPinned = Boolean(cat.isPinned);
+
+    return (
+      <div
+        key={cat.id}
+        data-testid={`category-row-${cat.id}`}
+        className="rounded-2xl p-4 rush-card flex items-center gap-3 transition-colors"
+        style={isSelected ? { borderColor: 'var(--rush-primary)' } : undefined}
+      >
+        <button
+          type="button"
+          onClick={() => setSelectedCategoryId(isSelected ? null : cat.id)}
+          className="min-w-0 flex-1 text-left"
+        >
+          <div className="flex items-center gap-2">
+            <span
+              className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide shrink-0"
+              style={{
+                backgroundColor: 'var(--rush-primary-container)',
+                color: 'var(--rush-on-primary-container)',
+              }}
+            >
+              {LEVEL_BADGE_LABEL[catLevel]}
+            </span>
+            {isPinned && (
+              <Pin
+                className="w-3.5 h-3.5 shrink-0"
+                fill="currentColor"
+                style={{ color: 'var(--rush-primary)' }}
+                aria-label="Pinned"
+              />
+            )}
+            <span className="text-sm font-semibold truncate">{cat.name}</span>
+          </div>
+          <div className="text-xs tabular-nums mt-1" style={{ color: 'var(--rush-on-muted)' }}>
+            {parent ? `${parent.name} › ${cat.name} · ` : ''}
+            {deckCount} deck{deckCount === 1 ? '' : 's'}
+            {cardCount > 0 ? ` · ${cardCount} card${cardCount === 1 ? '' : 's'}` : ''}
+          </div>
+        </button>
+
+        {onTogglePinCategory && (
+          <button
+            type="button"
+            data-testid={`category-pin-${cat.id}`}
+            onClick={() => onTogglePinCategory(cat.id)}
+            aria-label={isPinned ? `Unpin ${cat.name}` : `Pin ${cat.name}`}
+            title={isPinned ? 'Unpin category' : 'Pin category to top'}
+            className="p-2 rounded-lg hover:opacity-80"
+          >
+            <Pin
+              className="w-4 h-4"
+              fill={isPinned ? 'currentColor' : 'none'}
+              style={{ color: isPinned ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
+            />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => {
+            if (selectedCategoryId === cat.id) setSelectedCategoryId(null);
+            onDeleteCategory(cat.id);
+          }}
+          aria-label={`Delete ${cat.name}`}
+          className="p-2 rounded-lg text-red-500 hover:bg-red-500/10"
+        >
+          <Trash2 className="w-4 h-4" />
+        </button>
+      </div>
+    );
   };
 
   return (
@@ -661,15 +824,69 @@ export function CategoriesView({
       <div className="space-y-1">
         <h1 className="text-2xl font-bold tracking-tight">Categories</h1>
         <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }}>
-          Organize decks by Program, Course, and Topic. All classifications and parent hierarchies persist in .rush exports.
+          Browse Programs, Courses, and Topics. Automatically detected categories sync directly here and persist in .rush exports.
         </p>
       </div>
 
+      {/* Primary 3-Section Tabs: Programs (default), Courses, Topics */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div
+          className="inline-flex items-center gap-1.5 p-1 rounded-2xl border"
+          style={{ backgroundColor: 'var(--rush-surface)', borderColor: 'var(--rush-border)' }}
+          role="tablist"
+          aria-label="Category sections"
+        >
+          {(
+            [
+              { id: 'PROGRAM', label: 'Programs', count: sectionCounts.PROGRAM },
+              { id: 'COURSE', label: 'Courses', count: sectionCounts.COURSE },
+              { id: 'TOPIC', label: 'Topics', count: sectionCounts.TOPIC },
+            ] as const
+          ).map((tab) => {
+            const selected = activeSection === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                data-testid={`categories-tab-${tab.id.toLowerCase()}`}
+                onClick={() => {
+                  setActiveSection(tab.id);
+                  setLevel(tab.id);
+                  setParentId('');
+                  setSelectedCategoryId(null);
+                }}
+                className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors inline-flex items-center gap-1.5"
+                style={{
+                  backgroundColor: selected ? 'var(--rush-primary)' : 'transparent',
+                  color: selected ? 'var(--rush-on-primary)' : 'var(--rush-on-surface)',
+                }}
+              >
+                <span>{tab.label}</span>
+                <span className="text-[11px] tabular-nums opacity-80">({tab.count})</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder={`Search ${activeSection.toLowerCase()}s...`}
+          aria-label="Filter categories"
+          className="px-3 py-2 rounded-xl border bg-transparent text-xs outline-none min-w-[190px]"
+          style={{ borderColor: 'var(--rush-border)' }}
+        />
+      </div>
+
+      {/* Quick Create Form */}
       <form onSubmit={handleSubmit} className="rounded-2xl p-4 rush-card flex flex-wrap gap-2.5">
         <select
           value={level}
           onChange={(e) => {
-            setLevel(e.target.value as CategoryLevel);
+            setLevel(e.target.value as PrimaryCategorySection);
             setParentId('');
           }}
           aria-label="Category level"
@@ -679,7 +896,6 @@ export function CategoriesView({
           <option value="PROGRAM">Program</option>
           <option value="COURSE">Course</option>
           <option value="TOPIC">Topic</option>
-          <option value="GENERAL">General</option>
         </select>
 
         <input
@@ -700,10 +916,12 @@ export function CategoriesView({
             className="px-3 py-2 rounded-xl border bg-transparent text-sm outline-none"
             style={{ borderColor: 'var(--rush-border)' }}
           >
-            <option value="">Top-level</option>
+            <option value="">
+              {level === 'COURSE' ? 'No parent program' : 'No parent course'}
+            </option>
             {parentOptions.map((c) => (
               <option key={c.id} value={c.id}>
-                Inside {c.name}
+                Under {c.name}
               </option>
             ))}
           </select>
@@ -719,201 +937,47 @@ export function CategoriesView({
         </button>
       </form>
 
-      {/* Level filter chips + search */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'ALL', label: 'All' },
-              { id: 'PROGRAM', label: 'Programs' },
-              { id: 'COURSE', label: 'Courses' },
-              { id: 'TOPIC', label: 'Topics' },
-              { id: 'GENERAL', label: 'General' },
-            ] as const
-          ).map((chip) => {
-            const selected = filterLevel === chip.id;
-            return (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() => setFilterLevel(chip.id)}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors"
-                style={{
-                  backgroundColor: selected ? 'var(--rush-primary-container)' : 'var(--rush-surface)',
-                  color: selected ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
-                  borderColor: selected ? 'var(--rush-primary)' : 'var(--rush-border)',
-                }}
-              >
-                {chip.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Filter categories..."
-          aria-label="Filter categories"
-          className="px-3 py-1.5 rounded-xl border bg-transparent text-xs outline-none min-w-[180px]"
-          style={{ borderColor: 'var(--rush-border)' }}
-        />
-      </div>
-
-      <div className="space-y-2.5">
-        {filteredCategories.map((cat) => {
-          const catLevel = normalizeCategoryLevel(cat.level);
-          const parent = active.find((p) => p.id === cat.parentCategoryId);
-          const deckCount = activeDecks.filter(
-            (d) =>
-              d.categoryId === cat.id ||
-              d.programCategoryId === cat.id ||
-              d.courseCategoryId === cat.id ||
-              d.topicCategoryId === cat.id,
-          ).length;
-          const cardCount = activeCards.filter((c) => c.categoryId === cat.id).length;
-          const isSelected = selectedCategoryId === cat.id;
-
-          return (
-            <div
-              key={cat.id}
-              className="rounded-2xl p-4 rush-card flex items-center gap-3 transition-colors"
-              style={isSelected ? { borderColor: 'var(--rush-primary)' } : undefined}
-            >
-              <button
-                type="button"
-                onClick={() => setSelectedCategoryId(isSelected ? null : cat.id)}
-                className="min-w-0 flex-1 text-left"
-              >
-                <div className="flex items-center gap-2">
-                  <span
-                    className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide shrink-0"
-                    style={{
-                      backgroundColor: 'var(--rush-primary-container)',
-                      color: 'var(--rush-on-primary-container)',
-                    }}
-                  >
-                    {LEVEL_BADGE_LABEL[catLevel]}
-                  </span>
-                  <span className="text-sm font-semibold truncate">{cat.name}</span>
-                </div>
-                <div className="text-xs tabular-nums mt-1" style={{ color: 'var(--rush-on-muted)' }}>
-                  {parent ? `${parent.name} › ${cat.name} · ` : ''}
-                  {deckCount} deck{deckCount === 1 ? '' : 's'} · {cardCount} card{cardCount === 1 ? '' : 's'}
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (selectedCategoryId === cat.id) setSelectedCategoryId(null);
-                  onDeleteCategory(cat.id);
-                }}
-                aria-label={`Delete ${cat.name}`}
-                className="p-2 rounded-lg text-red-500 hover:bg-red-500/10"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Automatic 5-Tier Hierarchical Classification Overview */}
-      <section className="rounded-2xl p-5 rush-card space-y-4" data-testid="auto-hierarchy-explorer">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="space-y-0.5">
-            <h2 className="text-base font-bold">Automatic Hierarchical Classification</h2>
-            <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
-              Program → Course → Major Topic → Subtopic → Specific Learning Area. Saved directly inside .rush files.
-            </p>
+      {/* Active Section List */}
+      {activeSection === 'TOPIC' ? (
+        groupedTopics.length === 0 ? (
+          <div className="rounded-2xl p-8 text-center rush-card text-sm" style={{ color: 'var(--rush-on-muted)' }}>
+            No topics found yet. Create a topic above or import decks to detect topics automatically.
           </div>
-          {onRedetectUnconfirmed && (
-            <button
-              type="button"
-              onClick={onRedetectUnconfirmed}
-              className="h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border hover:opacity-85"
-              style={{ borderColor: 'var(--rush-border)', backgroundColor: 'var(--rush-surface-2)' }}
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Re-detect Unconfirmed</span>
-            </button>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          {activeDecks.map((deck) => {
-            const rec = hierarchyMetadata.records[deck.id];
-            const pathText = formatHierarchyPath(rec) || deck.title;
-            return (
-              <div
-                key={deck.id}
-                data-testid={`hierarchy-row-${deck.id}`}
-                className="rounded-xl p-3.5 border h-[108px] flex flex-col justify-between min-w-0"
-                style={{
-                  backgroundColor: 'var(--rush-surface)',
-                  borderColor: 'var(--rush-border)',
-                }}
-              >
-                <div className="flex items-center justify-between gap-2 h-4 shrink-0">
-                  <span className="text-[11px] font-semibold" style={{ color: 'var(--rush-primary)' }}>
-                    {rec ? HIERARCHY_LEVEL_LABELS[rec.assignedLevel] : 'Unclassified'}
-                  </span>
-                  <span className="text-[10.5px] font-medium" style={{ color: 'var(--rush-on-muted)' }}>
-                    {rec?.source === 'MANUAL'
-                      ? 'Manual'
-                      : rec?.source === 'CONFIRMED'
-                        ? 'Confirmed'
-                        : 'Auto-detected'}
+        ) : (
+          <div className="space-y-4" data-testid="categories-topics-grouped">
+            {groupedTopics.map((group) => (
+              <div key={group.courseId ?? 'unassigned'} className="space-y-2">
+                <div className="flex items-center justify-between px-1">
+                  <div className="flex items-center gap-1.5">
+                    {group.isPinned && (
+                      <Pin
+                        className="w-3 h-3"
+                        fill="currentColor"
+                        style={{ color: 'var(--rush-primary)' }}
+                      />
+                    )}
+                    <h2 className="text-xs font-bold uppercase tracking-wide" style={{ color: 'var(--rush-on-muted)' }}>
+                      {group.courseName}
+                    </h2>
+                  </div>
+                  <span className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+                    {group.topics.length} topic{group.topics.length === 1 ? '' : 's'}
                   </span>
                 </div>
-
-                <div className="min-w-0">
-                  <AdaptiveFitText
-                    text={deck.title}
-                    maxFontSize={13.5}
-                    minFontSize={10.5}
-                    maxLines={1}
-                    className="font-bold"
-                  />
-                  <AdaptiveFitText
-                    text={pathText}
-                    maxFontSize={11}
-                    minFontSize={9.5}
-                    maxLines={1}
-                    style={{ color: 'var(--rush-on-muted)' }}
-                  />
-                </div>
-
-                <div className="flex items-center justify-end gap-3 text-[11px] font-semibold shrink-0">
-                  {rec?.source === 'AUTO' && onConfirmDeckHierarchy && (
-                    <button
-                      type="button"
-                      onClick={() => onConfirmDeckHierarchy(deck.id)}
-                      className="hover:underline"
-                      style={{ color: 'var(--rush-primary)' }}
-                    >
-                      Confirm
-                    </button>
-                  )}
-                  {onCategorizeDeck && (
-                    <button
-                      type="button"
-                      onClick={() => onCategorizeDeck(deck)}
-                      className="inline-flex items-center gap-1 hover:underline"
-                      style={{ color: 'var(--rush-on-surface)' }}
-                    >
-                      <Tags className="w-3 h-3" />
-                      <span>Adjust</span>
-                    </button>
-                  )}
-                </div>
+                <div className="space-y-2">{group.topics.map(renderCategoryRow)}</div>
               </div>
-            );
-          })}
+            ))}
+          </div>
+        )
+      ) : sectionCategories.length === 0 ? (
+        <div className="rounded-2xl p-8 text-center rush-card text-sm" style={{ color: 'var(--rush-on-muted)' }}>
+          No {activeSection === 'PROGRAM' ? 'programs' : 'courses'} found yet. Add one above or import decks to detect them automatically.
         </div>
-      </section>
+      ) : (
+        <div className="space-y-2.5" data-testid={`categories-list-${activeSection.toLowerCase()}`}>
+          {sectionCategories.map(renderCategoryRow)}
+        </div>
+      )}
 
       {/* Decks associated with selected category */}
       {selectedCategory && (
@@ -950,6 +1014,7 @@ export function CategoriesView({
                     onOpenDeck={() => onOpenDeck(d.id)}
                     onOpenNotes={() => onOpenDeckNotes(d.id)}
                     onToggleFavorite={() => onToggleFavoriteDeck(d.id)}
+                    onTogglePin={onTogglePinDeck ? () => onTogglePinDeck(d.id) : undefined}
                   />
                 );
               })}
@@ -976,11 +1041,18 @@ export function SearchView({
   const results = useMemo(() => {
     if (!q) return { decks: [] as DeckEntity[], cards: [], notes: [] };
     return {
-      decks: collection.decks.filter(
-        (d) =>
-          !d.deletedAt &&
-          (d.title.toLowerCase().includes(q) || d.description.toLowerCase().includes(q)),
-      ),
+      decks: collection.decks
+        .filter(
+          (d) =>
+            !d.deletedAt &&
+            (d.title.toLowerCase().includes(q) || d.description.toLowerCase().includes(q)),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.isPinned) - Number(a.isPinned) ||
+            Number(b.isFavorite) - Number(a.isFavorite) ||
+            b.updatedAt - a.updatedAt,
+        ),
       cards: collection.cards.filter(
         (c) =>
           !c.deletedAt &&
@@ -1026,7 +1098,17 @@ export function SearchView({
                   onClick={() => onOpenDeck(d.id)}
                   className="w-full text-left rounded-2xl p-4 rush-card hover:opacity-90"
                 >
-                  <div className="text-sm font-semibold">{d.title}</div>
+                  <div className="flex items-center gap-1.5 text-sm font-semibold">
+                    {d.isPinned && (
+                      <Pin
+                        className="w-3.5 h-3.5 shrink-0"
+                        fill="currentColor"
+                        style={{ color: 'var(--rush-primary)' }}
+                        aria-label="Pinned"
+                      />
+                    )}
+                    <span>{d.title}</span>
+                  </div>
                   {d.description && (
                     <div className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
                       {d.description}

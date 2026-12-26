@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.*
@@ -203,6 +204,7 @@ fun DeckCard(
     onOpenDeck: () -> Unit,
     onStudyDeck: () -> Unit = onOpenDeck,
     onToggleFavorite: () -> Unit,
+    onTogglePin: (() -> Unit)? = null,
     onEditDeck: (() -> Unit)? = null,
     onMoveDeck: (() -> Unit)? = null,
     onDeleteDeck: (() -> Unit)? = null,
@@ -331,13 +333,23 @@ fun DeckCard(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp).size(16.dp)
                         )
-                    } else if (item.deck.isMainDeck) {
-                        Icon(
-                            Icons.Rounded.Folder,
-                            contentDescription = "Main Deck",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 2.dp).size(16.dp)
-                        )
+                    } else {
+                        if (item.deck.isPinned) {
+                            Icon(
+                                Icons.Rounded.PushPin,
+                                contentDescription = "Pinned Deck",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 2.dp).size(15.dp)
+                            )
+                        }
+                        if (item.deck.isMainDeck) {
+                            Icon(
+                                Icons.Rounded.Folder,
+                                contentDescription = "Main Deck",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 2.dp).size(16.dp)
+                            )
+                        }
                     }
                     AdaptiveFitText(
                         text = item.deck.title,
@@ -393,6 +405,15 @@ fun DeckCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onTogglePin != null) {
+                    IconButton(onClick = onTogglePin, enabled = !isMoveBlocked) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = if (item.deck.isPinned) "Unpin Deck" else "Pin Deck",
+                            tint = if (item.deck.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 IconButton(onClick = onToggleFavorite, enabled = !isMoveBlocked) {
                     Icon(
                         imageVector = if (item.deck.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
@@ -400,7 +421,7 @@ fun DeckCard(
                         tint = if (item.deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (!isMoveBlocked && (onEditDeck != null || onDeleteDeck != null || onMoveDeck != null)) {
+                if (!isMoveBlocked && (onTogglePin != null || onEditDeck != null || onDeleteDeck != null || onMoveDeck != null)) {
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(
@@ -410,6 +431,13 @@ fun DeckCard(
                             )
                         }
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                            onTogglePin?.let {
+                                DropdownMenuItem(
+                                    text = { Text(if (item.deck.isPinned) "Unpin" else "Pin to Top") },
+                                    leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                                    onClick = { menuExpanded = false; it() }
+                                )
+                            }
                             onEditDeck?.let {
                                 DropdownMenuItem(
                                     text = { Text("Edit") },
@@ -486,6 +514,7 @@ fun MainDeckGridTile(
     onOpenDeck: () -> Unit,
     onStudyDeck: () -> Unit = onOpenDeck,
     onToggleFavorite: () -> Unit,
+    onTogglePin: (() -> Unit)? = null,
     onEditDeck: (() -> Unit)? = null,
     onMoveDeck: (() -> Unit)? = null,
     onDeleteDeck: (() -> Unit)? = null,
@@ -571,26 +600,36 @@ fun MainDeckGridTile(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
-                    } else if (item.deck.isMainDeck || item.subdeckCount > 0) {
-                        Surface(
-                            color = if (tokens.isGlossy && tokens.isDark) Color(0x26FFFFFF) else MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(6.dp),
-                            border = if (tokens.isGlossy) BorderStroke(0.75.dp, tokens.borderTop.copy(alpha = 0.55f)) else null
-                        ) {
-                            Text(
-                                text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (tokens.isGlossy && tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    } else {
+                        if (item.deck.isPinned) {
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = "Pinned Deck",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
                             )
                         }
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Folder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        if (item.deck.isMainDeck || item.subdeckCount > 0) {
+                            Surface(
+                                color = if (tokens.isGlossy && tokens.isDark) Color(0x26FFFFFF) else MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(6.dp),
+                                border = if (tokens.isGlossy) BorderStroke(0.75.dp, tokens.borderTop.copy(alpha = 0.55f)) else null
+                            ) {
+                                Text(
+                                    text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (tokens.isGlossy && tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else if (!item.deck.isPinned) {
+                            Icon(
+                                imageVector = Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 
@@ -607,7 +646,7 @@ fun MainDeckGridTile(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    if (!isMoveBlocked && (onEditDeck != null || onMoveDeck != null || onDeleteDeck != null)) {
+                    if (!isMoveBlocked && (onTogglePin != null || onEditDeck != null || onMoveDeck != null || onDeleteDeck != null)) {
                         Box {
                             IconButton(
                                 onClick = { menuExpanded = true },
@@ -621,6 +660,13 @@ fun MainDeckGridTile(
                                 )
                             }
                             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                                onTogglePin?.let {
+                                    DropdownMenuItem(
+                                        text = { Text(if (item.deck.isPinned) "Unpin" else "Pin to Top") },
+                                        leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                                        onClick = { menuExpanded = false; it() }
+                                    )
+                                }
                                 onEditDeck?.let {
                                     DropdownMenuItem(
                                         text = { Text("Edit") },

@@ -25,6 +25,8 @@ import com.rush.flashcards.ui.QuizletBatchItemStatus
 import com.rush.flashcards.ui.QuizletBulkImportState
 import com.rush.flashcards.ui.QuizletFolderImportState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.rush.flashcards.data.backup.TransferPhase
+import com.rush.flashcards.data.backup.TransferProgressState
 import com.rush.flashcards.data.export.DetectedPackageType
 import com.rush.flashcards.ui.components.QuizletWebViewDialog
 import com.rush.flashcards.ui.components.RushApkgIconBadge
@@ -91,7 +93,10 @@ fun ImportScreen(
     onToggleQuizletFolderSetSelected: (String, Boolean) -> Unit = { _, _ -> },
     onSelectAllQuizletFolderSets: (Boolean) -> Unit = {},
     onStartQuizletFolderImport: () -> Unit = {},
-    onClearQuizletFolder: () -> Unit = {}
+    onClearQuizletFolder: () -> Unit = {},
+    importProgress: TransferProgressState = TransferProgressState(),
+    onCancelImport: () -> Unit = {},
+    onDismissImportProgress: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf(ImportTab.QUIZLET) }
     var quizletMode by remember { mutableStateOf(QuizletMode.SINGLE) }
@@ -135,6 +140,15 @@ fun ImportScreen(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
+        if (importProgress.phase != TransferPhase.IDLE) {
+            RushTransferProgressCard(
+                state = importProgress,
+                title = "Import Progress",
+                onCancel = onCancelImport,
+                onDismiss = onDismissImportProgress
+            )
+        }
+
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier

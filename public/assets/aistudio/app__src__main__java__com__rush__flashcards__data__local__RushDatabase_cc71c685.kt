@@ -26,7 +26,7 @@ import com.rush.flashcards.data.local.entity.*
         CramQuestionStateEntity::class,
         FsrsParameterSetEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -330,6 +330,13 @@ abstract class RushDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE categories ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_categories_isPinned ON categories(isPinned)")
+            }
+        }
+
         private val DEFAULT_SEED_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -356,7 +363,8 @@ abstract class RushDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
-                        MIGRATION_13_14
+                        MIGRATION_13_14,
+                        MIGRATION_14_15
                     )
                     .addCallback(DEFAULT_SEED_CALLBACK)
                     .fallbackToDestructiveMigration()

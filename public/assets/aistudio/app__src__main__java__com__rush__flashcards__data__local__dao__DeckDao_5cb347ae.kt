@@ -103,7 +103,7 @@ interface DeckDao {
         LEFT JOIN categories top ON top.id = d.topicCategoryId AND top.deletedAt IS NULL
         WHERE d.deletedAt IS NULL AND d.isArchived = 0 AND d.parentDeckId IS NULL
         GROUP BY d.id
-        ORDER BY d.sortOrder ASC, d.isMainDeck DESC, d.isPinned DESC, d.isFavorite DESC, d.updatedAt DESC
+        ORDER BY d.isPinned DESC, d.sortOrder ASC, d.isMainDeck DESC, d.isFavorite DESC, d.updatedAt DESC
     """)
     fun observeTopLevelWithStats(): Flow<List<DeckWithStats>>
 
@@ -128,7 +128,7 @@ interface DeckDao {
         LEFT JOIN categories top ON top.id = d.topicCategoryId AND top.deletedAt IS NULL
         WHERE d.deletedAt IS NULL AND d.isArchived = 0 AND d.parentDeckId = :parentDeckId
         GROUP BY d.id
-        ORDER BY d.sortOrder ASC, d.isPinned DESC, d.isFavorite DESC, d.title ASC
+        ORDER BY d.isPinned DESC, d.sortOrder ASC, d.isFavorite DESC, d.title ASC
     """)
     fun observeSubdecksWithStats(parentDeckId: String): Flow<List<DeckWithStats>>
 
@@ -171,7 +171,7 @@ interface DeckDao {
         LEFT JOIN categories top ON top.id = d.topicCategoryId AND top.deletedAt IS NULL
         WHERE d.deletedAt IS NULL AND d.isFavorite = 1
         GROUP BY d.id
-        ORDER BY d.updatedAt DESC
+        ORDER BY d.isPinned DESC, d.updatedAt DESC
     """)
     fun observeFavoriteDecks(): Flow<List<DeckWithStats>>
 
@@ -280,7 +280,7 @@ interface DeckDao {
            OR crs.name LIKE '%' || :query || '%'
            OR top.name LIKE '%' || :query || '%')
         GROUP BY d.id
-        ORDER BY d.isFavorite DESC, d.title ASC
+        ORDER BY d.isPinned DESC, d.isFavorite DESC, d.title ASC
     """)
     suspend fun searchDecks(query: String): List<DeckWithStats>
 

@@ -7,19 +7,19 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface CategoryDao {
-    @Query("SELECT * FROM categories WHERE deletedAt IS NULL ORDER BY sortOrder ASC, name ASC")
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL ORDER BY isPinned DESC, sortOrder ASC, name ASC")
     fun observeAll(): Flow<List<CategoryEntity>>
 
-    @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND level = :level ORDER BY sortOrder ASC, name ASC")
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND level = :level ORDER BY isPinned DESC, sortOrder ASC, name ASC")
     fun observeByLevel(level: CategoryLevel): Flow<List<CategoryEntity>>
 
     @Query("SELECT * FROM categories WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     fun observeDeleted(): Flow<List<CategoryEntity>>
 
-    @Query("SELECT * FROM categories WHERE deletedAt IS NULL ORDER BY sortOrder ASC, name ASC")
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL ORDER BY isPinned DESC, sortOrder ASC, name ASC")
     suspend fun getAllOnce(): List<CategoryEntity>
 
-    @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND level = :level ORDER BY sortOrder ASC, name ASC")
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND level = :level ORDER BY isPinned DESC, sortOrder ASC, name ASC")
     suspend fun getByLevelOnce(level: CategoryLevel): List<CategoryEntity>
 
     @Query(
@@ -67,6 +67,9 @@ interface CategoryDao {
 
     @Query("UPDATE categories SET name = :name, updatedAt = :updatedAt WHERE id = :id")
     suspend fun rename(id: String, name: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE categories SET isPinned = :isPinned, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setPinned(id: String, isPinned: Boolean, updatedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE categories SET deletedAt = :deletedAt WHERE id = :id")
     suspend fun setDeletedAt(id: String, deletedAt: Long?)

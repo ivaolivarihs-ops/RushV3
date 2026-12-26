@@ -5,9 +5,10 @@ import {
   Download,
   FileArchive,
   Upload,
+  X,
 } from 'lucide-react';
 import { RUSH_APKG_ICON_URL } from '../data/themes';
-import type { ExportFormat, RushCollection } from '../types/rush';
+import type { ExportFormat, RushCollection, TransferProgressState } from '../types/rush';
 import {
   buildDeckCategorizationLabel,
   collectDescendantDeckIds,
@@ -15,11 +16,12 @@ import {
 import {
   RUSHFILE_CURRENT_VERSION,
   RushFileError,
+  TransferCancelledError,
   applyImportPayloadToCollection,
   buildApkgArchive,
   buildRushFileArchive,
   buildStandardRushFilename,
-  buildTextExport,
+  buildTextExportAsync,
   detectRushPackageType,
   inspectApkgArchive,
   inspectRushFileArchive,
@@ -30,6 +32,186 @@ import {
 } from '../utils/rushfileEngine';
 import { readAttachment, saveAttachment, triggerFileDownload } from '../utils/storage';
 import { RushExportIconBadge } from './RushSurface';
+
+const EXPORT_DECK_BATCH_SIZE = 20;
+
+const PHASE_LABELS: Record<TransferProgressState['phase'], string> = {
+  IDLE: 'Idle',
+  READING: 'Reading',
+  PROCESSING: 'Processing',
+  IMPORTING: 'Importing',
+  EXPORTING: 'Exporting',
+  FINALIZING: 'Finalizing',
+  COMPLETED: 'Completed',
+  FAILED: 'Failed',
+  CANCELLED: 'Cancelled',
+};
+
+function TransferProgressCard({
+  progress,
+  onCancel,
+  onDismiss,
+}: {
+  progress: TransferProgressState;
+  onCancel?: () => void;
+  onDismiss?: () => void;
+}) {
+  if (progress.phase === 'IDLE') return null;
+  const isActive =
+    progress.phase === 'READING' ||
+    progress.phase === 'PROCESSING' ||
+    progress.phase === 'IMPORTING' ||
+    progress.phase === 'EXPORTING' ||
+    progress.phase === 'FINALIZING';
+  const isError = progress.phase === 'FAILED';
+  const isCancelled = progress.phase === 'CANCELLED';
+  const isComplete = progress.phase === 'COMPLETED';
+  const pct = Math.max(0, Math.min(100, Math.round(progress.percent)));
+
+  return (
+    <div
+      data-testid="transfer-progress-card"
+      className={`rounded-xl p-4 border space-y-2.5 ${
+        isError
+          ? 'bg-red-500/10 border-red-500/30'
+          : isComplete
+            ? 'bg-emerald-500/10 border-emerald-500/30'
+            : isCancelled
+              ? 'bg-amber-500/10 border-amber-500/30'
+              : ''
+      }`}
+      style={
+        isActive
+          ? { backgroundColor: 'var(--rush-surface-2)', borderColor: 'var(--rush-border)' }
+          : undefined
+      }
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 flex items-center gap-2">
+          <span
+            data-testid="transfer-progress-phase"
+            className="text-xs font-bold uppercase tracking-wide"
+            style={{
+              color: isError
+                ? undefined
+                : isComplete
+                  ? undefined
+                  : 'var(--rush-primary)',
+            }}
+          >
+            {PHASE_LABELS[progress.phase]}
+          </span>
+          <span
+            data-testid="transfer-progress-percent"
+            className="text-xs font-bold tabular-nums"
+          >
+            {pct}%
+          </span>
+        </div>
+        {isActive && onCancel ? (
+          <button
+            type="button"
+            onClick={onCancel}
+            data-testid="transfer-cancel-button"
+            className="px-2.5 py-1 rounded-lg text-xs font-semibold border hover:opacity-85 transition-opacity"
+            style={{
+              borderColor: 'var(--rush-border)',
+              backgroundColor: 'var(--rush-surface)',
+              color: 'var(--rush-on-surface)',
+            }}
+          >
+            Cancel
+          </button>
+        ) : onDismiss ? (
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label="Dismiss progress"
+            className="p-1 rounded-lg hover:opacity-75"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        ) : null}
+      </div>
+
+      <div
+        role="progressbar"
+        aria-label="Transfer progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+        className="w-full h-2 rounded-full overflow-hidden"
+        style={{ backgroundColor: 'color-mix(in srgb, var(--rush-border) 75%, transparent)' }}
+      >
+        <div
+          className="h-full rounded-full transition-[width] duration-150"
+          style={{
+            width: `${pct}%`,
+            backgroundColor: isError
+              ? '#ef4444'
+              : isCancelled
+                ? '#f59e0b'
+                : isComplete
+                  ? '#10b981'
+                  : 'var(--rush-primary)',
+          }}
+        />
+      </div>
+
+      {progress.detail && (
+        <p className="text-xs truncate" style={{ color: 'var(--rush-on-muted)' }}>
+          {progress.detail}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function readFileWithProgress(
+  file: File,
+  onProgress: (loaded: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new TransferCancelledError());
+      return;
+    }
+    const reader = new FileReader();
+    const handleAbort = () => {
+      try {
+        reader.abort();
+      } catch {
+        // ignore
+      }
+      reject(new TransferCancelledError());
+    };
+    signal?.addEventListener('abort', handleAbort, { once: true });
+    reader.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        onProgress(ev.loaded, ev.total);
+      }
+    };
+    reader.onerror = () => {
+      signal?.removeEventListener('abort', handleAbort);
+      reject(new Error('Could not read the selected file.'));
+    };
+    reader.onabort = () => {
+      signal?.removeEventListener('abort', handleAbort);
+      reject(new TransferCancelledError());
+    };
+    reader.onload = () => {
+      signal?.removeEventListener('abort', handleAbort);
+      if (reader.result instanceof ArrayBuffer) {
+        onProgress(file.size, Math.max(1, file.size));
+        resolve(reader.result);
+      } else {
+        reject(new Error('Unexpected file reader result.'));
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  });
+}
 
 const EXPORT_FORMATS: {
   id: ExportFormat;
@@ -122,7 +304,14 @@ export function ExportView({
   const [includeProgress, setIncludeProgress] = useState(true);
   const [showApkgOptions, setShowApkgOptions] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [visibleDeckCount, setVisibleDeckCount] = useState(EXPORT_DECK_BATCH_SIZE);
+  const [progress, setProgress] = useState<TransferProgressState>({
+    phase: 'IDLE',
+    percent: 0,
+    detail: '',
+  });
   const [lastResult, setLastResult] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const selectedMeta = EXPORT_FORMATS.find((f) => f.id === selectedFormat)!;
 
@@ -153,9 +342,16 @@ export function ExportView({
     });
   };
 
+  const handleCancelExport = () => {
+    abortRef.current?.abort();
+  };
+
   const runExport = async (progressFlag: boolean) => {
+    const controller = new AbortController();
+    abortRef.current = controller;
     setIsExporting(true);
     setLastResult(null);
+    setProgress({ phase: 'READING', percent: 0, detail: 'Starting export...' });
     const scopeIds = exportAll ? null : selectedIds;
     try {
       if (selectedFormat === 'RUSH') {
@@ -166,6 +362,8 @@ export function ExportView({
           includeProgress: progressFlag,
           readAttachment,
           iconBytes,
+          onProgress: setProgress,
+          signal: controller.signal,
         });
         const fileName = buildStandardRushFilename('rush');
         triggerFileDownload(blobBytes, fileName, 'application/octet-stream');
@@ -180,6 +378,8 @@ export function ExportView({
           includeProgress: progressFlag,
           readAttachment,
           iconBytes,
+          onProgress: setProgress,
+          signal: controller.signal,
         });
         const fileName = buildStandardRushFilename('apkg');
         triggerFileDownload(blobBytes, fileName, 'application/octet-stream');
@@ -188,10 +388,11 @@ export function ExportView({
         onNotify('Exported .apkg package');
       } else {
         const targetDecks = scopeIds ? activeDecks.filter((d) => scopeIds.has(d.id)) : activeDecks;
-        const { content, mimeType, extension } = buildTextExport(
+        const { content, mimeType, extension } = await buildTextExportAsync(
           selectedFormat,
           targetDecks,
           collection.cards,
+          { onProgress: setProgress, signal: controller.signal },
         );
         const base = exportAll
           ? 'rush-collection'
@@ -202,9 +403,17 @@ export function ExportView({
         setLastResult(msg);
         onNotify(`Exported ${fileName}`);
       }
-    } catch {
-      onNotify('Export failed. Please try again.');
+    } catch (err) {
+      if (err instanceof TransferCancelledError) {
+        setProgress({ phase: 'CANCELLED', percent: 0, detail: 'Export cancelled.' });
+        onNotify('Export cancelled');
+      } else {
+        const detail = err instanceof Error ? err.message : 'Export failed. Please try again.';
+        setProgress({ phase: 'FAILED', percent: 0, detail });
+        onNotify('Export failed. Please try again.');
+      }
     } finally {
+      abortRef.current = null;
       setIsExporting(false);
     }
   };
@@ -329,7 +538,7 @@ export function ExportView({
 
         {!exportAll && (
           <div className="border-t pt-3 space-y-1.5" style={{ borderColor: 'var(--rush-border)' }}>
-            {activeDecks.map((d) => {
+            {activeDecks.slice(0, visibleDeckCount).map((d) => {
               const count = collection.cards.filter((c) => !c.deletedAt && c.deckId === d.id).length;
               const catLabel = buildDeckCategorizationLabel(d, categoriesById);
               const isSubdeck = Boolean(d.parentDeckId);
@@ -360,6 +569,20 @@ export function ExportView({
                 </label>
               );
             })}
+            {activeDecks.length > visibleDeckCount && (
+              <button
+                type="button"
+                onClick={() => setVisibleDeckCount((c) => c + EXPORT_DECK_BATCH_SIZE)}
+                className="w-full py-2 px-3 rounded-xl border text-xs font-semibold hover:opacity-85 tabular-nums"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface-2)',
+                  color: 'var(--rush-primary)',
+                }}
+              >
+                Show More (+{Math.min(EXPORT_DECK_BATCH_SIZE, activeDecks.length - visibleDeckCount)} · {activeDecks.length - visibleDeckCount} remaining)
+              </button>
+            )}
           </div>
         )}
 
@@ -378,8 +601,22 @@ export function ExportView({
           }}
         >
           <Download className="w-4 h-4" />
-          <span>{isExporting ? 'Preparing archive...' : `Export ${selectedMeta.label}`}</span>
+          <span>
+            {isExporting
+              ? `${PHASE_LABELS[progress.phase]} (${progress.percent}%)...`
+              : `Export ${selectedMeta.label}`}
+          </span>
         </button>
+
+        <TransferProgressCard
+          progress={progress}
+          onCancel={isExporting ? handleCancelExport : undefined}
+          onDismiss={
+            !isExporting
+              ? () => setProgress({ phase: 'IDLE', percent: 0, detail: '' })
+              : undefined
+          }
+        />
 
         {lastResult && (
           <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-sm">
@@ -482,40 +719,82 @@ export function ImportView({
   const [includeCategorization, setIncludeCategorization] = useState(true);
   const [isWorking, setIsWorking] = useState(false);
   const [summary, setSummary] = useState<ImportSummary | null>(null);
+  const [progress, setProgress] = useState<TransferProgressState>({
+    phase: 'IDLE',
+    percent: 0,
+    detail: '',
+  });
+  const abortRef = useRef<AbortController | null>(null);
+
+  const handleCancelImport = () => {
+    abortRef.current?.abort();
+  };
 
   const inspectUploadedFile = async (file: File) => {
+    const controller = new AbortController();
+    abortRef.current = controller;
     setError(null);
     setSummary(null);
     setPendingRush(null);
     setPendingApkg(null);
     setIsWorking(true);
+    setProgress({ phase: 'READING', percent: 0, detail: `Reading ${file.name}...` });
+
+    const mapInspectProgress = (st: TransferProgressState) => {
+      const scaled = 25 + Math.round((st.percent / 100) * 75);
+      setProgress({ ...st, percent: scaled });
+    };
 
     try {
       const lower = file.name.toLowerCase();
-      const buffer = await file.arrayBuffer();
+      const buffer = await readFileWithProgress(
+        file,
+        (loaded, total) => {
+          const readPct = Math.round((loaded / Math.max(1, total)) * 25);
+          setProgress({
+            phase: 'READING',
+            percent: readPct,
+            detail: `Reading ${file.name} (${Math.round((loaded / Math.max(1, total)) * 100)}%)...`,
+          });
+        },
+        controller.signal,
+      );
 
       const isRushExt = lower.endsWith('.rush') || lower.endsWith('.rushfile') || lower.endsWith('.apkj');
       const isApkgExt = lower.endsWith('.apkg');
 
       if (isRushExt) {
-        const result = await inspectRushFileArchive(buffer);
+        const result = await inspectRushFileArchive(buffer, {
+          onProgress: mapInspectProgress,
+          signal: controller.signal,
+        });
         setIncludeCategorization(true);
         setPendingRush(result);
       } else if (isApkgExt) {
-        const result = await inspectApkgArchive(buffer);
+        const result = await inspectApkgArchive(buffer, {
+          onProgress: mapInspectProgress,
+          signal: controller.signal,
+        });
         setIncludeCategorization(result.hasCategorizationMetadata);
         setPendingApkg(result);
       } else {
         const detected = await detectRushPackageType(buffer);
         if (detected === 'RUSH') {
-          const result = await inspectRushFileArchive(buffer);
+          const result = await inspectRushFileArchive(buffer, {
+            onProgress: mapInspectProgress,
+            signal: controller.signal,
+          });
           setIncludeCategorization(true);
           setPendingRush(result);
         } else if (detected === 'APKG') {
-          const result = await inspectApkgArchive(buffer);
+          const result = await inspectApkgArchive(buffer, {
+            onProgress: mapInspectProgress,
+            signal: controller.signal,
+          });
           setIncludeCategorization(result.hasCategorizationMetadata);
           setPendingApkg(result);
         } else {
+          setProgress({ phase: 'FAILED', percent: 0, detail: 'Unsupported file format.' });
           setError({
             title: 'Unsupported file format',
             detail: `Selected "${file.name}". Please choose a .rush backup (or legacy .rushfile) or an .apkg Anki package.`,
@@ -523,18 +802,25 @@ export function ImportView({
         }
       }
     } catch (err) {
-      if (err instanceof RushFileError) {
+      if (err instanceof TransferCancelledError) {
+        setProgress({ phase: 'CANCELLED', percent: 0, detail: 'File inspection cancelled.' });
+        onNotify('Import cancelled');
+      } else if (err instanceof RushFileError) {
+        setProgress({ phase: 'FAILED', percent: 0, detail: err.message });
         setError({
           title: `Validation failed (${err.code})`,
           detail: err.message,
         });
       } else {
+        const detail = err instanceof Error ? err.message : 'The selected file could not be opened.';
+        setProgress({ phase: 'FAILED', percent: 0, detail });
         setError({
           title: 'Could not read archive',
-          detail: err instanceof Error ? err.message : 'The selected file could not be opened.',
+          detail,
         });
       }
     } finally {
+      abortRef.current = null;
       setIsWorking(false);
     }
   };
@@ -542,10 +828,22 @@ export function ImportView({
   const handleConfirmImport = async () => {
     const active = pendingRush ?? pendingApkg;
     if (!active) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setIsWorking(true);
+    setProgress({ phase: 'IMPORTING', percent: 0, detail: 'Preparing to import archive...' });
     try {
-      for (const rec of active.attachments.values()) {
-        await saveAttachment(rec);
+      const attachmentList = Array.from(active.attachments.values());
+      const attachmentWeight = attachmentList.length > 0 ? 30 : 0;
+      for (let i = 0; i < attachmentList.length; i++) {
+        if (controller.signal.aborted) throw new TransferCancelledError();
+        await saveAttachment(attachmentList[i]);
+        const pct = Math.round(((i + 1) / attachmentList.length) * attachmentWeight);
+        setProgress({
+          phase: 'IMPORTING',
+          percent: pct,
+          detail: `Saving attachment ${i + 1}/${attachmentList.length}...`,
+        });
       }
       const { nextCollection, summary: importSummary } = await applyImportPayloadToCollection({
         existing: collection,
@@ -553,18 +851,32 @@ export function ImportView({
         strategy,
         includeCategorization,
         attachmentCount: active.attachments.size,
+        signal: controller.signal,
+        onProgress: (st) => {
+          const scaled = attachmentWeight + Math.round((st.percent / 100) * (100 - attachmentWeight));
+          setProgress({ ...st, percent: scaled });
+        },
       });
       onApplyImport(nextCollection, importSummary);
       setSummary(importSummary);
       setPendingRush(null);
       setPendingApkg(null);
+      setProgress({ phase: 'COMPLETED', percent: 100, detail: 'Import completed successfully.' });
       onNotify(`Imported ${importSummary.decksAdded} deck(s), ${importSummary.cardsAdded} card(s), ${importSummary.notesAdded} note(s).`);
     } catch (err) {
-      setError({
-        title: 'Import failed',
-        detail: err instanceof Error ? err.message : 'Failed to restore archive contents.',
-      });
+      if (err instanceof TransferCancelledError) {
+        setProgress({ phase: 'CANCELLED', percent: 0, detail: 'Import cancelled.' });
+        onNotify('Import cancelled');
+      } else {
+        const detail = err instanceof Error ? err.message : 'Failed to restore archive contents.';
+        setProgress({ phase: 'FAILED', percent: 0, detail });
+        setError({
+          title: 'Import failed',
+          detail,
+        });
+      }
     } finally {
+      abortRef.current = null;
       setIsWorking(false);
     }
   };
@@ -618,7 +930,11 @@ export function ImportView({
           }}
         >
           <Upload className="w-4 h-4" />
-          <span>{isWorking ? 'Validating...' : 'Choose File'}</span>
+          <span>
+            {isWorking
+              ? `${PHASE_LABELS[progress.phase]} (${progress.percent}%)...`
+              : 'Choose File'}
+          </span>
         </button>
         <input
           ref={fileInputRef}
@@ -633,6 +949,17 @@ export function ImportView({
           className="hidden"
         />
       </div>
+
+      {/* Live 0-100% progress banner */}
+      <TransferProgressCard
+        progress={progress}
+        onCancel={isWorking ? handleCancelImport : undefined}
+        onDismiss={
+          !isWorking
+            ? () => setProgress({ phase: 'IDLE', percent: 0, detail: '' })
+            : undefined
+        }
+      />
 
       {/* Validation error */}
       {error && (

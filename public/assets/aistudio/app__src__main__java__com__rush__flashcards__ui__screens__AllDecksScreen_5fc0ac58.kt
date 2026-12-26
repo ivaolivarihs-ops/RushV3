@@ -50,6 +50,7 @@ fun AllDecksScreen(
     onOpenDeck: (String) -> Unit,
     onStudyDeck: (String) -> Unit,
     onToggleFavorite: (String, Boolean) -> Unit,
+    onToggleDeckPin: ((String, Boolean) -> Unit)? = null,
     isMoveModeActive: Boolean = false,
     blockedDeckIds: Set<String> = emptySet(),
     onStartMoveDecks: ((Set<String>) -> Unit)? = null,
@@ -293,6 +294,9 @@ fun AllDecksScreen(
                                     },
                                     onStudyDeck = { onStudyDeck(item.deck.id) },
                                     onToggleFavorite = { onToggleFavorite(item.deck.id, item.deck.isFavorite) },
+                                    onTogglePin = onToggleDeckPin?.let { handler ->
+                                        { handler(item.deck.id, item.deck.isPinned) }
+                                    },
                                     onMoveDeck = if (!isMoveModeActive && onStartMoveDecks != null) {
                                         { onStartMoveDecks(setOf(item.deck.id)) }
                                     } else null,

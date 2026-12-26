@@ -522,6 +522,7 @@ fun RushAppShell(vm: RushViewModel) {
                         totalCardsCount = totalCardCount,
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
                         onToggleDeckFavorite = vm::toggleDeckFavorite,
+                        onToggleDeckPin = vm::toggleDeckPin,
                         onRenameDeck = vm::renameDeck,
                         onDeleteDeck = vm::deleteDeck,
                         onNavigateFavorites = { navController.navigate(RushRoutes.FAVORITES) },
@@ -578,6 +579,7 @@ fun RushAppShell(vm: RushViewModel) {
                             }
                         },
                         onToggleFavorite = vm::toggleDeckFavorite,
+                        onToggleDeckPin = vm::toggleDeckPin,
                         isMoveModeActive = isMoveModeActive,
                         blockedDeckIds = blockedDeckIdsInMove,
                         onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = null) },
@@ -611,6 +613,8 @@ fun RushAppShell(vm: RushViewModel) {
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
                         onStudyDeck = { navController.navigate(RushRoutes.reviewer(it)) },
                         onToggleFavorite = vm::toggleDeckFavorite,
+                        onTogglePinCategory = vm::toggleCategoryPin,
+                        onTogglePinDeck = vm::toggleDeckPin,
                         isMoveModeActive = isMoveModeActive,
                         blockedDeckIds = blockedDeckIdsInMove,
                         onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = null) },
@@ -667,7 +671,10 @@ fun RushAppShell(vm: RushViewModel) {
                         onResetDeckHierarchy = vm::resetDeckHierarchyToAuto,
                         onRedetectHierarchies = vm::redetectUnconfirmedHierarchies,
                         hierarchyChildrenByParent = hierarchyChildrenByParent,
-                        onLoadHierarchyChildren = vm::loadHierarchyChildren
+                        onLoadHierarchyChildren = vm::loadHierarchyChildren,
+                        onCollapseHierarchyChildren = vm::collapseHierarchyChildrenToInitial,
+                        onTogglePinDeck = vm::toggleDeckPin,
+                        onTogglePinCategory = vm::toggleCategoryPin
                     )
                 }
                 composable(RushRoutes.IMPORT) {
@@ -681,6 +688,7 @@ fun RushAppShell(vm: RushViewModel) {
                     val pendingApkgImport by vm.pendingApkgImport.collectAsState()
                     val apkgImportSummary by vm.apkgImportSummary.collectAsState()
                     val importDuplicateReview by vm.importDuplicateReview.collectAsState()
+                    val importProgress by vm.importProgress.collectAsState()
                     ImportScreen(
                         isImporting = isImporting,
                         allDecks = allDecks,
@@ -738,7 +746,10 @@ fun RushAppShell(vm: RushViewModel) {
                         onToggleQuizletFolderSetSelected = vm::toggleQuizletFolderSetSelected,
                         onSelectAllQuizletFolderSets = vm::selectAllQuizletFolderSets,
                         onStartQuizletFolderImport = vm::startQuizletFolderImport,
-                        onClearQuizletFolder = vm::clearQuizletFolderState
+                        onClearQuizletFolder = vm::clearQuizletFolderState,
+                        importProgress = importProgress,
+                        onCancelImport = vm::cancelImport,
+                        onDismissImportProgress = vm::dismissImportProgress
                     )
                 }
                 composable(RushRoutes.CREATE) {
@@ -771,6 +782,7 @@ fun RushAppShell(vm: RushViewModel) {
                     )
                 }
                 composable(RushRoutes.EXPORT) {
+                    val exportProgress by vm.exportProgress.collectAsState()
                     ExportScreen(
                         allDecks = topLevelDecks,
                         onTriggerExport = { format, deckIds, fileName, includeProgress ->
@@ -778,7 +790,10 @@ fun RushAppShell(vm: RushViewModel) {
                             pendingExportDeckIds = deckIds
                             pendingExportIncludeProgress = includeProgress
                             exportDocumentLauncher.launch(fileName)
-                        }
+                        },
+                        exportProgress = exportProgress,
+                        onCancelExport = vm::cancelExport,
+                        onDismissExportProgress = vm::dismissExportProgress
                     )
                 }
                 composable(RushRoutes.TRASH) {
@@ -924,6 +939,7 @@ fun RushAppShell(vm: RushViewModel) {
                         },
                         onMoveSubdeck = vm::moveSubdeck,
                         onToggleDeckFavorite = vm::toggleDeckFavorite,
+                        onToggleDeckPin = vm::toggleDeckPin,
                         onAddCardWithImages = { f, b, n, fUris, bUris, cType, manual, mcq ->
                             vm.addCardWithImages(deckId, f, b, n, fUris, bUris, cType, manual, mcq)
                         },

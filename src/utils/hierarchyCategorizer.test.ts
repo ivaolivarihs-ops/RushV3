@@ -14,6 +14,7 @@ import {
   reconcileCategorizationMetadata,
   resetDeckCategorizationToAuto,
   setManualDeckCategorization,
+  syncDetectedCategoriesIntoCollection,
 } from './hierarchyCategorizer';
 import {
   applyImportPayloadToCollection,
@@ -290,4 +291,65 @@ test('manual overrides and confirmations persist across .rush export/import and 
   const resetMeta = resetDeckCategorizationToAuto(nextCollection, 'd-custom');
   assert.equal(resetMeta.records['d-custom'].source, 'AUTO');
   assert.equal(resetMeta.records['d-custom'].isManualOverride, false);
+});
+
+test('syncDetectedCategoriesIntoCollection persists auto-detected Programs, Courses, and Topics without duplicates or clobbering manual assignments', () => {
+  const manualProgram: CategoryEntity = {
+    id: 'cat-manual-prog',
+    name: 'BSN Honors',
+    parentCategoryId: null,
+    level: 'PROGRAM',
+    description: '',
+    colorHex: '#A53860',
+    sortOrder: 0,
+    isPinned: true,
+    createdAt: 1,
+    updatedAt: 1,
+    deletedAt: null,
+  };
+  const decks: DeckEntity[] = [
+    makeDeck({
+      id: 'd-ms',
+      title: 'Medical-Surgical Nursing',
+      programCategoryId: 'cat-manual-prog',
+    }),
+    makeDeck({
+      id: 'd-resp',
+      title: 'Respiratory',
+      parentDeckId: 'd-ms',
+    }),
+    makeDeck({
+      id: 'd-asthma',
+      title: 'Asthma',
+      parentDeckId: 'd-resp',
+    }),
+  ];
+  const initial = makeBaseCollection(decks, [], [manualProgram]);
+  const synced1 = syncDetectedCategoriesIntoCollection(initial);
+
+  // Manual program preserved with pin intact; Course and Topic auto-created and linked
+  assert.equal(synced1.categories.find((c) => c.id === 'cat-manual-prog')?.isPinned, true);
+  const msCourseCat = synced1.categories.find(
+    (c) => c.level === 'COURSE' && c.name === 'Medical-Surgical Nursing',
+  );
+  const respTopicCat = synced1.categories.find(
+    (c) => c.level === 'TOPIC' && c.name === 'Respiratory',
+  );
+  assert.ok(msCourseCat, 'Expected auto-detected Course category to be persisted');
+  assert.equal(msCourseCat.parentCategoryId, 'cat-manual-prog');
+  assert.ok(respTopicCat, 'Expected auto-detected Topic category to be persisted under its Course');
+  assert.equal(respTopicCat.parentCategoryId, msCourseCat.id);
+
+  // Deck foreign keys linked without overwriting manual program override
+  const syncedMs = synced1.decks.find((d) => d.id === 'd-ms')!;
+  assert.equal(syncedMs.programCategoryId, 'cat-manual-prog');
+  assert.equal(syncedMs.courseCategoryId, msCourseCat.id);
+
+  const syncedResp = synced1.decks.find((d) => d.id === 'd-resp')!;
+  assert.equal(syncedResp.courseCategoryId, msCourseCat.id);
+  assert.equal(syncedResp.topicCategoryId, respTopicCat.id);
+
+  // Running sync a second time is strictly idempotent (zero duplicate categories)
+  const synced2 = syncDetectedCategoriesIntoCollection(synced1);
+  assert.equal(synced2.categories.length, synced1.categories.length);
 });

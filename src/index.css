@@ -65,7 +65,6 @@
   background: linear-gradient(180deg, var(--rush-surface) 0%, var(--rush-surface-2) 100%);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  position: relative;
 }
 
 .rush-subsurface {

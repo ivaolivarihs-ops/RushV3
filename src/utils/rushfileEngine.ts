@@ -17,11 +17,13 @@ import {
   type HierarchicalCategorizationMetadata,
   type ReviewHistoryEntity,
   type RushCollection,
+  type TransferProgressState,
 } from '../types/rush';
 import { resolveDeckCategorizationIds } from './deckOrganizer';
 import {
   reconcileCategorizationMetadata,
   remapCategorizationRecordForImport,
+  syncDetectedCategoriesIntoCollection,
 } from './hierarchyCategorizer';
 import {
   computeNoteContentHash,
@@ -71,6 +73,42 @@ export class RushFileError extends Error {
     this.name = 'RushFileError';
     this.code = code;
   }
+}
+
+export class TransferCancelledError extends Error {
+  constructor(message = 'Operation cancelled by user.') {
+    super(message);
+    this.name = 'TransferCancelledError';
+  }
+}
+
+export interface TransferProgressOptions {
+  onProgress?: (state: TransferProgressState) => void;
+  signal?: AbortSignal;
+}
+
+function checkAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new TransferCancelledError();
+  }
+}
+
+function emitProgress(
+  onProgress: ((state: TransferProgressState) => void) | undefined,
+  phase: TransferProgressState['phase'],
+  percent: number,
+  detail: string,
+): void {
+  if (!onProgress) return;
+  onProgress({
+    phase,
+    percent: Math.max(0, Math.min(100, Math.round(percent))),
+    detail,
+  });
+}
+
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 export interface RushFileAttachmentManifest {
@@ -341,6 +379,8 @@ export async function buildRushFileArchive(params: {
   readAttachment: (fileName: string) => Promise<BinaryAttachmentRecord | null>;
   iconBytes?: Uint8Array | null;
   exportedAt?: number;
+  onProgress?: (state: TransferProgressState) => void;
+  signal?: AbortSignal;
 }): Promise<{ blobBytes: Uint8Array; manifest: RushFileManifest; payload: RushFilePayload }> {
   const {
     collection,
@@ -349,8 +389,12 @@ export async function buildRushFileArchive(params: {
     readAttachment,
     iconBytes = null,
     exportedAt = Date.now(),
+    onProgress,
+    signal,
   } = params;
 
+  checkAborted(signal);
+  emitProgress(onProgress, 'READING', 4, 'Collecting decks, cards, categories, and notes...');
   const payload = selectScopedData(collection, deckIds, includeProgress);
   const zip = new JSZip();
 
@@ -359,18 +403,43 @@ export async function buildRushFileArchive(params: {
     zip.file(RUSHFILE_ICON_ENTRY, iconBytes, { compression: 'STORE' });
   }
 
+  checkAborted(signal);
+  emitProgress(
+    onProgress,
+    'PROCESSING',
+    12,
+    `Preparing ${payload.decks.length} deck(s) and ${payload.cards.length} card(s)...`,
+  );
+
   // Collect referenced note attachments and card images (deduplicated by fileName to save storage & RAM)
+  const noteAttachmentQueue: string[] = [];
+  const seenQueued = new Set<string>();
+  for (const note of payload.deckNotes) {
+    const doc = decodeNoteDocument(note.contentJson);
+    for (const fileName of extractAttachmentFileNames(doc)) {
+      if (!seenQueued.has(fileName)) {
+        seenQueued.add(fileName);
+        noteAttachmentQueue.push(fileName);
+      }
+    }
+  }
+  const cardImageQueue = payload.cardImages.filter((img) => {
+    if (seenQueued.has(img.fileName)) return false;
+    seenQueued.add(img.fileName);
+    return true;
+  });
+
+  const totalMediaSteps = noteAttachmentQueue.length + cardImageQueue.length;
+  let processedMedia = 0;
   const attachmentManifests: RushFileAttachmentManifest[] = [];
   const addedFileNames = new Set<string>();
 
-  for (const note of payload.deckNotes) {
-    const doc = decodeNoteDocument(note.contentJson);
-    const refs = extractAttachmentFileNames(doc);
-    for (const fileName of refs) {
-      if (addedFileNames.has(fileName)) continue;
-      const archivePath = `${RUSHFILE_MEDIA_PREFIX}${fileName}`;
-      const record = await readAttachment(fileName);
-      if (!record) continue;
+  for (const fileName of noteAttachmentQueue) {
+    checkAborted(signal);
+    const archivePath = `${RUSHFILE_MEDIA_PREFIX}${fileName}`;
+    const record = await readAttachment(fileName);
+    processedMedia++;
+    if (record) {
       const digest = await sha256Hex(record.bytes);
       zip.file(archivePath, record.bytes, { compression: 'DEFLATE' });
       addedFileNames.add(fileName);
@@ -384,27 +453,49 @@ export async function buildRushFileArchive(params: {
         kind: 'NOTE_ATTACHMENT',
       });
     }
+    if (totalMediaSteps > 0) {
+      const pct = 12 + (processedMedia / totalMediaSteps) * 34;
+      emitProgress(
+        onProgress,
+        'PROCESSING',
+        pct,
+        `Hashing attachment ${processedMedia}/${totalMediaSteps}...`,
+      );
+    }
   }
 
-  for (const img of payload.cardImages) {
-    if (addedFileNames.has(img.fileName)) continue;
+  for (const img of cardImageQueue) {
+    checkAborted(signal);
     const archivePath = `${RUSHFILE_CARD_IMAGE_PREFIX}${img.fileName}`;
     const record = await readAttachment(img.fileName);
-    if (!record) continue;
-    const digest = await sha256Hex(record.bytes);
-    zip.file(archivePath, record.bytes, { compression: 'STORE' });
-    addedFileNames.add(img.fileName);
-    attachmentManifests.push({
-      fileName: img.fileName,
-      archivePath,
-      displayName: record.displayName || img.fileName,
-      mimeType: img.mimeType || record.mimeType || 'image/png',
-      sizeBytes: record.bytes.byteLength,
-      sha256: digest,
-      kind: 'CARD_IMAGE',
-    });
+    processedMedia++;
+    if (record) {
+      const digest = await sha256Hex(record.bytes);
+      zip.file(archivePath, record.bytes, { compression: 'STORE' });
+      addedFileNames.add(img.fileName);
+      attachmentManifests.push({
+        fileName: img.fileName,
+        archivePath,
+        displayName: record.displayName || img.fileName,
+        mimeType: img.mimeType || record.mimeType || 'image/png',
+        sizeBytes: record.bytes.byteLength,
+        sha256: digest,
+        kind: 'CARD_IMAGE',
+      });
+    }
+    if (totalMediaSteps > 0) {
+      const pct = 12 + (processedMedia / totalMediaSteps) * 34;
+      emitProgress(
+        onProgress,
+        'PROCESSING',
+        pct,
+        `Hashing media ${processedMedia}/${totalMediaSteps}...`,
+      );
+    }
   }
 
+  checkAborted(signal);
+  emitProgress(onProgress, 'PROCESSING', 48, 'Encoding and verifying payload SHA-256...');
   const payloadJson = JSON.stringify(payload);
   const payloadSha256 = await sha256Hex(payloadJson);
   zip.file(RUSHFILE_PAYLOAD_ENTRY, payloadJson, { compression: 'DEFLATE' });
@@ -454,7 +545,26 @@ export async function buildRushFileArchive(params: {
 
   zip.file(RUSHFILE_MANIFEST_ENTRY, JSON.stringify(manifest, null, 2), { compression: 'DEFLATE' });
 
-  const blobBytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  checkAborted(signal);
+  emitProgress(onProgress, 'EXPORTING', 52, 'Compressing .rush archive...');
+  const blobBytes = await zip.generateAsync(
+    { type: 'uint8array', compression: 'DEFLATE' },
+    (metadata) => {
+      if (signal?.aborted) return;
+      const pct = 52 + (metadata.percent / 100) * 44;
+      emitProgress(
+        onProgress,
+        'EXPORTING',
+        pct,
+        metadata.currentFile
+          ? `Compressing ${metadata.currentFile}...`
+          : `Compressing archive (${Math.round(metadata.percent)}%)...`,
+      );
+    },
+  );
+  checkAborted(signal);
+  emitProgress(onProgress, 'FINALIZING', 98, 'Finalizing .rush package...');
+  emitProgress(onProgress, 'COMPLETED', 100, 'Export complete.');
   return { blobBytes, manifest, payload };
 }
 
@@ -465,7 +575,13 @@ export async function buildRushFileArchive(params: {
  */
 export async function inspectRushFileArchive(
   data: Uint8Array | ArrayBuffer,
+  options?: TransferProgressOptions,
 ): Promise<RushFileInspectResult> {
+  const onProgress = options?.onProgress;
+  const signal = options?.signal;
+  checkAborted(signal);
+  emitProgress(onProgress, 'READING', 8, 'Opening .rush archive...');
+
   let zip: JSZip;
   try {
     zip = await JSZip.loadAsync(data);
@@ -476,6 +592,8 @@ export async function inspectRushFileArchive(
     );
   }
 
+  checkAborted(signal);
+  emitProgress(onProgress, 'READING', 18, 'Validating manifest.json...');
   const manifestEntry = zip.file(RUSHFILE_MANIFEST_ENTRY);
   if (!manifestEntry) {
     throw new RushFileError(
@@ -524,6 +642,8 @@ export async function inspectRushFileArchive(
     );
   }
 
+  checkAborted(signal);
+  emitProgress(onProgress, 'PROCESSING', 32, 'Extracting and verifying payload.json...');
   const payloadRaw = await payloadEntry.async('text');
   const computedPayloadSha = await sha256Hex(payloadRaw);
   if (manifest.payloadSha256 && computedPayloadSha !== manifest.payloadSha256) {
@@ -533,6 +653,7 @@ export async function inspectRushFileArchive(
     );
   }
 
+  emitProgress(onProgress, 'PROCESSING', 50, 'Parsing decks, cards, and categories...');
   let payload: RushFilePayload;
   try {
     payload = JSON.parse(payloadRaw) as RushFilePayload;
@@ -565,7 +686,9 @@ export async function inspectRushFileArchive(
   const warnings: string[] = [];
   const list = Array.isArray(manifest.attachments) ? manifest.attachments : [];
 
-  for (const meta of list) {
+  for (let i = 0; i < list.length; i++) {
+    checkAborted(signal);
+    const meta = list[i];
     const entry = zip.file(meta.archivePath);
     if (!entry) {
       throw new RushFileError(
@@ -587,8 +710,16 @@ export async function inspectRushFileArchive(
       mimeType: meta.mimeType || guessMimeFromName(meta.fileName),
       bytes,
     });
+    const pct = 50 + ((i + 1) / list.length) * 44;
+    emitProgress(
+      onProgress,
+      'PROCESSING',
+      pct,
+      `Verified attachment ${i + 1}/${list.length}...`,
+    );
   }
 
+  emitProgress(onProgress, 'FINALIZING', 96, 'Finalizing archive inspection...');
   if (manifest.deckCount !== payload.decks.length) {
     warnings.push(`Manifest lists ${manifest.deckCount} deck(s) but payload contains ${payload.decks.length}.`);
   }
@@ -665,6 +796,7 @@ export async function inspectRushFileArchive(
     };
   }
 
+  emitProgress(onProgress, 'COMPLETED', 100, 'Archive verified.');
   return {
     manifest: normalizedManifest,
     payload: {
@@ -694,6 +826,8 @@ export async function buildApkgArchive(params: {
   readAttachment: (fileName: string) => Promise<BinaryAttachmentRecord | null>;
   iconBytes?: Uint8Array | null;
   exportedAt?: number;
+  onProgress?: (state: TransferProgressState) => void;
+  signal?: AbortSignal;
 }): Promise<{ blobBytes: Uint8Array; payload: RushFilePayload }> {
   const {
     collection,
@@ -702,8 +836,12 @@ export async function buildApkgArchive(params: {
     readAttachment,
     iconBytes = null,
     exportedAt = Date.now(),
+    onProgress,
+    signal,
   } = params;
 
+  checkAborted(signal);
+  emitProgress(onProgress, 'READING', 6, 'Collecting decks and cards for .apkg...');
   const payload = selectScopedData(collection, deckIds, includeProgress);
   const zip = new JSZip();
 
@@ -715,14 +853,26 @@ export async function buildApkgArchive(params: {
   const ankiMediaMap: Record<string, string> = {};
   let mediaIndex = 0;
 
-  for (const img of payload.cardImages) {
+  const totalImages = payload.cardImages.length;
+  for (let i = 0; i < totalImages; i++) {
+    checkAborted(signal);
+    const img = payload.cardImages[i];
     const rec = await readAttachment(img.fileName);
-    if (!rec) continue;
-    const key = String(mediaIndex++);
-    ankiMediaMap[key] = img.fileName;
-    zip.file(key, rec.bytes, { compression: 'STORE' });
+    if (rec) {
+      const key = String(mediaIndex++);
+      ankiMediaMap[key] = img.fileName;
+      zip.file(key, rec.bytes, { compression: 'STORE' });
+    }
+    emitProgress(
+      onProgress,
+      'PROCESSING',
+      10 + ((i + 1) / totalImages) * 25,
+      `Packaging image ${i + 1}/${totalImages}...`,
+    );
   }
 
+  checkAborted(signal);
+  emitProgress(onProgress, 'PROCESSING', 38, 'Writing collection and RUSH metadata...');
   // Embed portable Anki-style collection payload
   zip.file(
     'collection.anki2.json',
@@ -775,23 +925,61 @@ export async function buildApkgArchive(params: {
     { compression: 'DEFLATE' },
   );
 
+  const noteFiles: string[] = [];
   const addedMedia = new Set<string>();
   for (const note of payload.deckNotes) {
     const doc = decodeNoteDocument(note.contentJson);
     for (const fileName of extractAttachmentFileNames(doc)) {
-      if (addedMedia.has(fileName)) continue;
-      const rec = await readAttachment(fileName);
-      if (!rec) continue;
-      zip.file(`${APKG_RUSH_NOTES_MEDIA_PREFIX}${fileName}`, rec.bytes, { compression: 'DEFLATE' });
-      addedMedia.add(fileName);
+      if (!addedMedia.has(fileName)) {
+        addedMedia.add(fileName);
+        noteFiles.push(fileName);
+      }
     }
   }
+  for (let i = 0; i < noteFiles.length; i++) {
+    checkAborted(signal);
+    const fileName = noteFiles[i];
+    const rec = await readAttachment(fileName);
+    if (rec) {
+      zip.file(`${APKG_RUSH_NOTES_MEDIA_PREFIX}${fileName}`, rec.bytes, { compression: 'DEFLATE' });
+    }
+    emitProgress(
+      onProgress,
+      'PROCESSING',
+      40 + ((i + 1) / noteFiles.length) * 14,
+      `Packaging note attachment ${i + 1}/${noteFiles.length}...`,
+    );
+  }
 
-  const blobBytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  checkAborted(signal);
+  emitProgress(onProgress, 'EXPORTING', 55, 'Compressing .apkg archive...');
+  const blobBytes = await zip.generateAsync(
+    { type: 'uint8array', compression: 'DEFLATE' },
+    (metadata) => {
+      if (signal?.aborted) return;
+      const pct = 55 + (metadata.percent / 100) * 41;
+      emitProgress(
+        onProgress,
+        'EXPORTING',
+        pct,
+        `Compressing .apkg (${Math.round(metadata.percent)}%)...`,
+      );
+    },
+  );
+  checkAborted(signal);
+  emitProgress(onProgress, 'FINALIZING', 98, 'Finalizing .apkg package...');
+  emitProgress(onProgress, 'COMPLETED', 100, 'Export complete.');
   return { blobBytes, payload };
 }
 
-export async function inspectApkgArchive(data: Uint8Array | ArrayBuffer): Promise<ApkgInspectResult> {
+export async function inspectApkgArchive(
+  data: Uint8Array | ArrayBuffer,
+  options?: TransferProgressOptions,
+): Promise<ApkgInspectResult> {
+  const onProgress = options?.onProgress;
+  const signal = options?.signal;
+  checkAborted(signal);
+  emitProgress(onProgress, 'READING', 10, 'Opening .apkg archive...');
   let zip: JSZip;
   try {
     zip = await JSZip.loadAsync(data);
@@ -802,6 +990,8 @@ export async function inspectApkgArchive(data: Uint8Array | ArrayBuffer): Promis
     );
   }
 
+  checkAborted(signal);
+  emitProgress(onProgress, 'PROCESSING', 25, 'Reading collection metadata...');
   const compatEntry = zip.file('collection.anki2.json');
   const warnings: string[] = [];
   if (!compatEntry) {
@@ -868,7 +1058,9 @@ export async function inspectApkgArchive(data: Uint8Array | ArrayBuffer): Promis
 
   const attachments = new Map<string, BinaryAttachmentRecord>();
   const mediaKeys = Object.keys(zip.files).filter((k) => k.startsWith(APKG_RUSH_NOTES_MEDIA_PREFIX));
-  for (const key of mediaKeys) {
+  for (let i = 0; i < mediaKeys.length; i++) {
+    checkAborted(signal);
+    const key = mediaKeys[i];
     const entry = zip.file(key);
     if (!entry || entry.dir) continue;
     const fileName = key.slice(APKG_RUSH_NOTES_MEDIA_PREFIX.length);
@@ -879,13 +1071,22 @@ export async function inspectApkgArchive(data: Uint8Array | ArrayBuffer): Promis
       mimeType: guessMimeFromName(fileName),
       bytes,
     });
+    emitProgress(
+      onProgress,
+      'PROCESSING',
+      55 + ((i + 1) / mediaKeys.length) * 20,
+      `Extracting note media ${i + 1}/${mediaKeys.length}...`,
+    );
   }
 
   const mediaEntry = zip.file('media');
   if (mediaEntry) {
     try {
       const mediaMap = JSON.parse(await mediaEntry.async('text')) as Record<string, string>;
-      for (const [idxKey, fileName] of Object.entries(mediaMap)) {
+      const entries = Object.entries(mediaMap);
+      for (let i = 0; i < entries.length; i++) {
+        checkAborted(signal);
+        const [idxKey, fileName] = entries[i];
         const entry = zip.file(idxKey);
         if (!entry) continue;
         const bytes = await entry.async('uint8array');
@@ -895,12 +1096,19 @@ export async function inspectApkgArchive(data: Uint8Array | ArrayBuffer): Promis
           mimeType: guessMimeFromName(fileName),
           bytes,
         });
+        emitProgress(
+          onProgress,
+          'PROCESSING',
+          75 + ((i + 1) / entries.length) * 20,
+          `Extracting card media ${i + 1}/${entries.length}...`,
+        );
       }
     } catch {
       warnings.push('Could not read media manifest from .apkg.');
     }
   }
 
+  emitProgress(onProgress, 'FINALIZING', 96, 'Finalizing .apkg inspection...');
   const rawDecks = Array.isArray(base.decks) ? base.decks : [];
   const decks = rawDecks.map((d) => ({
     ...d,
@@ -914,6 +1122,7 @@ export async function inspectApkgArchive(data: Uint8Array | ArrayBuffer): Promis
   const cardImages = Array.isArray(base.cardImages) ? base.cardImages : [];
   const fsrsParameterSets = Array.isArray(base.fsrsParameterSets) ? base.fsrsParameterSets : [];
 
+  emitProgress(onProgress, 'COMPLETED', 100, 'Package ready.');
   return {
     format: 'APKG',
     deckCount: decks.length,
@@ -959,8 +1168,12 @@ export async function applyImportPayloadToCollection(params: {
   strategy: DuplicateStrategy;
   includeCategorization: boolean;
   attachmentCount: number;
+  onProgress?: (state: TransferProgressState) => void;
+  signal?: AbortSignal;
 }): Promise<{ nextCollection: RushCollection; summary: ImportSummary }> {
-  const { existing, payload, strategy, includeCategorization, attachmentCount } = params;
+  const { existing, payload, strategy, includeCategorization, attachmentCount, onProgress, signal } = params;
+  checkAborted(signal);
+  emitProgress(onProgress, 'IMPORTING', 5, 'Merging categories...');
 
   const categories = [...existing.categories];
   const decks = [...existing.decks];
@@ -1082,6 +1295,7 @@ export async function applyImportPayloadToCollection(params: {
               description: cat.description || existingById.description,
               colorHex: cat.colorHex || existingById.colorHex,
               sortOrder: cat.sortOrder ?? existingById.sortOrder,
+              isPinned: Boolean(existingById.isPinned || cat.isPinned),
               updatedAt: Math.max(cat.updatedAt, existingById.updatedAt),
             };
             activeByParentLevelAndName.delete(
@@ -1093,6 +1307,14 @@ export async function applyImportPayloadToCollection(params: {
             categories[idx] = updated;
             byId.set(updated.id, updated);
             indexActiveCategory(updated);
+          }
+        } else if (cat.isPinned && !existingById.isPinned) {
+          const idx = categories.findIndex((c) => c.id === existingById.id);
+          if (idx >= 0) {
+            const pinnedCat: CategoryEntity = { ...existingById, isPinned: true };
+            categories[idx] = pinnedCat;
+            byId.set(pinnedCat.id, pinnedCat);
+            indexActiveCategory(pinnedCat);
           }
         }
         continue;
@@ -1112,18 +1334,24 @@ export async function applyImportPayloadToCollection(params: {
       const existingByName = exactMatch ?? untypedFallbackMatch;
 
       if (existingByName) {
-        // Upgrade untyped local category if incoming brings an explicit level (e.g., PROGRAM/COURSE/TOPIC)
-        if (
+        const needsLevelUpgrade =
           cat.level !== undefined &&
           normalizeCategoryLevel(existingByName.level) === 'GENERAL' &&
-          incomingLevel !== 'GENERAL'
-        ) {
+          incomingLevel !== 'GENERAL';
+        const needsPinUpgrade = Boolean(cat.isPinned) && !existingByName.isPinned;
+        if (needsLevelUpgrade || needsPinUpgrade) {
           const idx = categories.findIndex((c) => c.id === existingByName.id);
           if (idx >= 0) {
-            const upgraded: CategoryEntity = { ...existingByName, level: incomingLevel };
-            activeByParentLevelAndName.delete(
-              makeLevelKey(existingByName.parentCategoryId, 'GENERAL', existingByName.name),
-            );
+            const upgraded: CategoryEntity = {
+              ...existingByName,
+              level: needsLevelUpgrade ? incomingLevel : existingByName.level,
+              isPinned: Boolean(existingByName.isPinned || cat.isPinned),
+            };
+            if (needsLevelUpgrade) {
+              activeByParentLevelAndName.delete(
+                makeLevelKey(existingByName.parentCategoryId, 'GENERAL', existingByName.name),
+              );
+            }
             categories[idx] = upgraded;
             byId.set(upgraded.id, upgraded);
             indexActiveCategory(upgraded);
@@ -1144,6 +1372,7 @@ export async function applyImportPayloadToCollection(params: {
             description: cat.description || existingById.description,
             colorHex: cat.colorHex || existingById.colorHex,
             sortOrder: cat.sortOrder ?? existingById.sortOrder,
+            isPinned: Boolean(cat.isPinned),
             updatedAt: Math.max(cat.updatedAt, Date.now()),
             deletedAt: null,
           };
@@ -1164,6 +1393,7 @@ export async function applyImportPayloadToCollection(params: {
         name: cleanName,
         parentCategoryId: resolvedParentId,
         level: cat.level !== undefined ? incomingLevel : 'GENERAL',
+        isPinned: Boolean(cat.isPinned),
         deletedAt: null,
       };
       categories.push(nextCat);
@@ -1208,7 +1438,11 @@ export async function applyImportPayloadToCollection(params: {
     decks.filter((d) => !d.deletedAt).map((d) => [makeDeckTitleKey(d.parentDeckId, d.title), d]),
   );
 
-  for (const incomingDeck of orderedIncomingDecks) {
+  checkAborted(signal);
+  emitProgress(onProgress, 'IMPORTING', 18, `Importing ${orderedIncomingDecks.length} deck(s)...`);
+  for (let dIdx = 0; dIdx < orderedIncomingDecks.length; dIdx++) {
+    checkAborted(signal);
+    const incomingDeck = orderedIncomingDecks[dIdx];
     const resolvedParentId = incomingDeck.parentDeckId
       ? deckIdMap.get(incomingDeck.parentDeckId) ??
         (activeDecksById.has(incomingDeck.parentDeckId) ? incomingDeck.parentDeckId : null)
@@ -1264,11 +1498,13 @@ export async function applyImportPayloadToCollection(params: {
         const nextProgId = dup.programCategoryId ?? mappedProgramId;
         const nextCourseId = dup.courseCategoryId ?? mappedCourseId;
         const nextTopicId = dup.topicCategoryId ?? mappedTopicId;
+        const nextPinned = Boolean(dup.isPinned || incomingDeck.isPinned);
         if (
           nextCatId !== dup.categoryId ||
           nextProgId !== dup.programCategoryId ||
           nextCourseId !== dup.courseCategoryId ||
-          nextTopicId !== dup.topicCategoryId
+          nextTopicId !== dup.topicCategoryId ||
+          nextPinned !== Boolean(dup.isPinned)
         ) {
           const idx = decks.findIndex((d) => d.id === dup.id);
           if (idx >= 0) {
@@ -1278,6 +1514,7 @@ export async function applyImportPayloadToCollection(params: {
               programCategoryId: nextProgId,
               courseCategoryId: nextCourseId,
               topicCategoryId: nextTopicId,
+              isPinned: nextPinned,
             };
             decks[idx] = updatedDup;
             activeDecksById.set(updatedDup.id, updatedDup);
@@ -1302,6 +1539,7 @@ export async function applyImportPayloadToCollection(params: {
           topicCategoryId: mappedTopicId ?? dup.topicCategoryId ?? null,
           parentDeckId: dup.parentDeckId ?? resolvedParentId,
           isMainDeck: dup.isMainDeck || incomingDeck.isMainDeck,
+          isPinned: Boolean(dup.isPinned || incomingDeck.isPinned),
           updatedAt: Math.max(dup.updatedAt, incomingDeck.updatedAt),
         };
         decks[idx] = mergedDeck;
@@ -1323,6 +1561,7 @@ export async function applyImportPayloadToCollection(params: {
       programCategoryId: mappedProgramId,
       courseCategoryId: mappedCourseId,
       topicCategoryId: mappedTopicId,
+      isPinned: Boolean(incomingDeck.isPinned),
       deletedAt: null,
     };
     decks.push(nextDeck);
@@ -1330,6 +1569,16 @@ export async function applyImportPayloadToCollection(params: {
     activeDecksByParentAndTitle.set(makeDeckTitleKey(nextDeck.parentDeckId, nextDeck.title), nextDeck);
     deckIdMap.set(incomingDeck.id, newDeckId);
     summary.decksAdded++;
+
+    if (orderedIncomingDecks.length > 0 && (dIdx + 1) % 25 === 0) {
+      emitProgress(
+        onProgress,
+        'IMPORTING',
+        18 + ((dIdx + 1) / orderedIncomingDecks.length) * 14,
+        `Imported ${dIdx + 1}/${orderedIncomingDecks.length} decks...`,
+      );
+      await yieldToMainThread();
+    }
   }
 
   // Merge cards
@@ -1339,7 +1588,21 @@ export async function applyImportPayloadToCollection(params: {
   );
   const existingCardIds = new Set(cards.filter((c) => !c.deletedAt).map((c) => c.id));
 
-  for (const incomingCard of payload.cards) {
+  const totalIncomingCards = payload.cards.length;
+  emitProgress(onProgress, 'IMPORTING', 34, `Importing ${totalIncomingCards} card(s)...`);
+
+  for (let cIdx = 0; cIdx < totalIncomingCards; cIdx++) {
+    const incomingCard = payload.cards[cIdx];
+    if (cIdx > 0 && cIdx % 250 === 0) {
+      checkAborted(signal);
+      emitProgress(
+        onProgress,
+        'IMPORTING',
+        34 + (cIdx / totalIncomingCards) * 38,
+        `Importing cards (${cIdx}/${totalIncomingCards})...`,
+      );
+      await yieldToMainThread();
+    }
     const targetDeckId = deckIdMap.get(incomingCard.deckId);
     if (!targetDeckId) continue;
 
@@ -1529,15 +1792,111 @@ export async function applyImportPayloadToCollection(params: {
     },
   };
 
-  const categorizationMetadata = reconcileCategorizationMetadata(preReconciledCollection);
+  checkAborted(signal);
+  emitProgress(onProgress, 'FINALIZING', 92, 'Reconciling hierarchy and categories...');
+  const syncedCollection = syncDetectedCategoriesIntoCollection(preReconciledCollection);
 
+  emitProgress(onProgress, 'COMPLETED', 100, 'Import complete.');
   return {
-    nextCollection: {
-      ...preReconciledCollection,
-      categorizationMetadata,
-    },
+    nextCollection: syncedCollection,
     summary,
   };
+}
+
+export async function buildTextExportAsync(
+  format: 'CSV' | 'TSV' | 'TXT' | 'JSON',
+  decks: DeckEntity[],
+  cards: CardEntity[],
+  options?: TransferProgressOptions,
+): Promise<{ content: string; mimeType: string; extension: string }> {
+  const onProgress = options?.onProgress;
+  const signal = options?.signal;
+  checkAborted(signal);
+  emitProgress(onProgress, 'READING', 10, `Reading ${decks.length} deck(s)...`);
+  const cardsByDeck = new Map<string, CardEntity[]>();
+  let totalCards = 0;
+  for (const c of cards) {
+    if (c.deletedAt) continue;
+    if (!cardsByDeck.has(c.deckId)) cardsByDeck.set(c.deckId, []);
+    cardsByDeck.get(c.deckId)!.push(c);
+    totalCards++;
+  }
+  const csvEsc = (v: string) =>
+    v.includes(',') || v.includes('"') || v.includes('\n') || v.includes('\r')
+      ? `"${v.replace(/"/g, '""')}"`
+      : v;
+  const tsvEsc = (v: string) => v.replace(/\t/g, '    ').replace(/\r?\n/g, '\\n');
+
+  emitProgress(onProgress, 'EXPORTING', 25, `Formatting ${totalCards} card(s) as ${format}...`);
+  let processed = 0;
+
+  if (format === 'CSV' || format === 'TSV' || format === 'TXT') {
+    const lines: string[] = [];
+    if (format === 'CSV') lines.push('Front,Back,Notes,CardType,Deck');
+    if (format === 'TSV') lines.push('Front\tBack\tNotes\tCardType\tDeck');
+    for (let dIdx = 0; dIdx < decks.length; dIdx++) {
+      const d = decks[dIdx];
+      if (format === 'TXT' && decks.length > 1) {
+        if (dIdx > 0) lines.push('');
+        lines.push(`# Deck: ${d.title}`);
+      }
+      for (const c of cardsByDeck.get(d.id) ?? []) {
+        if (format === 'CSV') {
+          lines.push([csvEsc(c.front), csvEsc(c.back), csvEsc(c.notes), c.cardType, csvEsc(d.title)].join(','));
+        } else if (format === 'TSV') {
+          lines.push([tsvEsc(c.front), tsvEsc(c.back), tsvEsc(c.notes), c.cardType, tsvEsc(d.title)].join('\t'));
+        } else {
+          lines.push(`${c.front.replace(/[\t\n]/g, ' ')}\t${c.back.replace(/[\t\n]/g, ' ')}`);
+        }
+        processed++;
+        if (totalCards > 0 && processed % 400 === 0) {
+          checkAborted(signal);
+          emitProgress(onProgress, 'EXPORTING', 25 + (processed / totalCards) * 70, `Exported ${processed}/${totalCards} cards...`);
+          await yieldToMainThread();
+        }
+      }
+    }
+    emitProgress(onProgress, 'FINALIZING', 97, `Finalizing ${format} file...`);
+    emitProgress(onProgress, 'COMPLETED', 100, 'Export complete.');
+    return {
+      content: lines.join('\n'),
+      mimeType: format === 'CSV' ? 'text/csv' : format === 'TSV' ? 'text/tab-separated-values' : 'text/plain',
+      extension: format.toLowerCase(),
+    };
+  }
+
+  const exported: Array<{
+    deck: string;
+    front: string;
+    back: string;
+    notes: string;
+    cardType: CardEntity['cardType'];
+    typeMetadataJson: string | null;
+    isFavorite: boolean;
+  }> = [];
+  for (const d of decks) {
+    for (const c of cardsByDeck.get(d.id) ?? []) {
+      exported.push({
+        deck: d.title,
+        front: c.front,
+        back: c.back,
+        notes: c.notes,
+        cardType: c.cardType,
+        typeMetadataJson: c.typeMetadataJson,
+        isFavorite: c.isFavorite,
+      });
+      processed++;
+      if (totalCards > 0 && processed % 400 === 0) {
+        checkAborted(signal);
+        emitProgress(onProgress, 'EXPORTING', 25 + (processed / totalCards) * 65, `Exported ${processed}/${totalCards} cards...`);
+        await yieldToMainThread();
+      }
+    }
+  }
+  emitProgress(onProgress, 'FINALIZING', 95, 'Serializing JSON...');
+  const content = JSON.stringify(exported, null, 2);
+  emitProgress(onProgress, 'COMPLETED', 100, 'Export complete.');
+  return { content, mimeType: 'application/json', extension: 'json' };
 }
 
 export function buildTextExport(

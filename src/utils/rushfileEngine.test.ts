@@ -48,6 +48,7 @@ import {
   RUSHFILE_PAYLOAD_ENTRY,
   RUSH_NATIVE_FORMAT_ID,
   RushFileError,
+  TransferCancelledError,
   applyImportPayloadToCollection,
   buildApkgArchive,
   buildRushFileArchive,
@@ -1686,5 +1687,83 @@ test('deckOrganizer computes hierarchical stats, cycle guards, category paths, a
   assert.ok(grid.weekCount >= 52 && grid.weekCount <= 54);
   assert.equal(grid.monthLabels.length, 12);
 });
+
+test('.rush export and import emit monotonic real progress (0-100%), honor AbortSignal cancellation, and preserve deck & category isPinned', async () => {
+  const { collection, attachments } = createTestCollection();
+  const pinnedCollection: RushCollection = {
+    ...collection,
+    categories: collection.categories.map((cat, idx) => ({
+      ...cat,
+      isPinned: idx === 0,
+    })),
+    decks: collection.decks.map((d) => ({ ...d, isPinned: true })),
+  };
+
+  const exportSteps: Array<{ phase: string; percent: number }> = [];
+  const { blobBytes } = await buildRushFileArchive({
+    collection: pinnedCollection,
+    deckIds: null,
+    includeProgress: true,
+    readAttachment: async (name) => attachments.get(name) ?? null,
+    onProgress: (p) => exportSteps.push({ phase: p.phase, percent: p.percent }),
+  });
+
+  assert.ok(exportSteps.length >= 3, 'Expected multiple real export progress callbacks');
+  assert.equal(exportSteps[exportSteps.length - 1].percent, 100);
+  for (let i = 1; i < exportSteps.length; i++) {
+    assert.ok(
+      exportSteps[i].percent >= exportSteps[i - 1].percent,
+      `Export progress should be non-decreasing: ${exportSteps[i - 1].percent} -> ${exportSteps[i].percent}`,
+    );
+  }
+
+  // Cooperative cancellation via AbortSignal
+  const cancelCtrl = new AbortController();
+  cancelCtrl.abort();
+  await assert.rejects(
+    () =>
+      buildRushFileArchive({
+        collection: pinnedCollection,
+        deckIds: null,
+        readAttachment: async (name) => attachments.get(name) ?? null,
+        signal: cancelCtrl.signal,
+      }),
+    (err: unknown) => err instanceof TransferCancelledError,
+  );
+
+  // Import progress + isPinned preservation
+  const importSteps: Array<{ phase: string; percent: number }> = [];
+  const inspected = await inspectRushFileArchive(blobBytes, {
+    onProgress: (p) => importSteps.push({ phase: p.phase, percent: p.percent }),
+  });
+  assert.ok(importSteps.length >= 2);
+  assert.equal(inspected.payload.categories.find((c) => c.id === 'cat-med')?.isPinned, true);
+  assert.equal(inspected.payload.decks.find((d) => d.id === 'deck-1')?.isPinned, true);
+
+  const applySteps: Array<{ phase: string; percent: number }> = [];
+  const { nextCollection } = await applyImportPayloadToCollection({
+    existing: {
+      categories: [],
+      decks: [],
+      cards: [],
+      cardImages: [],
+      reviewHistory: [],
+      deckNotes: [],
+      settings: collection.settings,
+    },
+    payload: inspected.payload,
+    strategy: 'SKIP',
+    includeCategorization: true,
+    attachmentCount: inspected.attachments.size,
+    onProgress: (p) => applySteps.push({ phase: p.phase, percent: p.percent }),
+  });
+
+  assert.ok(applySteps.length >= 2);
+  assert.equal(applySteps[applySteps.length - 1].percent, 100);
+  assert.equal(nextCollection.categories.find((c) => c.id === 'cat-med')?.isPinned, true);
+  assert.equal(nextCollection.categories.find((c) => c.id === 'cat-cardio')?.isPinned ?? false, false);
+  assert.equal(nextCollection.decks.find((d) => d.id === 'deck-1')?.isPinned, true);
+});
+
 
 

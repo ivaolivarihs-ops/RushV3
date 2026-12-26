@@ -14,7 +14,7 @@ import { collectDescendantDeckIds } from './deckOrganizer';
 import { formatHierarchyPath, reconcileCategorizationMetadata } from './hierarchyCategorizer';
 
 export const MIN_REVIEWS_FOR_PERFORMANCE = 3;
-export const HIERARCHY_BATCH_SIZE = 10;
+export const HIERARCHY_BATCH_SIZE = 20;
 
 export type DeckMasteryCategoryTab = 'COURSES' | 'TOPICS';
 
@@ -93,6 +93,8 @@ export interface HierarchyAnalyticsNode {
   level: HierarchyLevel;
   levelLabel: string;
   deckId: string | null;
+  categoryId: string | null;
+  isPinned: boolean;
   deckIds: string[];
   metrics: ScopeAnalyticsMetrics;
   children: HierarchyAnalyticsNode[];
@@ -105,6 +107,8 @@ export interface LazyHierarchyEntry {
   label: string;
   level: HierarchyLevel;
   deckId: string | null;
+  categoryId: string | null;
+  isPinned: boolean;
   deckIds: string[];
   childIds: string[];
   totalCardsHint: number;
@@ -682,23 +686,62 @@ export function buildCollectionAnalyticsReport(
     label: string;
     level: HierarchyLevel;
     deckId: string | null;
+    categoryId: string | null;
     deckIdSet: Set<string>;
     children: Map<string, MutableTreeNode>;
   }
+
+  const activeDecksById = new Map<string, DeckEntity>();
+  for (const d of activeDecks) activeDecksById.set(d.id, d);
+
+  const activeCategories = collection.categories.filter((c) => !c.deletedAt);
+  const categoriesById = new Map(activeCategories.map((c) => [c.id, c]));
+  const categoryByLevelAndName = new Map<string, (typeof activeCategories)[number]>();
+  for (const c of activeCategories) {
+    const key = `${c.level}::${c.name.trim().toLowerCase()}`;
+    if (!categoryByLevelAndName.has(key)) {
+      categoryByLevelAndName.set(key, c);
+    }
+  }
+  const mapHierarchyToCategoryLevel = (lvl: HierarchyLevel): string | null => {
+    if (lvl === 'PROGRAM') return 'PROGRAM';
+    if (lvl === 'COURSE') return 'COURSE';
+    if (lvl === 'MAJOR_TOPIC') return 'TOPIC';
+    return null;
+  };
 
   const rootMap = new Map<string, MutableTreeNode>();
 
   for (const deck of activeDecks) {
     const rec = categorizationMetadata.records[deck.id];
-    const chainRefs: Array<{ id: string; label: string; level: HierarchyLevel; deckId: string | null }> =
-      [];
+    const chainRefs: Array<{
+      id: string;
+      label: string;
+      level: HierarchyLevel;
+      deckId: string | null;
+      categoryId: string | null;
+    }> = [];
 
     const pushRef = (ref: HierarchyNodeRef | null | undefined, matchLevel: HierarchyLevel) => {
       if (!ref || !ref.label.trim()) return;
       const isSelfDeck = rec?.assignedLevel === matchLevel && ref.id === `deck:${deck.id}`;
+      const explicitCatId = ref.id.startsWith('category:')
+        ? ref.id.slice(9)
+        : ref.id.startsWith('cat:')
+          ? ref.id.slice(4)
+          : null;
+      const catLevel = mapHierarchyToCategoryLevel(matchLevel);
+      const matchedCategory =
+        (explicitCatId ? categoriesById.get(explicitCatId) : null) ??
+        (catLevel ? categoryByLevelAndName.get(`${catLevel}::${ref.label.trim().toLowerCase()}`) : null) ??
+        null;
+      const resolvedCatId = matchedCategory?.id ?? explicitCatId;
       // Avoid duplicating identical adjacent label
       if (chainRefs.length > 0 && chainRefs[chainRefs.length - 1].id === ref.id) {
         if (isSelfDeck) chainRefs[chainRefs.length - 1].deckId = deck.id;
+        if (resolvedCatId && !chainRefs[chainRefs.length - 1].categoryId) {
+          chainRefs[chainRefs.length - 1].categoryId = resolvedCatId;
+        }
         return;
       }
       chainRefs.push({
@@ -706,6 +749,7 @@ export function buildCollectionAnalyticsReport(
         label: ref.label.trim(),
         level: matchLevel,
         deckId: isSelfDeck ? deck.id : ref.id.startsWith('deck:') ? ref.id.slice(5) : null,
+        categoryId: resolvedCatId,
       });
     };
 
@@ -721,6 +765,7 @@ export function buildCollectionAnalyticsReport(
         label: deck.title.trim() || 'Untitled Deck',
         level: rec?.assignedLevel ?? 'UNCLASSIFIED',
         deckId: deck.id,
+        categoryId: null,
       });
     }
 
@@ -736,12 +781,14 @@ export function buildCollectionAnalyticsReport(
           label: step.label,
           level: step.level,
           deckId: step.deckId,
+          categoryId: step.categoryId,
           deckIdSet: new Set<string>(),
           children: new Map<string, MutableTreeNode>(),
         };
         currentChildren.set(nodeKey, node);
-      } else if (!node.deckId && step.deckId) {
-        node.deckId = step.deckId;
+      } else {
+        if (!node.deckId && step.deckId) node.deckId = step.deckId;
+        if (!node.categoryId && step.categoryId) node.categoryId = step.categoryId;
       }
       for (const did of deckDescendantIds) {
         node.deckIdSet.add(did);
@@ -774,11 +821,17 @@ export function buildCollectionAnalyticsReport(
         totalCardsHint += cardsByDeck.get(did)?.length ?? 0;
       }
       const childIds = registerIndex(raw.children, currentPath);
+      const deckPinned = raw.deckId ? Boolean(activeDecksById.get(raw.deckId)?.isPinned) : false;
+      const categoryPinned = raw.categoryId
+        ? Boolean(categoriesById.get(raw.categoryId)?.isPinned)
+        : false;
       entriesById.set(raw.id, {
         id: raw.id,
         label: raw.label,
         level: raw.level,
         deckId: raw.deckId,
+        categoryId: raw.categoryId,
+        isPinned: deckPinned || categoryPinned,
         deckIds,
         childIds,
         totalCardsHint,
@@ -789,6 +842,8 @@ export function buildCollectionAnalyticsReport(
     ids.sort((a, b) => {
       const ea = entriesById.get(a)!;
       const eb = entriesById.get(b)!;
+      const pinCmp = Number(eb.isPinned) - Number(ea.isPinned);
+      if (pinCmp !== 0) return pinCmp;
       if (eb.totalCardsHint !== ea.totalCardsHint) {
         return eb.totalCardsHint - ea.totalCardsHint;
       }
@@ -824,6 +879,8 @@ export function buildCollectionAnalyticsReport(
       level: entry.level,
       levelLabel: HIERARCHY_LEVEL_LABELS[entry.level],
       deckId: entry.deckId,
+      categoryId: entry.categoryId,
+      isPinned: entry.isPinned,
       deckIds: entry.deckIds,
       metrics,
       children: [],
@@ -834,7 +891,7 @@ export function buildCollectionAnalyticsReport(
     return built;
   };
 
-  // Materialize ONLY top-level roots initially; children load lazily in batches of 10 on expand
+  // Materialize ONLY top-level roots initially; children load lazily in batches of 20 on expand
   const hierarchyRoots = rootIds
     .map((id) => entriesById.get(id))
     .filter((e): e is LazyHierarchyEntry => Boolean(e))
@@ -865,7 +922,7 @@ export function buildCollectionAnalyticsReport(
 }
 
 /**
- * Lazily computes analytics for a single batch (max 10) of child hierarchy nodes ONLY when expanded.
+ * Lazily computes analytics for a single batch (max 20) of child hierarchy nodes ONLY when expanded.
  */
 export function computeHierarchyChildrenBatch(
   index: LazyHierarchyIndex,
@@ -880,7 +937,7 @@ export function computeHierarchyChildrenBatch(
   if (childIds.length === 0 || offset >= childIds.length) {
     return { items: [], totalCount: childIds.length, hasMore: false };
   }
-  const safeLimit = Math.max(1, Math.min(HIERARCHY_BATCH_SIZE, limit));
+  const safeLimit = Math.max(1, limit);
   const end = Math.min(childIds.length, offset + safeLimit);
   const items: HierarchyAnalyticsNode[] = [];
   for (let i = offset; i < end; i++) {
@@ -905,6 +962,8 @@ export function computeHierarchyChildrenBatch(
       level: entry.level,
       levelLabel: HIERARCHY_LEVEL_LABELS[entry.level],
       deckId: entry.deckId,
+      categoryId: entry.categoryId,
+      isPinned: entry.isPinned,
       deckIds: entry.deckIds,
       metrics,
       children: [],

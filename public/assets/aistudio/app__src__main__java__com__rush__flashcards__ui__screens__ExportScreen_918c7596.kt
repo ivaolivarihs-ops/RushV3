@@ -14,6 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.rush.flashcards.data.backup.TransferPhase
+import com.rush.flashcards.data.backup.TransferProgressState
 import com.rush.flashcards.data.drive.GoogleDriveBackupCoordinator
 import com.rush.flashcards.domain.GuideTargets
 import com.rush.flashcards.ui.guide.guideTarget
@@ -24,14 +26,20 @@ import com.rush.flashcards.ui.components.RushFileIconBadge
 import com.rush.flashcards.ui.components.RushModernCard
 import com.rush.flashcards.ui.components.RushDialog
 
+private const val EXPORT_DECK_BATCH_SIZE = 20
+
 @Composable
 fun ExportScreen(
     allDecks: List<DeckWithStats>,
-    onTriggerExport: (format: ExportFormat, deckIds: Set<String>?, suggestedFileName: String, includeProgress: Boolean) -> Unit
+    onTriggerExport: (format: ExportFormat, deckIds: Set<String>?, suggestedFileName: String, includeProgress: Boolean) -> Unit,
+    exportProgress: TransferProgressState = TransferProgressState(),
+    onCancelExport: () -> Unit = {},
+    onDismissExportProgress: () -> Unit = {}
 ) {
     var selectedFormat by remember { mutableStateOf(ExportFormat.RUSH) }
     var exportAll by remember { mutableStateOf(true) }
     var selectedDeckIds by remember(allDecks) { mutableStateOf(allDecks.map { it.deck.id }.toSet()) }
+    var visibleDeckCount by remember(allDecks) { mutableIntStateOf(EXPORT_DECK_BATCH_SIZE) }
     var pendingArchiveExport by remember { mutableStateOf<Triple<ExportFormat, Set<String>?, String>?>(null) }
 
     val chipColors = FilterChipDefaults.filterChipColors(
@@ -47,6 +55,15 @@ fun ExportScreen(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
+        if (exportProgress.phase != TransferPhase.IDLE) {
+            RushTransferProgressCard(
+                state = exportProgress,
+                title = "Export Progress",
+                onCancel = onCancelExport,
+                onDismiss = onDismissExportProgress
+            )
+        }
+
         RushModernCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -157,7 +174,11 @@ fun ExportScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        allDecks.forEach { item ->
+                        val shownDecks = remember(allDecks, visibleDeckCount) {
+                            allDecks.take(visibleDeckCount.coerceAtMost(allDecks.size))
+                        }
+                        val remainingDecks = (allDecks.size - shownDecks.size).coerceAtLeast(0)
+                        shownDecks.forEach { item ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
@@ -177,6 +198,27 @@ fun ExportScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
+                            }
+                        }
+                        if (remainingDecks > 0 || visibleDeckCount > EXPORT_DECK_BATCH_SIZE) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (remainingDecks > 0) {
+                                    TextButton(
+                                        onClick = { visibleDeckCount += EXPORT_DECK_BATCH_SIZE }
+                                    ) {
+                                        Text("Show More (+${minOf(EXPORT_DECK_BATCH_SIZE, remainingDecks)} · $remainingDecks remaining)")
+                                    }
+                                }
+                                if (visibleDeckCount > EXPORT_DECK_BATCH_SIZE) {
+                                    TextButton(
+                                        onClick = { visibleDeckCount = EXPORT_DECK_BATCH_SIZE }
+                                    ) {
+                                        Text("Show Less")
+                                    }
+                                }
                             }
                         }
                     }
@@ -206,13 +248,13 @@ fun ExportScreen(
                             onTriggerExport(selectedFormat, scopeIds, fileName, true)
                         }
                     },
-                    enabled = allDecks.isNotEmpty() && (exportAll || selectedDeckIds.isNotEmpty()),
+                    enabled = !exportProgress.isActive && allDecks.isNotEmpty() && (exportAll || selectedDeckIds.isNotEmpty()),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                 ) {
                     Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Export ${selectedFormat.label}")
+                    Text(if (exportProgress.isActive) "Exporting (${exportProgress.percent}%)..." else "Export ${selectedFormat.label}")
                 }
             }
         }
@@ -290,5 +332,74 @@ fun ExportScreen(
                 TextButton(onClick = { pendingArchiveExport = null }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+internal fun RushTransferProgressCard(
+    state: TransferProgressState,
+    title: String,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val pct = state.percent.coerceIn(0, 100)
+    val phaseColor = when (state.phase) {
+        TransferPhase.COMPLETED -> MaterialTheme.colorScheme.primary
+        TransferPhase.FAILED -> MaterialTheme.colorScheme.error
+        TransferPhase.CANCELLED -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.primary
+    }
+    RushModernCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "$title • ${state.phase.label}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = phaseColor
+                    )
+                    if (state.detail.isNotBlank()) {
+                        Text(
+                            state.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    "$pct%",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = phaseColor
+                )
+            }
+            LinearProgressIndicator(
+                progress = { pct / 100f },
+                modifier = Modifier.fillMaxWidth().height(8.dp),
+                color = phaseColor
+            )
+            Row(
+                horizontalArrangement = Arrangement.End,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (state.isActive) {
+                    OutlinedButton(onClick = onCancel) {
+                        Text("Cancel")
+                    }
+                } else {
+                    TextButton(onClick = onDismiss) {
+                        Text("Dismiss")
+                    }
+                }
+            }
+        }
     }
 }

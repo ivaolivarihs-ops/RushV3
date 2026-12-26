@@ -200,6 +200,8 @@ data class HierarchyIndexEntry(
     val name: String,
     val parentId: String? = null,
     val primaryDeckId: String? = null,
+    val categoryId: String? = null,
+    val isPinned: Boolean = false,
     val directDeckIds: Set<String> = emptySet(),
     val expandedDeckIds: Set<String> = emptySet(),
     val childIds: List<String> = emptyList(),
@@ -225,6 +227,8 @@ data class HierarchyAnalyticsNode(
     val parentId: String? = null,
     val deckIds: Set<String> = emptySet(),
     val primaryDeckId: String? = null,
+    val categoryId: String? = null,
+    val isPinned: Boolean = false,
     val totalCards: Int = 0,
     val attemptedCards: Int = 0,
     val reviewProgressPercent: Int = 0,
@@ -265,7 +269,7 @@ data class StudyAnalyticsDashboard(
 object AnalyticsEngine {
 
     const val MIN_REVIEWS_FOR_PERFORMANCE = 3
-    const val HIERARCHY_BATCH_SIZE = 10
+    const val HIERARCHY_BATCH_SIZE = 20
 
     fun buildDashboard(
         decks: List<DeckEntity>,
@@ -387,6 +391,7 @@ object AnalyticsEngine {
         // Build lightweight lazy hierarchy index ONCE using single-pass per-deck numeric rollups
         val hierarchyIndex = buildLazyHierarchyIndex(
             decks = decks,
+            categories = categories,
             cardsByDeck = cardsByDeck,
             historyByDeck = historyByDeck,
             historyByCard = historyByCard,
@@ -394,7 +399,7 @@ object AnalyticsEngine {
             deckSummariesById = normalizedDecks.associateBy { it.deck.id },
             nowMs = nowMs
         )
-        // Materialize ONLY top-level roots initially (children are computed lazily on expand in batches of 10)
+        // Materialize ONLY top-level roots initially (children are computed lazily on expand in batches of 20)
         val hierarchyRoots = hierarchyIndex.rootIds.mapNotNull { rootId ->
             materializeHierarchyNode(hierarchyIndex, rootId)
         }
@@ -617,6 +622,8 @@ object AnalyticsEngine {
             parentId = entry.parentId,
             deckIds = entry.expandedDeckIds,
             primaryDeckId = entry.primaryDeckId ?: entry.directDeckIds.firstOrNull(),
+            categoryId = entry.categoryId,
+            isPinned = entry.isPinned,
             totalCards = totalCards,
             attemptedCards = attemptedCards,
             reviewProgressPercent = reviewProgressPercent,
@@ -635,6 +642,7 @@ object AnalyticsEngine {
 
     private fun buildLazyHierarchyIndex(
         decks: List<DeckEntity>,
+        categories: List<CategoryEntity>,
         cardsByDeck: Map<String, List<CardEntity>>,
         historyByDeck: Map<String, List<ReviewHistoryEntity>>,
         historyByCard: Map<String, List<ReviewHistoryEntity>>,
@@ -644,6 +652,14 @@ object AnalyticsEngine {
     ): LazyHierarchyIndex {
         val activeDecks = decks.filter { it.deletedAt == null }
         if (activeDecks.isEmpty()) return LazyHierarchyIndex()
+        val decksById = activeDecks.associateBy { it.id }
+        val activeCategories = categories.filter { it.deletedAt == null }
+        val categoriesById = activeCategories.associateBy { it.id }
+        val categoryByLevelAndName = LinkedHashMap<String, CategoryEntity>()
+        activeCategories.forEach { cat ->
+            val key = "${cat.level.name}::${cat.name.trim().lowercase()}"
+            if (key !in categoryByLevelAndName) categoryByLevelAndName[key] = cat
+        }
 
         // 1. Precompute deck descendants ONCE in O(D)
         val childrenByParentDeck = activeDecks.groupBy { it.parentDeckId }
@@ -809,12 +825,30 @@ object AnalyticsEngine {
             val raw = nodesById[nodeId] ?: return@forEach
             val expanded = resolveExpandedDeckIds(nodeId, HashSet())
             val totalCardsHint = expanded.sumOf { deckRollups[it]?.totalCards ?: 0 }
+            val resolvedPrimaryDeckId = raw.primaryDeckId ?: raw.deckIds.firstOrNull()
+            val explicitCatId = when {
+                raw.id.startsWith("cat:") -> raw.id.removePrefix("cat:")
+                raw.id.startsWith("category:") -> raw.id.removePrefix("category:")
+                else -> null
+            }
+            val expectedCatLevel = when (raw.level) {
+                HierarchyLevel.PROGRAM -> CategoryLevel.PROGRAM
+                HierarchyLevel.COURSE -> CategoryLevel.COURSE
+                HierarchyLevel.MAJOR_TOPIC -> CategoryLevel.TOPIC
+                else -> null
+            }
+            val matchedCategory = explicitCatId?.let { categoriesById[it] }
+                ?: expectedCatLevel?.let { categoryByLevelAndName["${it.name}::${raw.name.trim().lowercase()}"] }
+            val isPinned = (resolvedPrimaryDeckId != null && decksById[resolvedPrimaryDeckId]?.isPinned == true) ||
+                (matchedCategory?.isPinned == true)
             entriesById[nodeId] = HierarchyIndexEntry(
                 id = raw.id,
                 level = raw.level,
                 name = raw.name,
                 parentId = raw.parentId,
-                primaryDeckId = raw.primaryDeckId ?: raw.deckIds.firstOrNull(),
+                primaryDeckId = resolvedPrimaryDeckId,
+                categoryId = matchedCategory?.id ?: explicitCatId,
+                isPinned = isPinned,
                 directDeckIds = raw.deckIds.toSet(),
                 expandedDeckIds = expanded,
                 childIds = raw.childIds.toList(),
@@ -822,11 +856,12 @@ object AnalyticsEngine {
             )
         }
 
-        // Sort child IDs deterministically by total cards descending, then name
+        // Sort child IDs deterministically: pinned first, then total cards descending, then name
         val sortedEntries = LinkedHashMap<String, HierarchyIndexEntry>(entriesById.size)
         entriesById.forEach { (id, entry) ->
             val sortedChildIds = entry.childIds.sortedWith(
-                compareByDescending<String> { entriesById[it]?.totalCardsHint ?: 0 }
+                compareByDescending<String> { entriesById[it]?.isPinned == true }
+                    .thenByDescending { entriesById[it]?.totalCardsHint ?: 0 }
                     .thenBy { entriesById[it]?.name?.lowercase() ?: "" }
             )
             sortedEntries[id] = entry.copy(childIds = sortedChildIds)
@@ -835,7 +870,8 @@ object AnalyticsEngine {
         val rootIds = sortedEntries.values
             .filter { it.parentId == null || it.parentId !in sortedEntries }
             .sortedWith(
-                compareBy<HierarchyIndexEntry> { it.level.depthOrder }
+                compareByDescending<HierarchyIndexEntry> { it.isPinned }
+                    .thenBy { it.level.depthOrder }
                     .thenByDescending { it.totalCardsHint }
                     .thenBy { it.name.lowercase() }
             )

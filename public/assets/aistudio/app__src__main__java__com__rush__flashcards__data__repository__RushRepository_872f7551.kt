@@ -26,6 +26,8 @@ import com.rush.flashcards.domain.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -33,6 +35,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -413,6 +416,7 @@ class RushRepository(
         withContext(Dispatchers.IO) {
             settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
         }
+        syncDetectedCategoriesToDatabase()
         notifyMutated()
         return updated
     }
@@ -496,6 +500,67 @@ class RushRepository(
                 HierarchyCategorizer.encodeMetadata(reconciled)
             )
         )
+    }
+
+    /**
+     * Synchronizes automatically detected Programs, Courses, and Major Topics into
+     * the Room categories table and deck foreign keys without creating duplicates
+     * or overwriting manual user assignments. Heavy classification runs off-main on
+     * [Dispatchers.Default], and DB writes execute only when changes are detected.
+     */
+    suspend fun syncDetectedCategoriesToDatabase(): Boolean {
+        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+            Triple(
+                deckDao.getAllOnce(),
+                categoryDao.getAllIncludingDeletedOnce(),
+                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+            )
+        }
+        if (decks.none { it.deletedAt == null }) return false
+
+        val (plan, encodedMeta) = withContext(Dispatchers.Default) {
+            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
+            val computed = HierarchyCategorizer.computeAutoCategorySyncPlan(
+                decks = decks,
+                cards = emptyList(),
+                categories = categories,
+                existingMetadata = stored
+            )
+            val encoded = if (computed.metadataChanged || computed.categoriesToInsert.isNotEmpty() || computed.decksToUpdate.isNotEmpty()) {
+                HierarchyCategorizer.encodeMetadata(computed.updatedMetadata)
+            } else {
+                null
+            }
+            computed to encoded
+        }
+
+        val hasStructuralChanges = plan.categoriesToInsert.isNotEmpty() || plan.decksToUpdate.isNotEmpty()
+        if (!hasStructuralChanges && encodedMeta == null) return false
+
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                if (plan.categoriesToInsert.isNotEmpty()) {
+                    categoryDao.insertIgnore(plan.categoriesToInsert)
+                }
+                if (plan.decksToUpdate.isNotEmpty()) {
+                    plan.decksToUpdate.chunked(200).forEach { batch ->
+                        deckDao.upsertAll(batch)
+                    }
+                }
+                if (encodedMeta != null) {
+                    settingsDao.set(
+                        AppSettingsEntity(
+                            HierarchyCategorizer.SETTINGS_METADATA_KEY,
+                            encodedMeta
+                        )
+                    )
+                }
+            }
+        }
+        if (hasStructuralChanges) {
+            notifyMutated()
+        }
+        return hasStructuralChanges
     }
 
     suspend fun loadAnalyticsDashboard(): StudyAnalyticsDashboard {
@@ -1018,15 +1083,44 @@ class RushRepository(
         duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING,
         duplicateReviewKeys: Set<String>? = null,
         keepDuplicateKeys: Set<String> = emptySet(),
-        includeCategorization: Boolean = true
+        includeCategorization: Boolean = true,
+        totalBytesHint: Long = -1L,
+        onProgress: ((TransferPhase, Int, String) -> Unit)? = null
     ): ApkgImportSummary {
         val dir = cacheDir ?: error("Cache directory unavailable")
         val tempFile = File.createTempFile("rush_import_", ".tmp", dir)
         try {
-            tempFile.outputStream().use { fos -> inputStream.copyTo(fos) }
+            onProgress?.invoke(TransferPhase.READING, 1, "Reading package file...")
+            var copiedBytes = 0L
+            var lastReportedPct = 1
+            val buffer = ByteArray(65_536)
+            tempFile.outputStream().use { fos ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = inputStream.read(buffer)
+                    if (read <= 0) break
+                    fos.write(buffer, 0, read)
+                    copiedBytes += read
+                    if (onProgress != null && totalBytesHint > 0L) {
+                        val pct = (1 + ((copiedBytes.toDouble() / totalBytesHint.toDouble()) * 19.0).toInt()).coerceIn(1, 20)
+                        if (pct > lastReportedPct) {
+                            lastReportedPct = pct
+                            onProgress(TransferPhase.READING, pct, "Reading package (${copiedBytes / 1024} KB)")
+                        }
+                    }
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            onProgress?.invoke(TransferPhase.READING, 20, "Inspecting package format...")
             val detectedType = java.io.BufferedInputStream(java.io.FileInputStream(tempFile), 65_536).use {
                 apkgManager.detectPackageType(it)
             }
+            val scaledProgress: ((TransferPhase, Int, String) -> Unit)? = if (onProgress != null) {
+                { phase, innerPct, detail ->
+                    val scaled = (20 + (innerPct.coerceIn(0, 100) * 0.80).toInt()).coerceIn(20, 100)
+                    onProgress(phase, scaled, detail)
+                }
+            } else null
             return java.io.BufferedInputStream(java.io.FileInputStream(tempFile), 65_536).use { bis ->
                 when (detectedType) {
                     DetectedPackageType.RUSH, DetectedPackageType.APKJ -> importRushArchive(
@@ -1035,7 +1129,8 @@ class RushRepository(
                         duplicateStrategy = duplicateStrategy,
                         duplicateReviewKeys = duplicateReviewKeys,
                         keepDuplicateKeys = keepDuplicateKeys,
-                        includeCategorization = includeCategorization
+                        includeCategorization = includeCategorization,
+                        onProgress = scaledProgress
                     )
                     else -> importApkg(
                         inputStream = bis,
@@ -1043,7 +1138,8 @@ class RushRepository(
                         duplicateStrategy = duplicateStrategy,
                         duplicateReviewKeys = duplicateReviewKeys,
                         keepDuplicateKeys = keepDuplicateKeys,
-                        includeCategorization = includeCategorization
+                        includeCategorization = includeCategorization,
+                        onProgress = scaledProgress
                     )
                 }
             }
@@ -1123,19 +1219,29 @@ class RushRepository(
         duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING,
         duplicateReviewKeys: Set<String>? = null,
         keepDuplicateKeys: Set<String> = emptySet(),
-        includeCategorization: Boolean = true
+        includeCategorization: Boolean = true,
+        onProgress: ((TransferPhase, Int, String) -> Unit)? = null
     ): ApkgImportSummary {
+        val ctx = currentCoroutineContext()
         val inspected = backupManager.readArchive(
             inputStream = inputStream,
             imageStorage = imageStorage,
-            noteAttachmentStorage = noteAttachmentStorage
+            noteAttachmentStorage = noteAttachmentStorage,
+            onProgress = if (onProgress != null) {
+                { phase, pct, detail ->
+                    onProgress(phase, (pct.coerceIn(0, 100) * 0.45).toInt().coerceIn(0, 45), detail)
+                }
+            } else null,
+            isCancelled = { !ctx.isActive }
         )
+        ctx.ensureActive()
         val payload = inspected.payload
         val activeDecks = payload.decks.filter { it.deletedAt == null }
         val activeDeckIds = activeDecks.map { it.id }.toSet()
         val activeCards = payload.cards.filter { it.deletedAt == null && (activeDeckIds.isEmpty() || it.deckId in activeDeckIds) }
         val activeNotes = payload.deckNotes.filter { it.deletedAt == null && (activeDeckIds.isEmpty() || it.deckId in activeDeckIds) }
         if (activeDecks.isEmpty() && activeNotes.isEmpty()) {
+            onProgress?.invoke(TransferPhase.COMPLETED, 100, "No active decks found in archive.")
             return ApkgImportSummary(0, 0, 0, 0, null, 0, 0, 0, detectedType = DetectedPackageType.RUSH)
         }
 
@@ -1150,6 +1256,7 @@ class RushRepository(
         var firstDeckId: String? = null
         var firstDeckTitle = "RUSH Archive"
 
+        onProgress?.invoke(TransferPhase.IMPORTING, 48, "Importing ${activeDecks.size} deck(s)...")
         db.withTransaction {
             val now = System.currentTimeMillis()
             val categoryIdRemap = mutableMapOf<String, String>()
@@ -1203,20 +1310,21 @@ class RushRepository(
                     val nextProgramId = matchingExisting.programCategoryId ?: resolvedProgramCatId
                     val nextCourseId = matchingExisting.courseCategoryId ?: resolvedCourseCatId
                     val nextTopicId = matchingExisting.topicCategoryId ?: resolvedTopicCatId
-                    val updatedDeck = if (
-                        includeCategorization &&
+                    val nextPinned = matchingExisting.isPinned || incDeck.isPinned
+                    val needsCategoryUpdate = includeCategorization &&
                         (
                             nextCatId != matchingExisting.categoryId ||
                                 nextProgramId != matchingExisting.programCategoryId ||
                                 nextCourseId != matchingExisting.courseCategoryId ||
                                 nextTopicId != matchingExisting.topicCategoryId
                             )
-                    ) {
+                    val updatedDeck = if (needsCategoryUpdate || nextPinned != matchingExisting.isPinned) {
                         matchingExisting.copy(
-                            categoryId = nextCatId,
-                            programCategoryId = nextProgramId,
-                            courseCategoryId = nextCourseId,
-                            topicCategoryId = nextTopicId,
+                            categoryId = if (includeCategorization) nextCatId else matchingExisting.categoryId,
+                            programCategoryId = if (includeCategorization) nextProgramId else matchingExisting.programCategoryId,
+                            courseCategoryId = if (includeCategorization) nextCourseId else matchingExisting.courseCategoryId,
+                            topicCategoryId = if (includeCategorization) nextTopicId else matchingExisting.topicCategoryId,
+                            isPinned = nextPinned,
                             updatedAt = now
                         ).also { deckDao.upsert(it) }
                     } else {
@@ -1260,8 +1368,10 @@ class RushRepository(
             val cardsByIncomingDeckId = activeCards.groupBy { it.deckId }
             val cardIdRemap = mutableMapOf<String, String>()
 
-            activeDecks.forEach { incDeck ->
-                val targetDeckId = deckIdRemap[incDeck.id] ?: return@forEach
+            val totalDecksToProcess = activeDecks.size.coerceAtLeast(1)
+            activeDecks.forEachIndexed { deckIdx, incDeck ->
+                ctx.ensureActive()
+                val targetDeckId = deckIdRemap[incDeck.id] ?: return@forEachIndexed
                 val existingDeckCards = cardDao.getByDeckOnce(targetDeckId).filter { it.deletedAt == null }
                 val existingById = existingDeckCards.associateBy { it.id }.toMutableMap()
                 val existingByKey = existingDeckCards
@@ -1439,8 +1549,15 @@ class RushRepository(
                 if (historyToInsert.isNotEmpty()) {
                     historyToInsert.chunked(500).forEach { historyDao.upsertAll(it) }
                 }
+                val importPct = (55 + (((deckIdx + 1).toDouble() / totalDecksToProcess.toDouble()) * 35.0).toInt()).coerceIn(55, 90)
+                onProgress?.invoke(
+                    TransferPhase.IMPORTING,
+                    importPct,
+                    "Imported ${deckIdx + 1} of $totalDecksToProcess deck(s)..."
+                )
             }
 
+            onProgress?.invoke(TransferPhase.FINALIZING, 92, "Finalizing notes, settings & categories...")
             if (effectiveProgress && payload.cramSessions.isNotEmpty()) {
                 val remappedSessions = payload.cramSessions.mapNotNull { sess ->
                     val newDeckId = deckIdRemap[sess.deckId] ?: return@mapNotNull null
@@ -1466,8 +1583,20 @@ class RushRepository(
             }
 
             mergeFsrsParameterSetsInTransaction(payload.fsrsParameterSets)
+            if (includeCategorization) {
+                persistRestoredCategorizationInTransaction(
+                    incoming = payload.categorizationMetadata,
+                    categoryIdRemap = categoryIdRemap,
+                    replaceExisting = false
+                )
+            }
         }
 
+        onProgress?.invoke(TransferPhase.FINALIZING, 97, "Syncing detected categories...")
+        if (includeCategorization) {
+            syncDetectedCategoriesToDatabase()
+        }
+        onProgress?.invoke(TransferPhase.FINALIZING, 98, "Recording import activity...")
         val modeLabel = if (effectiveProgress) "with progress" else "without progress"
         val notesDetail = if (notesImported > 0) " • $notesImported note(s)" else ""
         logActivity(
@@ -1563,9 +1692,12 @@ class RushRepository(
         duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING,
         duplicateReviewKeys: Set<String>? = null,
         keepDuplicateKeys: Set<String> = emptySet(),
-        includeCategorization: Boolean = true
+        includeCategorization: Boolean = true,
+        onProgress: ((TransferPhase, Int, String) -> Unit)? = null
     ): ApkgImportSummary {
+        val ctx = currentCoroutineContext()
         val dir = cacheDir ?: error("Cache directory unavailable")
+        onProgress?.invoke(TransferPhase.PROCESSING, 15, "Extracting Anki (.apkg) database & media...")
         val packageResult = apkgManager.importApkgPackage(
             inputStream = inputStream,
             imageStorage = imageStorage,
@@ -1573,10 +1705,13 @@ class RushRepository(
             includeProgress = includeProgress,
             noteAttachmentStorage = noteAttachmentStorage
         )
+        ctx.ensureActive()
         val importedDecks = packageResult.decks
         if (importedDecks.isEmpty() && packageResult.notes.isEmpty()) {
+            onProgress?.invoke(TransferPhase.COMPLETED, 100, "No decks found in APKG package.")
             return ApkgImportSummary(0, 0, 0, 0, null, 0, 0, 0)
         }
+        onProgress?.invoke(TransferPhase.IMPORTING, 45, "Importing ${importedDecks.size} deck(s)...")
 
         var totalDecks = 0
         var totalCards = 0
@@ -1641,7 +1776,9 @@ class RushRepository(
                     ) to entry.categoryName
                 }
 
-            importedDecks.forEach { impDeck ->
+            val totalApkgDecks = importedDecks.size.coerceAtLeast(1)
+            importedDecks.forEachIndexed { apkgDeckIdx, impDeck ->
+                ctx.ensureActive()
                 val resolvedCategoryId = resolveOrCreateCategoryId(impDeck.categoryName)
 
                 val segments = impDeck.pathSegments.ifEmpty {
@@ -1696,7 +1833,7 @@ class RushRepository(
                     }
                 }
 
-                val deck = leafDeck ?: return@forEach
+                val deck = leafDeck ?: return@forEachIndexed
                 if (firstDeckId == null) {
                     firstDeckId = deck.id
                     firstDeckTitle = deck.title
@@ -1928,8 +2065,15 @@ class RushRepository(
                 if (historyEntities.isNotEmpty()) {
                     historyEntities.chunked(500).forEach { historyDao.upsertAll(it) }
                 }
+                val apkgPct = (48 + (((apkgDeckIdx + 1).toDouble() / totalApkgDecks.toDouble()) * 42.0).toInt()).coerceIn(48, 90)
+                onProgress?.invoke(
+                    TransferPhase.IMPORTING,
+                    apkgPct,
+                    "Imported ${apkgDeckIdx + 1} of $totalApkgDecks deck(s)..."
+                )
             }
 
+            onProgress?.invoke(TransferPhase.FINALIZING, 93, "Finalizing notes & metadata...")
             if (packageResult.notes.isNotEmpty()) {
                 val existingHashesByDeck = mutableMapOf<String, MutableSet<String>>()
                 val existingNotesByIdByDeck = mutableMapOf<String, MutableMap<String, DeckNoteEntity>>()
@@ -2058,6 +2202,7 @@ class RushRepository(
                 }
             }
         }
+        syncDetectedCategoriesToDatabase()
         val modeLabel = if (includeProgress) "with progress" else "without progress"
         val notesDetail = if (notesImported > 0) " • $notesImported note(s)" else ""
         logActivity(
@@ -2910,6 +3055,11 @@ class RushRepository(
         notifyMutated()
     }
 
+    suspend fun toggleCategoryPin(categoryId: String, isPinned: Boolean) {
+        categoryDao.setPinned(categoryId, isPinned)
+        notifyMutated()
+    }
+
     suspend fun softDeleteCategory(categoryId: String) {
         softDeleteCategoryTracked(categoryId)
     }
@@ -3002,8 +3152,11 @@ class RushRepository(
         format: ExportFormat,
         deckIds: Set<String>?,
         outputStream: OutputStream,
-        includeProgress: Boolean = true
+        includeProgress: Boolean = true,
+        onProgress: ((TransferPhase, Int, String) -> Unit)? = null
     ): String {
+        val ctx = currentCoroutineContext()
+        onProgress?.invoke(TransferPhase.READING, 5, "Collecting selected decks...")
         val expandedIds = if (deckIds == null) {
             null
         } else {
@@ -3014,6 +3167,7 @@ class RushRepository(
             }
             set
         }
+        ctx.ensureActive()
 
         val targetDecks = if (expandedIds == null) {
             deckDao.getAllOnce()
@@ -3023,6 +3177,8 @@ class RushRepository(
         val targetIds = targetDecks.map { it.id }
         val cards = if (targetIds.isEmpty()) emptyList() else cardDao.getByDeckIdsOnce(targetIds)
         val cardsByDeck = cards.groupBy { it.deckId }
+        onProgress?.invoke(TransferPhase.READING, 12, "Loaded ${targetDecks.size} deck(s) and ${cards.size} card(s)")
+        ctx.ensureActive()
 
         if (format == ExportFormat.RUSH) {
             val cardIds = cards.map { it.id }.toSet()
@@ -3058,6 +3214,7 @@ class RushRepository(
             val scopedCramStates = if (includeProgress && scopedCramSessionIds.isNotEmpty()) {
                 cramSessionDao.getAllQuestionStatesOnce().filter { it.sessionId in scopedCramSessionIds }
             } else emptyList()
+            ctx.ensureActive()
 
             val scopedCategorization = HierarchyCategorizer.filterForDecks(
                 loadReconciledCategorizationMetadata(),
@@ -3084,8 +3241,16 @@ class RushRepository(
                 outputStream = outputStream,
                 imageStorage = imageStorage,
                 noteAttachmentStorage = noteAttachmentStorage,
-                includeProgress = includeProgress
+                includeProgress = includeProgress,
+                onProgress = if (onProgress != null) {
+                    { phase, pct, detail ->
+                        val scaled = (12 + (pct.coerceIn(0, 100) * 0.86).toInt()).coerceIn(12, 98)
+                        onProgress(phase, scaled, detail)
+                    }
+                } else null,
+                isCancelled = { !ctx.isActive }
             )
+            onProgress?.invoke(TransferPhase.FINALIZING, 99, "Finalizing .rush export...")
             val modeText = if (includeProgress) "with progress" else "without progress"
             val notesSummaryText = buildString {
                 if (manifest.noteCount > 0) {
@@ -3101,11 +3266,13 @@ class RushRepository(
                 deckId = targetDecks.firstOrNull()?.id,
                 details = "RUSH (.rush) export • ${manifest.cardCount} card(s)$notesSummaryText ($modeText)"
             )
+            onProgress?.invoke(TransferPhase.COMPLETED, 100, "Exported ${manifest.deckCount} deck(s)")
             return "Exported ${manifest.deckCount} deck(s), ${manifest.cardCount} card(s)$notesSummaryText ($modeText) to .rush"
         }
 
         if (format == ExportFormat.APKG) {
             val dir = cacheDir ?: error("Cache directory unavailable")
+            onProgress?.invoke(TransferPhase.PROCESSING, 25, "Gathering media, history & categories...")
             val cardIds = cards.map { it.id }
             val imagesByCard = if (cardIds.isEmpty()) emptyMap() else {
                 cardImageDao.getByCardIdsOnce(cardIds).groupBy { it.cardId }
@@ -3122,6 +3289,8 @@ class RushRepository(
                 c.categoryId?.let { cid -> catById[cid]?.let { name -> c.id to name } }
             }.toMap()
             val scopedNotes = if (targetIds.isEmpty()) emptyList() else noteDao.getByDeckIdsOnce(targetIds)
+            ctx.ensureActive()
+            onProgress?.invoke(TransferPhase.EXPORTING, 55, "Writing Anki (.apkg) package...")
             val summary = apkgManager.exportToApkg(
                 decks = targetDecks,
                 cardsByDeck = cardsByDeck,
@@ -3138,6 +3307,7 @@ class RushRepository(
                 noteAttachmentStorage = noteAttachmentStorage,
                 apkgIconBytes = apkgIconBytesProvider?.invoke()
             )
+            onProgress?.invoke(TransferPhase.FINALIZING, 96, "Recording export activity...")
             val modeText = if (includeProgress) "with progress" else "without progress"
             val notesSummaryText = buildString {
                 if (summary.noteCount > 0) {
@@ -3153,11 +3323,14 @@ class RushRepository(
                 deckId = targetDecks.firstOrNull()?.id,
                 details = "${summary.cardCount} card(s)$notesSummaryText ($modeText)"
             )
+            onProgress?.invoke(TransferPhase.COMPLETED, 100, "Exported ${summary.deckCount} deck(s)")
             return "Exported ${summary.deckCount} deck(s), ${summary.cardCount} card(s)$notesSummaryText ($modeText) to .apkg"
         }
 
+        onProgress?.invoke(TransferPhase.EXPORTING, 55, "Formatting ${format.label} output...")
         val count = deckExporter.exportTextFormat(format, targetDecks, cardsByDeck, outputStream)
-        return "Exported ${targetDecks.size} deck(s), $count card(s) to ${format.label}" 
+        onProgress?.invoke(TransferPhase.COMPLETED, 100, "Exported $count card(s)")
+        return "Exported ${targetDecks.size} deck(s), $count card(s) to ${format.label}"
     }
 
     suspend fun exportAllToApkj(outputStream: OutputStream): ApkjManifest {
@@ -3340,6 +3513,8 @@ class RushRepository(
                 categoriesAdded = catMerge.categoriesAdded,
                 notesRestored = notesRestored
             )
+        }.also {
+            syncDetectedCategoriesToDatabase()
         }
     }
 
@@ -3426,15 +3601,16 @@ class RushRepository(
             val activeMatchById = activeById[cat.id]
             if (activeMatchById != null) {
                 idRemap[cat.id] = activeMatchById.id
-                if (cat.updatedAt > activeMatchById.updatedAt) {
+                if (cat.updatedAt > activeMatchById.updatedAt || (cat.isPinned && !activeMatchById.isPinned)) {
                     val updated = activeMatchById.copy(
-                        name = cleanName,
-                        parentCategoryId = resolvedParentId,
-                        level = cat.level,
+                        name = if (cat.updatedAt > activeMatchById.updatedAt) cleanName else activeMatchById.name,
+                        parentCategoryId = if (cat.updatedAt > activeMatchById.updatedAt) resolvedParentId else activeMatchById.parentCategoryId,
+                        level = if (cat.updatedAt > activeMatchById.updatedAt) cat.level else activeMatchById.level,
                         description = cat.description.ifBlank { activeMatchById.description },
                         colorHex = cat.colorHex.ifBlank { activeMatchById.colorHex },
-                        sortOrder = cat.sortOrder,
-                        updatedAt = cat.updatedAt
+                        sortOrder = if (cat.updatedAt > activeMatchById.updatedAt) cat.sortOrder else activeMatchById.sortOrder,
+                        isPinned = if (cat.updatedAt > activeMatchById.updatedAt) cat.isPinned else (activeMatchById.isPinned || cat.isPinned),
+                        updatedAt = maxOf(cat.updatedAt, activeMatchById.updatedAt)
                     )
                     categoryDao.upsert(updated)
                     activeByParentLevelAndName.remove(
@@ -3456,6 +3632,13 @@ class RushRepository(
             val activeMatchByName = activeByParentLevelAndName[key]
             if (activeMatchByName != null) {
                 idRemap[cat.id] = activeMatchByName.id
+                if (cat.isPinned && !activeMatchByName.isPinned) {
+                    val pinnedCopy = activeMatchByName.copy(isPinned = true, updatedAt = maxOf(cat.updatedAt, now))
+                    categoryDao.upsert(pinnedCopy)
+                    activeById[pinnedCopy.id] = pinnedCopy
+                    allById[pinnedCopy.id] = pinnedCopy
+                    activeByParentLevelAndName[key] = pinnedCopy
+                }
                 continue
             }
 
@@ -3469,6 +3652,7 @@ class RushRepository(
                         description = cat.description.ifBlank { existingDeleted.description },
                         colorHex = cat.colorHex.ifBlank { existingDeleted.colorHex },
                         sortOrder = cat.sortOrder,
+                        isPinned = cat.isPinned,
                         updatedAt = maxOf(cat.updatedAt, now),
                         deletedAt = null
                     )

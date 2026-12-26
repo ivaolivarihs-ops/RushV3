@@ -10,6 +10,7 @@ import {
   Layers,
   ListChecks,
   Pencil,
+  Pin,
   Play,
   Plus,
   Star,
@@ -67,6 +68,7 @@ interface DeckDetailViewProps {
   onUpdateCard: (card: CardEntity) => void;
   onDeleteCard: (cardId: string) => void;
   onToggleFavoriteDeck: (deckId: string) => void;
+  onTogglePinDeck?: (deckId: string) => void;
   onCreateSubdeck: (parentDeck: DeckEntity, title: string, description: string) => void;
   onEditDeck: (deckId: string, title: string, description: string) => void;
   onCategorizeDeck: (
@@ -102,6 +104,7 @@ export function DeckDetailView({
   onUpdateCard,
   onDeleteCard,
   onToggleFavoriteDeck,
+  onTogglePinDeck,
   onCreateSubdeck,
   onEditDeck,
   onCategorizeDeck,
@@ -152,6 +155,7 @@ export function DeckDetailView({
         .filter((d) => d.parentDeckId === deck.id)
         .sort(
           (a, b) =>
+            Number(b.isPinned) - Number(a.isPinned) ||
             Number(b.isFavorite) - Number(a.isFavorite) ||
             a.sortOrder - b.sortOrder ||
             b.updatedAt - a.updatedAt,
@@ -296,6 +300,22 @@ export function DeckDetailView({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {onTogglePinDeck && (
+              <button
+                type="button"
+                data-testid="deck-detail-pin-btn"
+                onClick={() => onTogglePinDeck(deck.id)}
+                aria-label={deck.isPinned ? 'Unpin deck' : 'Pin deck'}
+                title={deck.isPinned ? 'Unpin deck' : 'Pin deck to top'}
+                className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center hover:opacity-80"
+              >
+                <Pin
+                  className="w-4 h-4"
+                  fill={deck.isPinned ? 'currentColor' : 'none'}
+                  style={{ color: deck.isPinned ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
+                />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onToggleFavoriteDeck(deck.id)}
@@ -474,6 +494,7 @@ export function DeckDetailView({
                     onOpenDeck={() => onOpenDeck(sub.id)}
                     onOpenNotes={() => onOpenDeckNotes(sub.id)}
                     onToggleFavorite={() => onToggleFavoriteDeck(sub.id)}
+                    onTogglePin={onTogglePinDeck ? () => onTogglePinDeck(sub.id) : undefined}
                     onEditDeck={() => setEditingDeckTarget(sub)}
                     onCategorizeDeck={() => setCategorizingDeckTarget(sub)}
                     onMoveDeck={() => setMovingIds([sub.id])}

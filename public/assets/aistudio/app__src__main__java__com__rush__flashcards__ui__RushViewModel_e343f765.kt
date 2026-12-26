@@ -8,6 +8,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rush.flashcards.RushApplication
 import com.rush.flashcards.data.backup.HierarchicalCategorizationMetadataDto
+import com.rush.flashcards.data.backup.TransferPhase
+import com.rush.flashcards.data.backup.TransferProgressState
 import com.rush.flashcards.data.drive.DriveBackupFile
 import com.rush.flashcards.data.drive.DriveBackupStatus
 import com.rush.flashcards.data.update.AppUpdateInstallLaunch
@@ -28,6 +30,7 @@ import com.rush.flashcards.ui.theme.RushAppTheme
 import com.rush.flashcards.domain.GuideCatalog
 import com.rush.flashcards.ui.theme.RushLauncherIconManager
 import com.rush.flashcards.ui.theme.RushThemePreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
@@ -169,10 +172,39 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val undoRedoManager = UndoRedoManager()
 
     val destinationSearchIndex: StateFlow<DestinationSearchIndex> = repo.observeDestinationSearchIndex()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, DestinationSearchIndex.EMPTY)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DestinationSearchIndex.EMPTY)
 
     private val _activeMoveSession = MutableStateFlow<InteractiveMoveSession?>(null)
     val activeMoveSession: StateFlow<InteractiveMoveSession?> = _activeMoveSession.asStateFlow()
+
+    private val _exportProgress = MutableStateFlow(TransferProgressState())
+    val exportProgress: StateFlow<TransferProgressState> = _exportProgress.asStateFlow()
+
+    private val _importProgress = MutableStateFlow(TransferProgressState())
+    val importProgress: StateFlow<TransferProgressState> = _importProgress.asStateFlow()
+
+    private var exportJob: Job? = null
+    private var importJob: Job? = null
+
+    fun cancelExport() {
+        exportJob?.cancel()
+    }
+
+    fun dismissExportProgress() {
+        if (!_exportProgress.value.isActive) {
+            _exportProgress.value = TransferProgressState()
+        }
+    }
+
+    fun cancelImport() {
+        importJob?.cancel()
+    }
+
+    fun dismissImportProgress() {
+        if (!_importProgress.value.isActive) {
+            _importProgress.value = TransferProgressState()
+        }
+    }
 
     private val _isExecutingMove = MutableStateFlow(false)
     val isExecutingMove: StateFlow<Boolean> = _isExecutingMove.asStateFlow()
@@ -180,7 +212,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     val blockedDeckIdsInMove: StateFlow<Set<String>> =
         combine(activeMoveSession, destinationSearchIndex) { session, index ->
             InteractiveMoveValidator.computeBlockedDeckIds(session, index)
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     val currentMoveValidation: StateFlow<MoveDestinationValidation> =
         combine(activeMoveSession, destinationSearchIndex) { session, index ->
@@ -193,7 +225,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     searchIndex = index
                 )
             }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, MoveDestinationValidation(canMoveHere = false))
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MoveDestinationValidation(canMoveHere = false))
 
     val currentMoveLocationTitle: StateFlow<String> =
         combine(activeMoveSession, destinationSearchIndex) { session, index ->
@@ -203,7 +235,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 index.entriesById[browsingId]?.title ?: "Selected Deck"
             }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, "Home")
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "Home")
 
     fun startMoveDecks(deckIds: Set<String>, initialBrowsingDeckId: String? = null) {
         if (deckIds.isEmpty()) return
@@ -489,6 +521,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { repo.syncDetectedCategoriesToDatabase() }
+        }
     }
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -655,7 +690,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Lazily loads up to 10 child hierarchy analytics nodes on demand when a Course/Topic is expanded.
+     * Lazily loads up to 20 child hierarchy analytics nodes on demand when a Program/Course/Topic is expanded.
      * Results are cached per parentId until the dashboard refreshes.
      */
     fun loadHierarchyChildren(parentId: String, loadMore: Boolean = false) {
@@ -687,6 +722,21 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 )
         }
+    }
+
+    /** Collapses an expanded child list back down to the initial 20-item batch. */
+    fun collapseHierarchyChildrenToInitial(parentId: String) {
+        val currentMap = _hierarchyChildrenByParent.value
+        val existing = currentMap[parentId] ?: return
+        if (existing.items.size <= AnalyticsEngine.HIERARCHY_BATCH_SIZE) return
+        val trimmed = existing.items.take(AnalyticsEngine.HIERARCHY_BATCH_SIZE)
+        _hierarchyChildrenByParent.value = currentMap + (
+            parentId to HierarchyChildrenBatch(
+                items = trimmed,
+                totalCount = existing.totalCount,
+                hasMore = existing.totalCount > trimmed.size
+            )
+            )
     }
 
     fun refreshCategorizationMetadata() {
@@ -1137,6 +1187,30 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             repo.toggleDeckFavorite(deckId, !current)
             undoRedoManager.record(UndoableAction.ToggleDeckFavorite(deckId, current))
             syncUndoState()
+        }
+    }
+
+    fun toggleDeckPin(deckId: String, currentlyPinned: Boolean) {
+        viewModelScope.launch {
+            val nextPinned = !currentlyPinned
+            repo.setDeckPinned(deckId, nextPinned)
+            analyticsDirty = true
+            if (_analyticsDashboard.value != null) {
+                refreshAnalyticsDashboardIfNeeded()
+            }
+            _statusMessage.value = if (nextPinned) "Deck pinned to top" else "Deck unpinned"
+        }
+    }
+
+    fun toggleCategoryPin(categoryId: String, currentlyPinned: Boolean) {
+        viewModelScope.launch {
+            val nextPinned = !currentlyPinned
+            repo.toggleCategoryPin(categoryId, nextPinned)
+            analyticsDirty = true
+            if (_analyticsDashboard.value != null) {
+                refreshAnalyticsDashboardIfNeeded()
+            }
+            _statusMessage.value = if (nextPinned) "Category pinned to top" else "Category unpinned"
         }
     }
 
@@ -2205,10 +2279,18 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         val isRushPackage = pending.detectedType == DetectedPackageType.RUSH ||
             pending.detectedType == DetectedPackageType.APKJ
         val formatLabel = if (isRushPackage) "RUSH" else "APKG"
-        viewModelScope.launch {
+        importJob?.cancel()
+        importJob = viewModelScope.launch {
             _isImporting.value = true
-            runCatching {
-                withContext(Dispatchers.IO) {
+            _importProgress.value = TransferProgressState(
+                phase = TransferPhase.READING,
+                percent = 0,
+                detail = "Opening ${pending.fileName}...",
+                isActive = true
+            )
+            try {
+                val totalBytes = queryFileSize(pending.uri)
+                val summary = withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openInputStream(pending.uri)?.use { input ->
                         repo.importPackage(
                             inputStream = input,
@@ -2216,11 +2298,21 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                             duplicateStrategy = duplicateStrategy,
                             duplicateReviewKeys = pending.preview?.duplicates?.map { it.key }?.toSet(),
                             keepDuplicateKeys = pending.keepDuplicateKeys,
-                            includeCategorization = includeCategorization
+                            includeCategorization = includeCategorization,
+                            totalBytesHint = totalBytes,
+                            onProgress = { phase, pct, detail ->
+                                _importProgress.value = TransferProgressState(
+                                    phase = phase,
+                                    percent = pct.coerceIn(0, 100),
+                                    detail = detail,
+                                    isActive = phase != TransferPhase.COMPLETED &&
+                                        phase != TransferPhase.FAILED &&
+                                        phase != TransferPhase.CANCELLED
+                                )
+                            }
                         )
                     } ?: error("Cannot open $formatLabel file")
                 }
-            }.onSuccess { summary ->
                 _apkgImportSummary.value = summary
                 val summaryLabel = if (
                     summary.detectedType == DetectedPackageType.RUSH ||
@@ -2233,11 +2325,35 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     if (summary.categoriesRestored > 0) add("${summary.categoriesRestored} categories")
                     if (summary.notesImported > 0) add("${summary.notesImported} notes")
                 }.ifEmpty { listOf("0 cards added") }
-                _statusMessage.value = "$summaryLabel imported: ${parts.joinToString(", ")}"
-            }.onFailure { e ->
-                _statusMessage.value = "$formatLabel import failed: ${e.localizedMessage}"
+                val summaryMsg = "$summaryLabel imported: ${parts.joinToString(", ")}"
+                _importProgress.value = TransferProgressState(
+                    phase = TransferPhase.COMPLETED,
+                    percent = 100,
+                    detail = summaryMsg,
+                    isActive = false
+                )
+                _statusMessage.value = summaryMsg
+            } catch (_: CancellationException) {
+                _importProgress.value = TransferProgressState(
+                    phase = TransferPhase.CANCELLED,
+                    percent = _importProgress.value.percent,
+                    detail = "$formatLabel import cancelled.",
+                    isActive = false
+                )
+                _statusMessage.value = "$formatLabel import cancelled"
+            } catch (e: Throwable) {
+                val msg = "$formatLabel import failed: ${e.localizedMessage ?: "Unknown error"}"
+                _importProgress.value = TransferProgressState(
+                    phase = TransferPhase.FAILED,
+                    percent = _importProgress.value.percent,
+                    detail = msg,
+                    errorMessage = e.localizedMessage,
+                    isActive = false
+                )
+                _statusMessage.value = msg
+            } finally {
+                _isImporting.value = false
             }
-            _isImporting.value = false
         }
     }
 
@@ -2375,15 +2491,61 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Export ---
     fun exportDecksToUri(format: ExportFormat, deckIds: Set<String>?, uri: Uri, includeProgress: Boolean = true) {
-        viewModelScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
+        exportJob?.cancel()
+        exportJob = viewModelScope.launch {
+            _exportProgress.value = TransferProgressState(
+                phase = TransferPhase.READING,
+                percent = 0,
+                detail = "Preparing ${format.label} export...",
+                isActive = true
+            )
+            try {
+                val msg = withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
-                        repo.exportDecks(format, deckIds, out, includeProgress = includeProgress)
+                        repo.exportDecks(
+                            format = format,
+                            deckIds = deckIds,
+                            outputStream = out,
+                            includeProgress = includeProgress,
+                            onProgress = { phase, pct, detail ->
+                                _exportProgress.value = TransferProgressState(
+                                    phase = phase,
+                                    percent = pct.coerceIn(0, 100),
+                                    detail = detail,
+                                    isActive = phase != TransferPhase.COMPLETED &&
+                                        phase != TransferPhase.FAILED &&
+                                        phase != TransferPhase.CANCELLED
+                                )
+                            }
+                        )
                     } ?: error("Cannot open output file")
                 }
-            }.onSuccess { msg -> _statusMessage.value = msg }
-                .onFailure { e -> _statusMessage.value = "Export failed: ${e.localizedMessage}" }
+                _exportProgress.value = TransferProgressState(
+                    phase = TransferPhase.COMPLETED,
+                    percent = 100,
+                    detail = msg,
+                    isActive = false
+                )
+                _statusMessage.value = msg
+            } catch (_: CancellationException) {
+                _exportProgress.value = TransferProgressState(
+                    phase = TransferPhase.CANCELLED,
+                    percent = _exportProgress.value.percent,
+                    detail = "Export cancelled.",
+                    isActive = false
+                )
+                _statusMessage.value = "Export cancelled"
+            } catch (e: Throwable) {
+                val msg = "Export failed: ${e.localizedMessage ?: "Unknown error"}"
+                _exportProgress.value = TransferProgressState(
+                    phase = TransferPhase.FAILED,
+                    percent = _exportProgress.value.percent,
+                    detail = msg,
+                    errorMessage = e.localizedMessage,
+                    isActive = false
+                )
+                _statusMessage.value = msg
+            }
         }
     }
 
@@ -3030,5 +3192,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
             }
         }.getOrNull() ?: uri.lastPathSegment
+    }
+
+    private fun queryFileSize(uri: Uri): Long {
+        return runCatching {
+            getApplication<Application>().contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) cursor.getLong(idx) else -1L
+            }
+        }.getOrNull() ?: -1L
     }
 }

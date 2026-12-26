@@ -20,10 +20,34 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import com.rush.flashcards.domain.util.RushJson
+import kotlinx.coroutines.CancellationException
 
 class ApkjBackupManager(
     private val json: Json = RushJson.coerced
 ) {
+    private fun checkCancelled(isCancelled: (() -> Boolean)?) {
+        if (isCancelled?.invoke() == true) {
+            throw CancellationException("Transfer cancelled")
+        }
+    }
+
+    private fun copyWithProgress(
+        input: InputStream,
+        output: OutputStream,
+        isCancelled: (() -> Boolean)?,
+        onBytes: (Long) -> Unit
+    ) {
+        val buf = ByteArray(65_536)
+        var written = 0L
+        while (true) {
+            checkCancelled(isCancelled)
+            val n = input.read(buf)
+            if (n <= 0) break
+            output.write(buf, 0, n)
+            written += n
+            onBytes(written)
+        }
+    }
     fun writeArchive(
         payload: ApkjPayload,
         scope: ExportScope,
@@ -31,8 +55,12 @@ class ApkjBackupManager(
         imageStorage: CardImageStorage? = null,
         noteAttachmentStorage: NoteAttachmentStorage? = null,
         includeProgress: Boolean = true,
-        formatId: String = ApkjManifest.FORMAT_ID
+        formatId: String = ApkjManifest.FORMAT_ID,
+        onProgress: ((TransferPhase, Int, String) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null
     ): ApkjManifest {
+        checkCancelled(isCancelled)
+        onProgress?.invoke(TransferPhase.PROCESSING, 12, "Encoding payload...")
         val normalizedPayload = normalizePayload(
             if (includeProgress) payload else stripProgress(payload)
         )
@@ -44,8 +72,10 @@ class ApkjBackupManager(
         val attachmentDigests = mutableListOf<RushAttachmentDigest>()
         if (imageStorage != null) {
             val exportedNames = mutableSetOf<String>()
-            normalizedPayload.cardImages.forEach { img ->
-                val cleanName = sanitizePortableName(img.fileName) ?: return@forEach
+            val totalImgs = normalizedPayload.cardImages.size.coerceAtLeast(1)
+            normalizedPayload.cardImages.forEachIndexed { idx, img ->
+                checkCancelled(isCancelled)
+                val cleanName = sanitizePortableName(img.fileName) ?: return@forEachIndexed
                 if (exportedNames.add(cleanName)) {
                     val file = imageStorage.getFile(cleanName)
                     if (file.exists() && file.isFile) {
@@ -61,15 +91,22 @@ class ApkjBackupManager(
                         )
                     }
                 }
+                if (idx % 10 == 0 || idx == totalImgs - 1) {
+                    val pct = 15 + ((idx + 1) * 15 / totalImgs)
+                    onProgress?.invoke(TransferPhase.PROCESSING, pct, "Hashing card media (${idx + 1}/$totalImgs)...")
+                }
             }
         }
 
         val stagedNoteAttachments = mutableListOf<Pair<String, File>>()
         if (noteAttachmentStorage != null && normalizedPayload.deckNotes.isNotEmpty()) {
             val exportedNoteFiles = mutableSetOf<String>()
-            normalizedPayload.deckNotes.forEach { note ->
+            val totalNotes = normalizedPayload.deckNotes.size.coerceAtLeast(1)
+            normalizedPayload.deckNotes.forEachIndexed { nIdx, note ->
+                checkCancelled(isCancelled)
                 val doc = NoteRichCodec.decode(note.contentJson)
                 NoteRichCodec.extractAttachmentFileNames(doc).forEach { rawName ->
+                    checkCancelled(isCancelled)
                     val cleanName = sanitizePortableName(rawName) ?: return@forEach
                     if (exportedNoteFiles.add(cleanName)) {
                         val file = noteAttachmentStorage.getFile(cleanName)
@@ -87,9 +124,13 @@ class ApkjBackupManager(
                         }
                     }
                 }
+                val pct = 30 + ((nIdx + 1) * 15 / totalNotes)
+                onProgress?.invoke(TransferPhase.PROCESSING, pct, "Preparing note attachments (${nIdx + 1}/$totalNotes)...")
             }
         }
 
+        checkCancelled(isCancelled)
+        onProgress?.invoke(TransferPhase.EXPORTING, 48, "Building manifest...")
         val activeCategories = normalizedPayload.categories.filter { it.deletedAt == null }
         val metaRecords = normalizedPayload.categorizationMetadata?.records.orEmpty()
         val manifest = ApkjManifest(
@@ -124,27 +165,65 @@ class ApkjBackupManager(
         )
         val manifestBytes = json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
 
+        val totalWriteBytes = (
+            manifestBytes.size.toLong() +
+                payloadBytes.size.toLong() +
+                stagedImages.sumOf { it.second.length() } +
+                stagedNoteAttachments.sumOf { it.second.length() }
+            ).coerceAtLeast(1L)
+        var writtenBytes = 0L
+
+        fun reportWriteProgress(detail: String) {
+            val pct = (50 + ((writtenBytes.toDouble() / totalWriteBytes.toDouble()) * 46.0).toInt()).coerceIn(50, 96)
+            onProgress?.invoke(TransferPhase.EXPORTING, pct, detail)
+        }
+
         ZipOutputStream(outputStream).use { zos ->
+            checkCancelled(isCancelled)
             zos.putNextEntry(ZipEntry(ApkjManifest.MANIFEST_ENTRY))
             zos.write(manifestBytes)
             zos.closeEntry()
+            writtenBytes += manifestBytes.size
+            reportWriteProgress("Writing manifest.json...")
 
+            checkCancelled(isCancelled)
             zos.putNextEntry(ZipEntry(ApkjManifest.PAYLOAD_ENTRY))
-            zos.write(payloadBytes)
+            ByteArrayInputStream(payloadBytes).use { bis ->
+                val base = writtenBytes
+                copyWithProgress(bis, zos, isCancelled) { delta ->
+                    writtenBytes = base + delta
+                    reportWriteProgress("Writing payload.json...")
+                }
+            }
             zos.closeEntry()
 
-            stagedImages.forEach { (archivePath, file) ->
+            stagedImages.forEachIndexed { idx, (archivePath, file) ->
+                checkCancelled(isCancelled)
                 zos.putNextEntry(ZipEntry(archivePath))
-                file.inputStream().use { it.copyTo(zos) }
+                val base = writtenBytes
+                file.inputStream().use { fis ->
+                    copyWithProgress(fis, zos, isCancelled) { delta ->
+                        writtenBytes = base + delta
+                        reportWriteProgress("Packing image ${idx + 1}/${stagedImages.size}...")
+                    }
+                }
                 zos.closeEntry()
             }
 
-            stagedNoteAttachments.forEach { (archivePath, file) ->
+            stagedNoteAttachments.forEachIndexed { idx, (archivePath, file) ->
+                checkCancelled(isCancelled)
                 zos.putNextEntry(ZipEntry(archivePath))
-                file.inputStream().use { it.copyTo(zos) }
+                val base = writtenBytes
+                file.inputStream().use { fis ->
+                    copyWithProgress(fis, zos, isCancelled) { delta ->
+                        writtenBytes = base + delta
+                        reportWriteProgress("Packing attachment ${idx + 1}/${stagedNoteAttachments.size}...")
+                    }
+                }
                 zos.closeEntry()
             }
         }
+        onProgress?.invoke(TransferPhase.FINALIZING, 98, "Finalizing .rush archive...")
         return manifest
     }
 
@@ -168,19 +247,31 @@ class ApkjBackupManager(
     fun readArchive(
         inputStream: InputStream,
         imageStorage: CardImageStorage? = null,
-        noteAttachmentStorage: NoteAttachmentStorage? = null
+        noteAttachmentStorage: NoteAttachmentStorage? = null,
+        onProgress: ((TransferPhase, Int, String) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null
     ): ApkjInspectResult {
         var manifestBytes: ByteArray? = null
         var payloadBytes: ByteArray? = null
         val actualAttachmentDigests = mutableMapOf<String, String>()
         var restoredAttachmentCount = 0
+        var entriesProcessed = 0
 
+        onProgress?.invoke(TransferPhase.READING, 10, "Unpacking .rush archive...")
         ZipInputStream(inputStream).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                checkCancelled(isCancelled)
+                entriesProcessed++
                 when {
-                    entry.name == ApkjManifest.MANIFEST_ENTRY -> manifestBytes = zis.readBytes()
-                    entry.name == ApkjManifest.PAYLOAD_ENTRY -> payloadBytes = zis.readBytes()
+                    entry.name == ApkjManifest.MANIFEST_ENTRY -> {
+                        manifestBytes = zis.readBytes()
+                        onProgress?.invoke(TransferPhase.PROCESSING, 22, "Read manifest.json...")
+                    }
+                    entry.name == ApkjManifest.PAYLOAD_ENTRY -> {
+                        payloadBytes = zis.readBytes()
+                        onProgress?.invoke(TransferPhase.PROCESSING, 45, "Read payload.json...")
+                    }
                     entry.name.startsWith("images/") -> {
                         val fileName = sanitizePortableName(entry.name.removePrefix("images/"))
                         if (fileName != null) {
@@ -193,6 +284,8 @@ class ApkjBackupManager(
                                 }
                             }
                         }
+                        val pct = (45 + (entriesProcessed * 2).coerceAtMost(30))
+                        onProgress?.invoke(TransferPhase.PROCESSING, pct, "Extracting media ($entriesProcessed entries)...")
                     }
                     entry.name.startsWith("note_attachments/") -> {
                         val fileName = sanitizePortableName(entry.name.removePrefix("note_attachments/"))
@@ -207,6 +300,8 @@ class ApkjBackupManager(
                                 restoredAttachmentCount++
                             }
                         }
+                        val pct = (45 + (entriesProcessed * 2).coerceAtMost(30))
+                        onProgress?.invoke(TransferPhase.PROCESSING, pct, "Extracting attachments ($entriesProcessed entries)...")
                     }
                 }
                 zis.closeEntry()
@@ -214,6 +309,8 @@ class ApkjBackupManager(
             }
         }
 
+        checkCancelled(isCancelled)
+        onProgress?.invoke(TransferPhase.PROCESSING, 78, "Verifying SHA-256 checksums...")
         val mBytes = manifestBytes ?: throw IllegalArgumentException("Invalid RUSH archive: missing manifest.json")
         val pBytes = payloadBytes ?: throw IllegalArgumentException("Invalid RUSH archive: missing payload.json")
 
@@ -233,6 +330,7 @@ class ApkjBackupManager(
 
         var missingAttachments = 0
         manifest.attachments.forEach { declared ->
+            checkCancelled(isCancelled)
             val actualHash = actualAttachmentDigests[declared.archivePath]
             if (actualHash == null) {
                 missingAttachments++
@@ -243,7 +341,9 @@ class ApkjBackupManager(
             }
         }
 
+        onProgress?.invoke(TransferPhase.PROCESSING, 92, "Decoding RUSH payload...")
         val payload = normalizePayload(json.decodeFromString<ApkjPayload>(pBytes.toString(Charsets.UTF_8)))
+        onProgress?.invoke(TransferPhase.FINALIZING, 100, "Archive verified.")
         return ApkjInspectResult(
             manifest = manifest,
             payload = payload,

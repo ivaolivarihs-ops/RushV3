@@ -220,11 +220,13 @@ class HierarchyCategorizerTest {
     }
 
     @Test
-    fun `auto-confirms valid existing categories and paginates hierarchy children in batches of 10`() {
+    fun `auto-confirms valid existing categories, paginates in batches of 20, sorts pinned first, and syncs persistent categories without duplicates`() {
+        assertEquals(20, AnalyticsEngine.HIERARCHY_BATCH_SIZE)
         val catBsn = com.rush.flashcards.data.local.entity.CategoryEntity(
             id = "cat_bsn",
             name = "BSN",
-            level = com.rush.flashcards.data.local.entity.CategoryLevel.PROGRAM
+            level = com.rush.flashcards.data.local.entity.CategoryLevel.PROGRAM,
+            isPinned = true
         )
         val course = DeckEntity(
             id = "d_course",
@@ -233,14 +235,15 @@ class HierarchyCategorizerTest {
             categoryId = "cat_bsn",
             isMainDeck = true
         )
-        val topics = (1..25).map { idx ->
+        val topics = (1..45).map { idx ->
             DeckEntity(
                 id = "d_topic_$idx",
                 title = "Respiratory Unit $idx",
                 parentDeckId = "d_course",
                 programCategoryId = "cat_bsn",
                 categoryId = "cat_bsn",
-                sortOrder = idx
+                sortOrder = idx,
+                isPinned = idx == 45
             )
         }
         val decks = listOf(course) + topics
@@ -250,33 +253,82 @@ class HierarchyCategorizerTest {
         assertEquals(HierarchyCategorizer.SOURCE_CONFIRMED, meta.records["d_course"]?.source)
         assertNotNull(meta.records["d_course"]?.confirmedAt)
 
+        // Persistent auto-category sync creates Course/Topics cleanly and is idempotent
+        val syncPlan1 = HierarchyCategorizer.computeAutoCategorySyncPlan(
+            decks = decks,
+            cards = emptyList(),
+            categories = listOf(catBsn),
+            existingMetadata = meta
+        )
+        assertTrue(syncPlan1.categoriesToInsert.any {
+            it.level == com.rush.flashcards.data.local.entity.CategoryLevel.COURSE &&
+                it.name == "Medical-Surgical Nursing" &&
+                it.parentCategoryId == "cat_bsn"
+        })
+        val mergedCats = listOf(catBsn) + syncPlan1.categoriesToInsert
+        val updatedById = syncPlan1.decksToUpdate.associateBy { it.id }
+        val mergedDecks = decks.map { updatedById[it.id] ?: it }
+        val syncPlan2 = HierarchyCategorizer.computeAutoCategorySyncPlan(
+            decks = mergedDecks,
+            cards = emptyList(),
+            categories = mergedCats,
+            existingMetadata = syncPlan1.updatedMetadata
+        )
+        assertTrue(syncPlan2.categoriesToInsert.isEmpty())
+        assertTrue(syncPlan2.decksToUpdate.isEmpty())
+
         val dashboard = AnalyticsEngine.buildDashboard(
             decks = decks,
             cards = emptyList(),
             history = emptyList(),
+            categories = listOf(catBsn),
             today = LocalDate.of(2025, 6, 15),
             zoneId = ZoneId.of("UTC"),
             categorizationMetadata = meta
         )
         assertEquals(1, dashboard.hierarchyTree.size) // BSN root
         val bsnNode = dashboard.hierarchyTree.first()
+        assertTrue(bsnNode.isPinned)
         assertTrue(bsnNode.children.isEmpty()) // Eager tree stays lightweight
 
-        val coursesBatch = AnalyticsEngine.computeHierarchyChildren(dashboard.hierarchyIndex, bsnNode.id, 0, 10)
+        val coursesBatch = AnalyticsEngine.computeHierarchyChildren(
+            dashboard.hierarchyIndex,
+            bsnNode.id,
+            0,
+            AnalyticsEngine.HIERARCHY_BATCH_SIZE
+        )
         assertEquals(1, coursesBatch.items.size)
         val courseNode = coursesBatch.items.first()
-        assertEquals(25, courseNode.childCount)
+        assertEquals(45, courseNode.childCount)
 
-        val batch1 = AnalyticsEngine.computeHierarchyChildren(dashboard.hierarchyIndex, courseNode.id, 0, 10)
-        assertEquals(10, batch1.items.size)
-        assertEquals(25, batch1.totalCount)
+        val batch1 = AnalyticsEngine.computeHierarchyChildren(
+            dashboard.hierarchyIndex,
+            courseNode.id,
+            0,
+            AnalyticsEngine.HIERARCHY_BATCH_SIZE
+        )
+        assertEquals(20, batch1.items.size)
+        assertEquals(45, batch1.totalCount)
         assertTrue(batch1.hasMore)
+        // Pinned 45th deck sorts first
+        assertEquals("Respiratory Unit 45", batch1.items.first().name)
+        assertTrue(batch1.items.first().isPinned)
 
-        val batch2 = AnalyticsEngine.computeHierarchyChildren(dashboard.hierarchyIndex, courseNode.id, 10, 10)
-        assertEquals(10, batch2.items.size)
+        val batch2 = AnalyticsEngine.computeHierarchyChildren(
+            dashboard.hierarchyIndex,
+            courseNode.id,
+            20,
+            AnalyticsEngine.HIERARCHY_BATCH_SIZE
+        )
+        assertEquals(20, batch2.items.size)
         assertTrue(batch2.hasMore)
 
-        val batch3 = AnalyticsEngine.computeHierarchyChildren(dashboard.hierarchyIndex, courseNode.id, 20, 10)
+        val batch3 = AnalyticsEngine.computeHierarchyChildren(
+            dashboard.hierarchyIndex,
+            courseNode.id,
+            40,
+            AnalyticsEngine.HIERARCHY_BATCH_SIZE
+        )
         assertEquals(5, batch3.items.size)
         assertFalse(batch3.hasMore)
     }

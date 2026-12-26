@@ -3,6 +3,32 @@ package com.rush.flashcards.data.backup
 import com.rush.flashcards.data.local.entity.*
 import kotlinx.serialization.Serializable
 
+enum class TransferPhase(val label: String) {
+    IDLE("Idle"),
+    READING("Reading"),
+    PROCESSING("Processing"),
+    IMPORTING("Importing"),
+    EXPORTING("Exporting"),
+    FINALIZING("Finalizing"),
+    COMPLETED("Completed"),
+    FAILED("Failed"),
+    CANCELLED("Cancelled")
+}
+
+data class TransferProgressState(
+    val phase: TransferPhase = TransferPhase.IDLE,
+    val percent: Int = 0,
+    val detail: String = "",
+    val errorMessage: String? = null
+) {
+    val isActive: Boolean
+        get() = phase == TransferPhase.READING ||
+            phase == TransferPhase.PROCESSING ||
+            phase == TransferPhase.IMPORTING ||
+            phase == TransferPhase.EXPORTING ||
+            phase == TransferPhase.FINALIZING
+}
+
 @Serializable
 data class RushAttachmentDigest(
     val archivePath: String,

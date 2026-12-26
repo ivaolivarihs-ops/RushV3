@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.*
@@ -108,7 +109,10 @@ fun LearningHistoryScreen(
     onResetDeckHierarchy: (String) -> Unit = {},
     onRedetectHierarchies: () -> Unit = {},
     hierarchyChildrenByParent: Map<String, HierarchyChildrenBatch> = emptyMap(),
-    onLoadHierarchyChildren: (String, Boolean) -> Unit = { _, _ -> }
+    onLoadHierarchyChildren: (String, Boolean) -> Unit = { _, _ -> },
+    onCollapseHierarchyChildren: (String) -> Unit = {},
+    onTogglePinDeck: (String, Boolean) -> Unit = { _, _ -> },
+    onTogglePinCategory: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     LaunchedEffect(Unit) {
         onRequestRefreshDashboard()
@@ -662,7 +666,7 @@ fun LearningHistoryScreen(
             }
         }
 
-        // Collapsible & Lazy-Loaded 5-Level Hierarchical Analytics (max 10 items per batch)
+        // Collapsible & Lazy-Loaded 5-Level Hierarchical Analytics (20 items initially, +20 with Show More)
         if (dashboard.hierarchyTree.isNotEmpty()) {
             item(key = "hierarchy_section_header") {
                 HierarchicalAnalyticsSectionHeader(
@@ -705,14 +709,24 @@ fun LearningHistoryScreen(
                                     }
                                 },
                                 onOpenDeck = onOpenDeck,
-                                onEditDeckHierarchy = { editingHierarchyDeckId = it }
+                                onEditDeckHierarchy = { editingHierarchyDeckId = it },
+                                onTogglePin = {
+                                    val did = row.node.primaryDeckId
+                                    val cid = row.node.categoryId
+                                    if (did != null) {
+                                        onTogglePinDeck(did, row.node.isPinned)
+                                    } else if (cid != null) {
+                                        onTogglePinCategory(cid, row.node.isPinned)
+                                    }
+                                }
                             )
                         }
                         is HierarchyFlatRow.LoadMoreRow -> {
-                            Box(
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = (row.depth * 14).dp)
+                                    .padding(start = (row.depth.coerceAtMost(4) * 14).dp)
                             ) {
                                 OutlinedButton(
                                     onClick = {
@@ -723,11 +737,65 @@ fun LearningHistoryScreen(
                                         }
                                     },
                                     shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ExpandMore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "Show More (+${row.remainingCount.coerceAtMost(AnalyticsEngine.HIERARCHY_BATCH_SIZE)} • ${row.remainingCount} left)",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                                if (row.canShowLess) {
+                                    TextButton(
+                                        onClick = {
+                                            if (row.parentId == null) {
+                                                visibleHierarchyRootCount = AnalyticsEngine.HIERARCHY_BATCH_SIZE
+                                            } else {
+                                                onCollapseHierarchyChildren(row.parentId)
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ExpandLess,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(2.dp))
+                                        Text("Show Less", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                        is HierarchyFlatRow.ShowLessRow -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = (row.depth.coerceAtMost(4) * 14).dp)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        if (row.parentId == null) {
+                                            visibleHierarchyRootCount = AnalyticsEngine.HIERARCHY_BATCH_SIZE
+                                        } else {
+                                            onCollapseHierarchyChildren(row.parentId)
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ExpandLess,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = "Load ${row.remainingCount.coerceAtMost(AnalyticsEngine.HIERARCHY_BATCH_SIZE)} more (${row.remainingCount} remaining)",
-                                        style = MaterialTheme.typography.labelMedium
+                                        text = "Show Less (showing ${row.loadedCount})",
+                                        style = MaterialTheme.typography.labelSmall
                                     )
                                 }
                             }
@@ -738,7 +806,7 @@ fun LearningHistoryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = (row.depth * 14 + 8).dp, top = 4.dp, bottom = 4.dp)
+                                    .padding(start = (row.depth.coerceAtMost(4) * 14 + 8).dp, top = 4.dp, bottom = 4.dp)
                             ) {
                                 CircularProgressIndicator(
                                     strokeWidth = 2.dp,
@@ -2102,8 +2170,15 @@ private sealed class HierarchyFlatRow(val rowKey: String, val depth: Int) {
     class LoadMoreRow(
         val parentId: String?,
         val remainingCount: Int,
+        val canShowLess: Boolean,
         depth: Int
     ) : HierarchyFlatRow("hmore_${parentId ?: "root"}_$depth", depth)
+
+    class ShowLessRow(
+        val parentId: String?,
+        val loadedCount: Int,
+        depth: Int
+    ) : HierarchyFlatRow("hless_${parentId ?: "root"}_$depth", depth)
 
     class LoadingChildrenRow(
         val parentId: String,
@@ -2131,8 +2206,11 @@ private fun buildVisibleHierarchyRows(
                     appendNode(child, depth + 1, visited)
                 }
                 val remaining = (batch.totalCount - batch.items.size).coerceAtLeast(0)
+                val canShowLess = batch.items.size > AnalyticsEngine.HIERARCHY_BATCH_SIZE
                 if (remaining > 0) {
-                    out.add(HierarchyFlatRow.LoadMoreRow(node.id, remaining, depth + 1))
+                    out.add(HierarchyFlatRow.LoadMoreRow(node.id, remaining, canShowLess, depth + 1))
+                } else if (canShowLess) {
+                    out.add(HierarchyFlatRow.ShowLessRow(node.id, batch.items.size, depth + 1))
                 }
             }
         }
@@ -2146,8 +2224,11 @@ private fun buildVisibleHierarchyRows(
         appendNode(root, 0, visited)
     }
     val remainingRoots = (roots.size - visibleRoots.size).coerceAtLeast(0)
+    val canShowLessRoots = visibleRoots.size > AnalyticsEngine.HIERARCHY_BATCH_SIZE
     if (remainingRoots > 0) {
-        out.add(HierarchyFlatRow.LoadMoreRow(null, remainingRoots, 0))
+        out.add(HierarchyFlatRow.LoadMoreRow(null, remainingRoots, canShowLessRoots, 0))
+    } else if (canShowLessRoots) {
+        out.add(HierarchyFlatRow.ShowLessRow(null, visibleRoots.size, 0))
     }
     return out
 }
@@ -2233,146 +2314,185 @@ private fun HierarchicalAnalyticsTreeRow(
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onOpenDeck: (String) -> Unit,
-    onEditDeckHierarchy: (String) -> Unit
+    onEditDeckHierarchy: (String) -> Unit,
+    onTogglePin: () -> Unit = {}
 ) {
     val primaryColor = coverageHealthColor(node.masteryPercent)
     val indentDp = (depth.coerceAtMost(4) * 14).dp
     val hasChildren = node.childCount > 0
+    val canPin = node.primaryDeckId != null || node.categoryId != null
     val sign = if (node.improvementDelta > 0) "+" else ""
 
-    RushGlassSubSurface(
-        shape = RoundedCornerShape(14.dp),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = indentDp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onToggleExpand)
     ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        if (depth > 0) {
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .height(64.dp)
+                    .align(Alignment.CenterVertically)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        RushGlassSubSurface(
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onToggleExpand)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    imageVector = if (hasChildren) {
-                        if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore
-                    } else {
-                        Icons.Rounded.ChevronRight
-                    },
-                    contentDescription = if (hasChildren) {
-                        if (isExpanded) "Collapse ${node.name}" else "Expand ${node.name}"
-                    } else {
-                        "Open ${node.name}"
-                    },
-                    tint = if (hasChildren) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = node.level.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = if (hasChildren) {
-                                "• ${node.childCount} sub • ${node.totalCards} cards"
-                            } else {
-                                "• ${node.totalCards} cards"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    AdaptiveFitText(
-                        text = node.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxFontSize = 14.sp,
-                        minFontSize = 10.5.sp,
-                        maxLines = 2,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "${node.masteryPercent}%",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryColor
-                    )
-                    Text(
-                        text = "Mastery",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            LinearProgressIndicator(
-                progress = { (node.masteryPercent / 100f).coerceIn(0f, 1f) },
-                color = primaryColor,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(99.dp))
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
-                AdaptiveFitText(
-                    text = "Acc ${node.accuracyPercent}% • Ret ${node.retentionPercent}% • Cov ${node.coveragePercent}% • $sign${node.improvementDelta}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    maxFontSize = 10.5.sp,
-                    minFontSize = 8.5.sp,
-                    maxLines = 1,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = if (hasChildren) {
+                            if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore
+                        } else {
+                            Icons.Rounded.ChevronRight
+                        },
+                        contentDescription = if (hasChildren) {
+                            if (isExpanded) "Collapse ${node.name}" else "Expand ${node.name}"
+                        } else {
+                            "Open ${node.name}"
+                        },
+                        tint = if (hasChildren) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    node.primaryDeckId?.let { did ->
-                        IconButton(
-                            onClick = { onEditDeckHierarchy(did) },
-                            modifier = Modifier.size(26.dp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Edit category & hierarchy",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp)
+                            if (node.isPinned) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = "Pinned",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                            Text(
+                                text = node.level.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (hasChildren) {
+                                    "• ${node.childCount} sub • ${node.totalCards} cards"
+                                } else {
+                                    "• ${node.totalCards} cards"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(
-                            onClick = { onOpenDeck(did) },
-                            modifier = Modifier.size(26.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.OpenInNew,
-                                contentDescription = "Open deck",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
+                        AdaptiveFitText(
+                            text = node.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxFontSize = 14.sp,
+                            minFontSize = 10.5.sp,
+                            maxLines = 2,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "${node.masteryPercent}%",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryColor
+                        )
+                        Text(
+                            text = "Mastery",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                LinearProgressIndicator(
+                    progress = { (node.masteryPercent / 100f).coerceIn(0f, 1f) },
+                    color = primaryColor,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AdaptiveFitText(
+                        text = "Acc ${node.accuracyPercent}% • Ret ${node.retentionPercent}% • Cov ${node.coveragePercent}% • $sign${node.improvementDelta}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxFontSize = 10.5.sp,
+                        minFontSize = 8.5.sp,
+                        maxLines = 1,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (canPin) {
+                            IconButton(
+                                onClick = onTogglePin,
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = if (node.isPinned) "Unpin ${node.name}" else "Pin ${node.name}",
+                                    tint = if (node.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                        node.primaryDeckId?.let { did ->
+                            IconButton(
+                                onClick = { onEditDeckHierarchy(did) },
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Edit category & hierarchy",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onOpenDeck(did) },
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInNew,
+                                    contentDescription = "Open deck",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }

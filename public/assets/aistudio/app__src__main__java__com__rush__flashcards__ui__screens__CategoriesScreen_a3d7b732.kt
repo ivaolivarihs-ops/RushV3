@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,6 +40,12 @@ import com.rush.flashcards.ui.components.RushModernCard
 import com.rush.flashcards.ui.guide.guideTarget
 import com.rush.flashcards.ui.components.RushDialog
 
+private enum class CategoriesSectionTab(val label: String, val level: CategoryLevel) {
+    PROGRAMS("Programs", CategoryLevel.PROGRAM),
+    COURSES("Courses", CategoryLevel.COURSE),
+    TOPICS("Topics", CategoryLevel.TOPIC)
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CategoriesScreen(
@@ -53,6 +60,8 @@ fun CategoriesScreen(
     onOpenDeck: (String) -> Unit,
     onStudyDeck: (String) -> Unit,
     onToggleFavorite: (String, Boolean) -> Unit,
+    onTogglePinCategory: ((String, Boolean) -> Unit)? = null,
+    onTogglePinDeck: ((String, Boolean) -> Unit)? = null,
     isMoveModeActive: Boolean = false,
     blockedDeckIds: Set<String> = emptySet(),
     onStartMoveDecks: ((Set<String>) -> Unit)? = null,
@@ -64,10 +73,17 @@ fun CategoriesScreen(
     var menuCategoryId by remember { mutableStateOf<String?>(null) }
     var searchInput by remember { mutableStateOf("") }
     var debouncedQuery by remember { mutableStateOf("") }
-    var selectedLevelFilter by remember { mutableStateOf<CategoryLevel?>(null) }
+    // Default selected section is Programs per unified 3-section Categories structure
+    var selectedSection by remember { mutableStateOf(CategoriesSectionTab.PROGRAMS) }
     var selectedDeckIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
     val categoriesById = remember(categories) { categories.associateBy { it.id } }
+
+    val categoryComparator = remember {
+        compareByDescending<CategoryEntity> { it.isPinned }
+            .thenBy { it.sortOrder }
+            .thenBy { it.name.lowercase() }
+    }
 
     LaunchedEffect(isMoveModeActive, selectedCategoryId) {
         if (isMoveModeActive || selectedCategoryId == null) {
@@ -79,15 +95,76 @@ fun CategoriesScreen(
         delay(200)
         debouncedQuery = searchInput.trim()
     }
-    val visibleCategories = remember(categories, debouncedQuery, selectedLevelFilter) {
-        categories.filter { cat ->
-            val levelMatches = selectedLevelFilter == null || cat.level == selectedLevelFilter
-            val queryMatches = debouncedQuery.isBlank() || cat.name.contains(debouncedQuery, ignoreCase = true)
-            levelMatches && queryMatches
+
+    val programCategories = remember(categories, debouncedQuery) {
+        categories
+            .filter {
+                it.level == CategoryLevel.PROGRAM &&
+                    (debouncedQuery.isBlank() || it.name.contains(debouncedQuery, ignoreCase = true))
+            }
+            .sortedWith(categoryComparator)
+    }
+
+    val courseCategories = remember(categories, debouncedQuery, categoriesById) {
+        categories
+            .filter { cat ->
+                cat.level == CategoryLevel.COURSE &&
+                    (debouncedQuery.isBlank() ||
+                        cat.name.contains(debouncedQuery, ignoreCase = true) ||
+                        (cat.parentCategoryId?.let { categoriesById[it]?.name }
+                            ?.contains(debouncedQuery, ignoreCase = true) == true))
+            }
+            .sortedWith(categoryComparator)
+    }
+
+    // Group Topics (and legacy GENERAL categories safely) beneath their parent Course
+    val groupedTopics = remember(categories, debouncedQuery, categoriesById) {
+        val topicItems = categories.filter { cat ->
+            (cat.level == CategoryLevel.TOPIC || cat.level == CategoryLevel.GENERAL) &&
+                (debouncedQuery.isBlank() ||
+                    cat.name.contains(debouncedQuery, ignoreCase = true) ||
+                    (cat.parentCategoryId?.let { categoriesById[it]?.name }
+                        ?.contains(debouncedQuery, ignoreCase = true) == true))
         }
+        val byParentCourse = LinkedHashMap<String?, MutableList<CategoryEntity>>()
+        topicItems.forEach { topic ->
+            val parent = topic.parentCategoryId?.let { categoriesById[it] }
+            val key = if (parent != null && parent.level == CategoryLevel.COURSE) parent.id else null
+            byParentCourse.getOrPut(key) { mutableListOf() }.add(topic)
+        }
+        byParentCourse.entries
+            .map { (courseId, list) ->
+                val course = courseId?.let { categoriesById[it] }
+                Triple(
+                    course,
+                    course?.name ?: "General / Unassigned",
+                    list.sortedWith(categoryComparator)
+                )
+            }
+            .sortedWith(
+                compareByDescending<Triple<CategoryEntity?, String, List<CategoryEntity>>> { it.first?.isPinned == true }
+                    .thenByDescending { it.third.any { t -> t.isPinned } }
+                    .thenBy { it.first == null }
+                    .thenBy { it.second.lowercase() }
+            )
+    }
+
+    val totalProgramsCount = remember(categories) { categories.count { it.level == CategoryLevel.PROGRAM } }
+    val totalCoursesCount = remember(categories) { categories.count { it.level == CategoryLevel.COURSE } }
+    val totalTopicsCount = remember(categories) {
+        categories.count { it.level == CategoryLevel.TOPIC || it.level == CategoryLevel.GENERAL }
+    }
+
+    val sortedCategoryDecks = remember(selectedCategoryDecks) {
+        selectedCategoryDecks.sortedWith(
+            compareByDescending<DeckWithStats> { it.deck.isPinned }
+                .thenByDescending { it.deck.isFavorite }
+                .thenBy { it.deck.sortOrder }
+                .thenBy { it.deck.title.lowercase() }
+        )
     }
     val isDeckSelectionMode = !isMoveModeActive && selectedCategoryId != null && selectedDeckIds.isNotEmpty()
-    val catDeckRows = remember(selectedCategoryDecks) { selectedCategoryDecks.chunked(2) }
+    val catDeckRows = remember(sortedCategoryDecks) { sortedCategoryDecks.chunked(2) }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -161,20 +238,44 @@ fun CategoriesScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("All Major Categories")
+                            Text("All Categories")
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                activeCat?.name ?: "Category",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    activeCat?.name ?: "Category",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                activeCat?.let { cat ->
+                                    val parentName = cat.parentCategoryId?.let { categoriesById[it]?.name }
+                                    val lvl = when (cat.level) {
+                                        CategoryLevel.PROGRAM -> "Program"
+                                        CategoryLevel.COURSE -> "Course"
+                                        CategoryLevel.TOPIC -> "Topic"
+                                        CategoryLevel.GENERAL -> "General"
+                                    }
+                                    Text(
+                                        text = if (!parentName.isNullOrBlank()) "$lvl • Under $parentName" else lvl,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             if (activeCat != null && !isMoveModeActive) {
+                                if (onTogglePinCategory != null) {
+                                    IconButton(onClick = { onTogglePinCategory(activeCat.id, activeCat.isPinned) }) {
+                                        Icon(
+                                            Icons.Rounded.PushPin,
+                                            contentDescription = if (activeCat.isPinned) "Unpin Category" else "Pin Category",
+                                            tint = if (activeCat.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                                 IconButton(onClick = { renameTarget = activeCat }) {
                                     Icon(
                                         Icons.Rounded.Edit,
@@ -192,56 +293,79 @@ fun CategoriesScreen(
                             }
                         }
                     }
-                    items(
-                        count = catDeckRows.size,
-                        key = { rowIdx -> catDeckRows[rowIdx].joinToString("_") { it.deck.id } }
-                    ) { rowIdx ->
-                        val rowItems = catDeckRows[rowIdx]
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            rowItems.forEach { deck ->
-                                val isSelected = deck.deck.id in selectedDeckIds
-                                val isBlocked = isMoveModeActive && deck.deck.id in blockedDeckIds
-                                MainDeckGridTile(
-                                    item = deck,
-                                    onOpenDeck = {
-                                        if (isDeckSelectionMode) {
-                                            selectedDeckIds = if (isSelected) selectedDeckIds - deck.deck.id else selectedDeckIds + deck.deck.id
-                                        } else {
-                                            onOpenDeck(deck.deck.id)
-                                        }
-                                    },
-                                    onStudyDeck = { onStudyDeck(deck.deck.id) },
-                                    onToggleFavorite = { onToggleFavorite(deck.deck.id, deck.deck.isFavorite) },
-                                    onMoveDeck = if (!isMoveModeActive && onStartMoveDecks != null) {
-                                        { onStartMoveDecks(setOf(deck.deck.id)) }
-                                    } else null,
-                                    isSelectionMode = isDeckSelectionMode,
-                                    isSelected = isSelected,
-                                    isMoveBlocked = isBlocked,
-                                    onLongPress = if (isMoveModeActive) null else {
-                                        { selectedDeckIds = if (isSelected) selectedDeckIds - deck.deck.id else selectedDeckIds + deck.deck.id }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
+                    if (catDeckRows.isEmpty()) {
+                        item {
+                            RushModernCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(18.dp)) {
+                                    Text(
+                                        "No decks in this category yet",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        "Assign a deck to this category or import decks to see them here.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                            if (rowItems.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
+                        }
+                    } else {
+                        items(
+                            count = catDeckRows.size,
+                            key = { rowIdx -> catDeckRows[rowIdx].joinToString("_") { it.deck.id } }
+                        ) { rowIdx ->
+                            val rowItems = catDeckRows[rowIdx]
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                rowItems.forEach { deck ->
+                                    val isSelected = deck.deck.id in selectedDeckIds
+                                    val isBlocked = isMoveModeActive && deck.deck.id in blockedDeckIds
+                                    MainDeckGridTile(
+                                        item = deck,
+                                        onOpenDeck = {
+                                            if (isDeckSelectionMode) {
+                                                selectedDeckIds = if (isSelected) selectedDeckIds - deck.deck.id else selectedDeckIds + deck.deck.id
+                                            } else {
+                                                onOpenDeck(deck.deck.id)
+                                            }
+                                        },
+                                        onStudyDeck = { onStudyDeck(deck.deck.id) },
+                                        onToggleFavorite = { onToggleFavorite(deck.deck.id, deck.deck.isFavorite) },
+                                        onTogglePin = onTogglePinDeck?.let { handler ->
+                                            { handler(deck.deck.id, deck.deck.isPinned) }
+                                        },
+                                        onMoveDeck = if (!isMoveModeActive && onStartMoveDecks != null) {
+                                            { onStartMoveDecks(setOf(deck.deck.id)) }
+                                        } else null,
+                                        isSelectionMode = isDeckSelectionMode,
+                                        isSelected = isSelected,
+                                        isMoveBlocked = isBlocked,
+                                        onLongPress = if (isMoveModeActive) null else {
+                                            { selectedDeckIds = if (isSelected) selectedDeckIds - deck.deck.id else selectedDeckIds + deck.deck.id }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (rowItems.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
                 } else {
                     item {
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.guideTarget(GuideTargets.CATEGORIES_SECTION)
                         ) {
                             OutlinedTextField(
                                 value = searchInput,
                                 onValueChange = { searchInput = it },
-                                placeholder = { Text("Search categories...") },
+                                placeholder = { Text("Search ${selectedSection.label.lowercase()}...") },
                                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
@@ -252,101 +376,138 @@ fun CategoriesScreen(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                             ) {
                                 FilterChip(
-                                    selected = selectedLevelFilter == null,
-                                    onClick = { selectedLevelFilter = null },
-                                    label = { Text("All") }
+                                    selected = selectedSection == CategoriesSectionTab.PROGRAMS,
+                                    onClick = { selectedSection = CategoriesSectionTab.PROGRAMS },
+                                    label = { Text("Programs ($totalProgramsCount)") }
                                 )
                                 FilterChip(
-                                    selected = selectedLevelFilter == CategoryLevel.PROGRAM,
-                                    onClick = { selectedLevelFilter = CategoryLevel.PROGRAM },
-                                    label = { Text("Programs") }
+                                    selected = selectedSection == CategoriesSectionTab.COURSES,
+                                    onClick = { selectedSection = CategoriesSectionTab.COURSES },
+                                    label = { Text("Courses ($totalCoursesCount)") }
                                 )
                                 FilterChip(
-                                    selected = selectedLevelFilter == CategoryLevel.COURSE,
-                                    onClick = { selectedLevelFilter = CategoryLevel.COURSE },
-                                    label = { Text("Courses") }
-                                )
-                                FilterChip(
-                                    selected = selectedLevelFilter == CategoryLevel.TOPIC,
-                                    onClick = { selectedLevelFilter = CategoryLevel.TOPIC },
-                                    label = { Text("Topics") }
+                                    selected = selectedSection == CategoriesSectionTab.TOPICS,
+                                    onClick = { selectedSection = CategoriesSectionTab.TOPICS },
+                                    label = { Text("Topics ($totalTopicsCount)") }
                                 )
                             }
                         }
                     }
-                    items(visibleCategories, key = { it.id }) { cat ->
-                        val cardShape = RoundedCornerShape(18.dp)
-                        val levelLabel = when (cat.level) {
-                            CategoryLevel.PROGRAM -> "Program"
-                            CategoryLevel.COURSE -> "Course / Subject"
-                            CategoryLevel.TOPIC -> "Topic"
-                            CategoryLevel.GENERAL -> "Category"
-                        }
-                        val parentName = cat.parentCategoryId?.let { categoriesById[it]?.name }
-                        RushModernCard(
-                            shape = cardShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(cardShape)
-                                .combinedClickable(
-                                    onClick = { onSelectCategory(cat.id) },
-                                    onLongClick = { if (!isMoveModeActive) menuCategoryId = cat.id }
-                                )
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp).fillMaxWidth()
-                            ) {
-                                Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        cat.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = if (!parentName.isNullOrBlank()) "$levelLabel • Under $parentName" else levelLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+
+                    when (selectedSection) {
+                        CategoriesSectionTab.PROGRAMS -> {
+                            if (programCategories.isEmpty()) {
+                                item(key = "empty_programs") {
+                                    EmptyCategorySectionCard(
+                                        title = "No Programs yet",
+                                        subtitle = "Auto-detected or manually created Programs appear here."
                                     )
                                 }
-                                if (!isMoveModeActive) {
-                                    Box {
-                                        IconButton(onClick = { menuCategoryId = cat.id }) {
-                                            Icon(
-                                                Icons.Rounded.MoreVert,
-                                                contentDescription = "Category Options",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = menuCategoryId == cat.id,
-                                            onDismissRequest = { menuCategoryId = null }
+                            } else {
+                                items(programCategories, key = { it.id }) { cat ->
+                                    CategoryRowCard(
+                                        cat = cat,
+                                        subtitle = "Program",
+                                        isMoveModeActive = isMoveModeActive,
+                                        isMenuOpen = menuCategoryId == cat.id,
+                                        onClick = { onSelectCategory(cat.id) },
+                                        onOpenMenu = { menuCategoryId = cat.id },
+                                        onDismissMenu = { menuCategoryId = null },
+                                        onTogglePin = onTogglePinCategory?.let { h -> { h(cat.id, cat.isPinned) } },
+                                        onRename = { renameTarget = cat },
+                                        onDelete = { deleteTarget = cat }
+                                    )
+                                }
+                            }
+                        }
+
+                        CategoriesSectionTab.COURSES -> {
+                            if (courseCategories.isEmpty()) {
+                                item(key = "empty_courses") {
+                                    EmptyCategorySectionCard(
+                                        title = "No Courses yet",
+                                        subtitle = "Auto-detected or manually created Courses appear here."
+                                    )
+                                }
+                            } else {
+                                items(courseCategories, key = { it.id }) { cat ->
+                                    val parentName = cat.parentCategoryId?.let { categoriesById[it]?.name }
+                                    CategoryRowCard(
+                                        cat = cat,
+                                        subtitle = if (!parentName.isNullOrBlank()) "Course • Under $parentName" else "Course",
+                                        isMoveModeActive = isMoveModeActive,
+                                        isMenuOpen = menuCategoryId == cat.id,
+                                        onClick = { onSelectCategory(cat.id) },
+                                        onOpenMenu = { menuCategoryId = cat.id },
+                                        onDismissMenu = { menuCategoryId = null },
+                                        onTogglePin = onTogglePinCategory?.let { h -> { h(cat.id, cat.isPinned) } },
+                                        onRename = { renameTarget = cat },
+                                        onDelete = { deleteTarget = cat }
+                                    )
+                                }
+                            }
+                        }
+
+                        CategoriesSectionTab.TOPICS -> {
+                            if (groupedTopics.isEmpty()) {
+                                item(key = "empty_topics") {
+                                    EmptyCategorySectionCard(
+                                        title = "No Topics yet",
+                                        subtitle = "Topics are automatically grouped under their parent Course here."
+                                    )
+                                }
+                            } else {
+                                groupedTopics.forEach { (parentCourse, groupLabel, topicsInGroup) ->
+                                    item(key = "topic_group_header_${parentCourse?.id ?: "unassigned"}") {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 6.dp, bottom = 2.dp)
                                         ) {
-                                            DropdownMenuItem(
-                                                text = { Text("Rename Category") },
-                                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                                                onClick = {
-                                                    menuCategoryId = null
-                                                    renameTarget = cat
-                                                }
+                                            if (parentCourse?.isPinned == true) {
+                                                Icon(
+                                                    Icons.Rounded.PushPin,
+                                                    contentDescription = "Pinned Course",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = groupLabel,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.weight(1f)
                                             )
-                                            DropdownMenuItem(
-                                                text = { Text("Delete Category", color = MaterialTheme.colorScheme.error) },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        Icons.Rounded.Delete,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.error
-                                                    )
-                                                },
-                                                onClick = {
-                                                    menuCategoryId = null
-                                                    deleteTarget = cat
-                                                }
+                                            Text(
+                                                text = "${topicsInGroup.size}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+                                    }
+                                    items(topicsInGroup, key = { it.id }) { cat ->
+                                        val subtitle = if (parentCourse != null) {
+                                            "Topic • ${parentCourse.name}"
+                                        } else if (cat.level == CategoryLevel.GENERAL) {
+                                            "General"
+                                        } else {
+                                            "Topic • Unassigned"
+                                        }
+                                        CategoryRowCard(
+                                            cat = cat,
+                                            subtitle = subtitle,
+                                            isMoveModeActive = isMoveModeActive,
+                                            isMenuOpen = menuCategoryId == cat.id,
+                                            onClick = { onSelectCategory(cat.id) },
+                                            onOpenMenu = { menuCategoryId = cat.id },
+                                            onDismissMenu = { menuCategoryId = null },
+                                            onTogglePin = onTogglePinCategory?.let { h -> { h(cat.id, cat.isPinned) } },
+                                            onRename = { renameTarget = cat },
+                                            onDelete = { deleteTarget = cat }
+                                        )
                                     }
                                 }
                             }
@@ -378,12 +539,12 @@ fun CategoriesScreen(
 
     if (showCreate) {
         var name by remember { mutableStateOf("") }
-        var selectedLevel by remember { mutableStateOf(CategoryLevel.PROGRAM) }
+        var selectedLevel by remember(selectedSection) { mutableStateOf(selectedSection.level) }
         var selectedParentId by remember { mutableStateOf<String?>(null) }
         val eligibleParents = remember(categories, selectedLevel) {
             when (selectedLevel) {
-                CategoryLevel.COURSE -> categories.filter { it.level == CategoryLevel.PROGRAM }
-                CategoryLevel.TOPIC -> categories.filter { it.level == CategoryLevel.COURSE }
+                CategoryLevel.COURSE -> categories.filter { it.level == CategoryLevel.PROGRAM }.sortedWith(categoryComparator)
+                CategoryLevel.TOPIC -> categories.filter { it.level == CategoryLevel.COURSE }.sortedWith(categoryComparator)
                 else -> emptyList()
             }
         }
@@ -405,8 +566,7 @@ fun CategoriesScreen(
                         listOf(
                             CategoryLevel.PROGRAM to "Program",
                             CategoryLevel.COURSE to "Course",
-                            CategoryLevel.TOPIC to "Topic",
-                            CategoryLevel.GENERAL to "General"
+                            CategoryLevel.TOPIC to "Topic"
                         ).forEach { (lvl, lbl) ->
                             FilterChip(
                                 selected = selectedLevel == lvl,
@@ -420,7 +580,7 @@ fun CategoriesScreen(
                     }
                     if (eligibleParents.isNotEmpty()) {
                         Text(
-                            text = if (selectedLevel == CategoryLevel.COURSE) "Parent Program (optional)" else "Parent Course / Subject (optional)",
+                            text = if (selectedLevel == CategoryLevel.COURSE) "Parent Program (optional)" else "Parent Course (optional)",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -516,5 +676,138 @@ fun CategoriesScreen(
                 TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun EmptyCategorySectionCard(
+    title: String,
+    subtitle: String
+) {
+    RushModernCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CategoryRowCard(
+    cat: CategoryEntity,
+    subtitle: String,
+    isMoveModeActive: Boolean,
+    isMenuOpen: Boolean,
+    onClick: () -> Unit,
+    onOpenMenu: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onTogglePin: (() -> Unit)?,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val cardShape = RoundedCornerShape(18.dp)
+    RushModernCard(
+        shape = cardShape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { if (!isMoveModeActive) onOpenMenu() }
+            )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp)
+                .fillMaxWidth()
+        ) {
+            Icon(
+                imageVector = if (cat.isPinned) Icons.Rounded.PushPin else Icons.Rounded.Folder,
+                contentDescription = if (cat.isPinned) "Pinned Category" else null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    cat.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (cat.isPinned) FontWeight.Bold else FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (cat.isPinned) "Pinned • $subtitle" else subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (cat.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (!isMoveModeActive) {
+                if (onTogglePin != null) {
+                    IconButton(onClick = onTogglePin) {
+                        Icon(
+                            Icons.Rounded.PushPin,
+                            contentDescription = if (cat.isPinned) "Unpin" else "Pin",
+                            tint = if (cat.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Box {
+                    IconButton(onClick = onOpenMenu) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "Category Options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = isMenuOpen,
+                        onDismissRequest = onDismissMenu
+                    ) {
+                        if (onTogglePin != null) {
+                            DropdownMenuItem(
+                                text = { Text(if (cat.isPinned) "Unpin" else "Pin to Top") },
+                                leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                                onClick = {
+                                    onDismissMenu()
+                                    onTogglePin()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Rename Category") },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                            onClick = {
+                                onDismissMenu()
+                                onRename()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete Category", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                onDismissMenu()
+                                onDelete()
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 }

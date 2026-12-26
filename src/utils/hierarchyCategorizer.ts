@@ -808,11 +808,16 @@ export function reconcileCategorizationMetadata(
       continue;
     }
 
+    const isUserCreatedCategory = (id: string | null | undefined) => {
+      if (!id) return false;
+      const cat = categoriesById.get(id);
+      return Boolean(cat && !cat.id.startsWith('auto-cat:'));
+    };
     const hasValidExistingCategory = Boolean(
-      (resolvedCats.programCategoryId && categoriesById.has(resolvedCats.programCategoryId)) ||
-        (resolvedCats.courseCategoryId && categoriesById.has(resolvedCats.courseCategoryId)) ||
-        (resolvedCats.topicCategoryId && categoriesById.has(resolvedCats.topicCategoryId)) ||
-        (resolvedCats.categoryId && categoriesById.has(resolvedCats.categoryId)),
+      isUserCreatedCategory(resolvedCats.programCategoryId) ||
+        isUserCreatedCategory(resolvedCats.courseCategoryId) ||
+        isUserCreatedCategory(resolvedCats.topicCategoryId) ||
+        isUserCreatedCategory(resolvedCats.categoryId),
     );
 
     // Preserve existing valid AUTO record if not forcing re-detection and structure/categories didn't change
@@ -1106,3 +1111,205 @@ export function remapCategorizationRecordForImport(
     },
   };
 }
+
+function deterministicAutoCategoryId(level: 'PROGRAM' | 'COURSE' | 'TOPIC', parentId: string | null, label: string): string {
+  const base = `${level.toLowerCase()}:${parentId ?? 'root'}:${label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'unnamed'}`;
+  return `auto-cat:${base}`;
+}
+
+/**
+ * Synchronizes automatically detected Programs, Courses, and Major Topics directly into the
+ * persistent `categories` database and links missing category IDs onto decks without creating
+ * duplicates or overwriting manual overrides.
+ */
+export function syncDetectedCategoriesIntoCollection(
+  collection: RushCollection,
+  options?: { nowMs?: number; forceAutoRedetect?: boolean },
+): RushCollection {
+  const nowMs = options?.nowMs ?? Date.now();
+  const metadata = reconcileCategorizationMetadata(collection, options);
+
+  const activeCategories = collection.categories.filter((c) => !c.deletedAt);
+  const byId = new Map<string, CategoryEntity>();
+  const byLevelName = new Map<string, CategoryEntity>();
+  const byParentLevelName = new Map<string, CategoryEntity>();
+
+  const registerCategory = (cat: CategoryEntity) => {
+    const lvl = normalizeCategoryLevel(cat.level);
+    const lower = cat.name.trim().toLowerCase();
+    byId.set(cat.id, cat);
+    const parentKey = `${cat.parentCategoryId ?? ''}|${lvl}|${lower}`;
+    if (!byParentLevelName.has(parentKey)) {
+      byParentLevelName.set(parentKey, cat);
+    }
+    const levelKey = `${lvl}|${lower}`;
+    if (!byLevelName.has(levelKey)) {
+      byLevelName.set(levelKey, cat);
+    }
+  };
+
+  for (const cat of activeCategories) {
+    registerCategory(cat);
+  }
+
+  const existingAllIds = new Set(collection.categories.map((c) => c.id));
+  const addedCategories: CategoryEntity[] = [];
+  let sortCursor = collection.categories.length;
+
+  const findOrCreateCategory = (
+    rawLabel: string | null | undefined,
+    refId: string | null | undefined,
+    level: 'PROGRAM' | 'COURSE' | 'TOPIC',
+    parentCategoryId: string | null,
+  ): CategoryEntity | null => {
+    const clean = rawLabel?.trim() ?? '';
+    if (!clean) return null;
+
+    if (refId?.startsWith('cat:')) {
+      const direct = byId.get(refId.slice(4));
+      if (direct) return direct;
+    }
+
+    const lower = clean.toLowerCase();
+    const exactMatch = byParentLevelName.get(`${parentCategoryId ?? ''}|${level}|${lower}`);
+    if (exactMatch) return exactMatch;
+
+    const sameLevelMatch = byLevelName.get(`${level}|${lower}`);
+    if (sameLevelMatch) {
+      if (
+        level === 'PROGRAM' ||
+        parentCategoryId === null ||
+        sameLevelMatch.parentCategoryId === null ||
+        sameLevelMatch.parentCategoryId === parentCategoryId
+      ) {
+        return sameLevelMatch;
+      }
+    }
+
+    let id = deterministicAutoCategoryId(level, parentCategoryId, clean);
+    let suffix = 1;
+    while (existingAllIds.has(id)) {
+      id = `${deterministicAutoCategoryId(level, parentCategoryId, clean)}-${suffix++}`;
+    }
+    existingAllIds.add(id);
+
+    const created: CategoryEntity = {
+      id,
+      name: clean,
+      parentCategoryId: level === 'PROGRAM' ? null : parentCategoryId,
+      level,
+      description: '',
+      colorHex: level === 'PROGRAM' ? '#7C4DFF' : level === 'COURSE' ? '#A53860' : '#0F766E',
+      sortOrder: sortCursor++,
+      isPinned: false,
+      createdAt: nowMs,
+      updatedAt: nowMs,
+      deletedAt: null,
+    };
+    addedCategories.push(created);
+    registerCategory(created);
+    return created;
+  };
+
+  let decksChanged = false;
+  const updatedRecords: Record<string, DeckCategorizationRecord> = { ...metadata.records };
+  const updatedDecks = collection.decks.map((deck) => {
+    if (deck.deletedAt) return deck;
+    const rec = metadata.records[deck.id];
+    if (!rec) return deck;
+
+    const currentResolved = resolveDeckCategorizationIds(deck, byId);
+    const existingLegacyCat = deck.categoryId ? byId.get(deck.categoryId) : undefined;
+    const existingLegacyLevel = existingLegacyCat
+      ? normalizeCategoryLevel(existingLegacyCat.level)
+      : null;
+
+    // Respect explicit user categorization: if the deck already has a valid Course, Topic,
+    // or General category assigned, do not invent redundant auto-categories from its title.
+    const hasExplicitLeafCategory = Boolean(
+      (currentResolved.courseCategoryId && byId.has(currentResolved.courseCategoryId)) ||
+        (currentResolved.topicCategoryId && byId.has(currentResolved.topicCategoryId)) ||
+        (existingLegacyCat && existingLegacyLevel !== 'PROGRAM'),
+    );
+
+    let nextProgramId =
+      currentResolved.programCategoryId && byId.has(currentResolved.programCategoryId)
+        ? currentResolved.programCategoryId
+        : null;
+    let nextCourseId =
+      currentResolved.courseCategoryId && byId.has(currentResolved.courseCategoryId)
+        ? currentResolved.courseCategoryId
+        : null;
+    let nextTopicId =
+      currentResolved.topicCategoryId && byId.has(currentResolved.topicCategoryId)
+        ? currentResolved.topicCategoryId
+        : null;
+
+    if (!hasExplicitLeafCategory) {
+      if (!nextProgramId && rec.program?.label) {
+        nextProgramId =
+          findOrCreateCategory(rec.program.label, rec.program.id, 'PROGRAM', null)?.id ?? null;
+      }
+      if (!nextCourseId && rec.course?.label) {
+        nextCourseId =
+          findOrCreateCategory(rec.course.label, rec.course.id, 'COURSE', nextProgramId)?.id ?? null;
+      }
+      if (!nextTopicId && rec.majorTopic?.label) {
+        nextTopicId =
+          findOrCreateCategory(
+            rec.majorTopic.label,
+            rec.majorTopic.id,
+            'TOPIC',
+            nextCourseId ?? nextProgramId,
+          )?.id ?? null;
+      }
+    }
+
+    const existingCatValid = deck.categoryId && byId.has(deck.categoryId) ? deck.categoryId : null;
+    const nextCategoryId = existingCatValid ?? nextTopicId ?? nextCourseId ?? nextProgramId ?? null;
+
+    if (
+      nextProgramId !== (deck.programCategoryId ?? null) ||
+      nextCourseId !== (deck.courseCategoryId ?? null) ||
+      nextTopicId !== (deck.topicCategoryId ?? null) ||
+      nextCategoryId !== (deck.categoryId ?? null)
+    ) {
+      decksChanged = true;
+      updatedRecords[deck.id] = {
+        ...rec,
+        categoryIds: {
+          categoryId: nextCategoryId,
+          programCategoryId: nextProgramId,
+          courseCategoryId: nextCourseId,
+          topicCategoryId: nextTopicId,
+        },
+      };
+      return {
+        ...deck,
+        programCategoryId: nextProgramId,
+        courseCategoryId: nextCourseId,
+        topicCategoryId: nextTopicId,
+        categoryId: nextCategoryId,
+        updatedAt: Math.max(deck.updatedAt, nowMs),
+      };
+    }
+    return deck;
+  });
+
+  const nextCategories =
+    addedCategories.length > 0
+      ? [...collection.categories, ...addedCategories]
+      : collection.categories;
+
+  return {
+    ...collection,
+    categories: nextCategories,
+    decks: decksChanged ? updatedDecks : collection.decks,
+    categorizationMetadata: {
+      ...metadata,
+      generatedAt: decksChanged || addedCategories.length > 0 ? nowMs : metadata.generatedAt,
+      records: updatedRecords,
+    },
+  };
+}
+

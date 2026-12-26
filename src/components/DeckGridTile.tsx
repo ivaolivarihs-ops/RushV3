@@ -7,6 +7,7 @@ import {
   FolderInput,
   MoreVertical,
   Pencil,
+  Pin,
   Star,
   Tags,
   Trash2,
@@ -22,6 +23,7 @@ export interface DeckGridTileProps {
   onOpenDeck: () => void;
   onOpenNotes?: () => void;
   onToggleFavorite: () => void;
+  onTogglePin?: () => void;
   onEditDeck?: () => void;
   onCategorizeDeck?: () => void;
   onMoveDeck?: () => void;
@@ -44,6 +46,7 @@ export function DeckGridTile({
   onOpenDeck,
   onOpenNotes,
   onToggleFavorite,
+  onTogglePin,
   onEditDeck,
   onCategorizeDeck,
   onMoveDeck,
@@ -71,7 +74,13 @@ export function DeckGridTile({
   const dashOffset = RING_CIRCUMFERENCE * (1 - progress / 100);
   const showSubdeckCount = item.deck.isMainDeck || item.subdeckCount > 0;
   const hasMenuActions = Boolean(
-    onToggleSelect || onEditDeck || onCategorizeDeck || onMoveDeck || onExportDeck || onDeleteDeck,
+    onTogglePin ||
+      onToggleSelect ||
+      onEditDeck ||
+      onCategorizeDeck ||
+      onMoveDeck ||
+      onExportDeck ||
+      onDeleteDeck,
   );
 
   const hierarchyLabel =
@@ -150,6 +159,40 @@ export function DeckGridTile({
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          {onTogglePin ? (
+            <button
+              type="button"
+              data-testid={`deck-pin-${item.deck.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePin();
+              }}
+              aria-label={item.deck.isPinned ? `Unpin ${item.deck.title}` : `Pin ${item.deck.title}`}
+              title={item.deck.isPinned ? 'Unpin deck' : 'Pin deck to top'}
+              className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-80"
+            >
+              <Pin
+                className="w-3.5 h-3.5"
+                fill={item.deck.isPinned ? 'currentColor' : 'none'}
+                style={{
+                  color: item.deck.isPinned ? 'var(--rush-primary)' : 'var(--rush-on-muted)',
+                }}
+              />
+            </button>
+          ) : item.deck.isPinned ? (
+            <span
+              className="w-6 h-6 rounded-lg flex items-center justify-center"
+              title="Pinned"
+              aria-label="Pinned"
+            >
+              <Pin
+                className="w-3.5 h-3.5"
+                fill="currentColor"
+                style={{ color: 'var(--rush-primary)' }}
+              />
+            </span>
+          ) : null}
+
           <button
             type="button"
             onClick={(e) => {
@@ -188,6 +231,19 @@ export function DeckGridTile({
                   className="absolute right-0 top-8 z-30 w-40 rounded-xl p-1.5 shadow-xl rush-card space-y-0.5"
                   onClick={(e) => e.stopPropagation()}
                 >
+                  {onTogglePin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onTogglePin();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium flex items-center gap-2 hover:opacity-80"
+                    >
+                      <Pin className="w-3.5 h-3.5" />
+                      <span>{item.deck.isPinned ? 'Unpin' : 'Pin to top'}</span>
+                    </button>
+                  )}
                   {onToggleSelect && (
                     <button
                       type="button"

@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   FolderOpen,
   Layers,
   Pencil,
+  Pin,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
@@ -28,6 +30,8 @@ interface StatisticsViewProps {
   collection: RushCollection;
   onOpenDeck: (deckId: string) => void;
   onCategorizeDeck: (deck: DeckEntity) => void;
+  onTogglePinDeck?: (deckId: string) => void;
+  onTogglePinCategory?: (categoryId: string) => void;
 }
 
 function formatPercent(val: number | null): string {
@@ -110,8 +114,11 @@ interface HierarchyTreeRowProps {
   decksById: Map<string, DeckEntity>;
   onToggleExpand: (node: HierarchyAnalyticsNode) => void;
   onLoadMoreChildren: (parentId: string) => void;
+  onCollapseMoreChildren: (parentId: string) => void;
   onOpenDeck: (deckId: string) => void;
   onCategorizeDeck: (deck: DeckEntity) => void;
+  onTogglePinDeck?: (deckId: string) => void;
+  onTogglePinCategory?: (categoryId: string) => void;
 }
 
 function HierarchyTreeRow({
@@ -122,15 +129,26 @@ function HierarchyTreeRow({
   decksById,
   onToggleExpand,
   onLoadMoreChildren,
+  onCollapseMoreChildren,
   onOpenDeck,
   onCategorizeDeck,
+  onTogglePinDeck,
+  onTogglePinCategory,
 }: HierarchyTreeRowProps) {
   const isExpanded = expandedIds.has(node.id);
   const canExpand = node.childCount > 0;
   const childBatch = isExpanded ? loadedChildrenByParent[node.id] : undefined;
   const status = strengthLabel(node.metrics.strengthStatus);
   const deckEntity = node.deckId ? decksById.get(node.deckId) ?? null : null;
-  const indentPx = Math.min(depth, 4) * 16;
+  const canPinDeck = Boolean(deckEntity && onTogglePinDeck);
+  const canPinCategory = Boolean(!canPinDeck && node.categoryId && onTogglePinCategory);
+  const handleTogglePin = () => {
+    if (deckEntity && onTogglePinDeck) {
+      onTogglePinDeck(deckEntity.id);
+    } else if (node.categoryId && onTogglePinCategory) {
+      onTogglePinCategory(node.categoryId);
+    }
+  };
 
   const handlePrimaryClick = () => {
     if (canExpand) {
@@ -145,9 +163,10 @@ function HierarchyTreeRow({
       <div
         data-testid={`hierarchy-node-${slugTestId(node.label)}`}
         style={{
-          marginLeft: `${indentPx}px`,
           backgroundColor: depth === 0 ? 'var(--rush-surface)' : 'var(--rush-surface-2)',
-          borderColor: 'var(--rush-border)',
+          borderColor: node.isPinned
+            ? 'color-mix(in srgb, var(--rush-primary) 45%, var(--rush-border))'
+            : 'var(--rush-border)',
         }}
         className="rounded-xl border p-3 transition-colors"
       >
@@ -181,6 +200,15 @@ function HierarchyTreeRow({
 
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                {node.isPinned && (
+                  <span
+                    className="inline-flex items-center gap-0.5 font-semibold"
+                    style={{ color: 'var(--rush-primary)' }}
+                  >
+                    <Pin className="w-3 h-3 fill-current" />
+                    Pinned
+                  </span>
+                )}
                 <span className="font-semibold" style={{ color: 'var(--rush-primary)' }}>
                   {node.levelLabel}
                 </span>
@@ -205,36 +233,58 @@ function HierarchyTreeRow({
             </div>
           </button>
 
-          {/* Compact inline Edit Category & Open Deck actions */}
-          {deckEntity && (
+          {/* Compact inline Pin, Edit Category & Open Deck actions */}
+          {(canPinDeck || canPinCategory || deckEntity) && (
             <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => onCategorizeDeck(deckEntity)}
-                aria-label={`Edit category and hierarchy for ${node.label}`}
-                title="Edit Category & Hierarchy"
-                className="w-7 h-7 rounded-lg inline-flex items-center justify-center border hover:opacity-85 transition-opacity"
-                style={{
-                  borderColor: 'var(--rush-border)',
-                  backgroundColor: 'var(--rush-surface)',
-                  color: 'var(--rush-on-muted)',
-                }}
-              >
-                <Pencil className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenDeck(deckEntity.id)}
-                aria-label={`Open deck ${node.label}`}
-                title="Open Deck"
-                className="h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 hover:opacity-90 transition-opacity"
-                style={{
-                  backgroundColor: 'var(--rush-primary-container)',
-                  color: 'var(--rush-on-primary-container)',
-                }}
-              >
-                <span>Open</span>
-              </button>
+              {(canPinDeck || canPinCategory) && (
+                <button
+                  type="button"
+                  onClick={handleTogglePin}
+                  aria-label={node.isPinned ? `Unpin ${node.label}` : `Pin ${node.label}`}
+                  title={node.isPinned ? 'Unpin' : 'Pin'}
+                  className="w-7 h-7 rounded-lg inline-flex items-center justify-center border hover:opacity-85 transition-opacity"
+                  style={{
+                    borderColor: node.isPinned ? 'var(--rush-primary)' : 'var(--rush-border)',
+                    backgroundColor: node.isPinned
+                      ? 'color-mix(in srgb, var(--rush-primary) 14%, transparent)'
+                      : 'var(--rush-surface)',
+                    color: node.isPinned ? 'var(--rush-primary)' : 'var(--rush-on-muted)',
+                  }}
+                >
+                  <Pin className={`w-3.5 h-3.5 ${node.isPinned ? 'fill-current' : ''}`} />
+                </button>
+              )}
+              {deckEntity && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onCategorizeDeck(deckEntity)}
+                    aria-label={`Edit category and hierarchy for ${node.label}`}
+                    title="Edit Category & Hierarchy"
+                    className="w-7 h-7 rounded-lg inline-flex items-center justify-center border hover:opacity-85 transition-opacity"
+                    style={{
+                      borderColor: 'var(--rush-border)',
+                      backgroundColor: 'var(--rush-surface)',
+                      color: 'var(--rush-on-muted)',
+                    }}
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenDeck(deckEntity.id)}
+                    aria-label={`Open deck ${node.label}`}
+                    title="Open Deck"
+                    className="h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 hover:opacity-90 transition-opacity"
+                    style={{
+                      backgroundColor: 'var(--rush-primary-container)',
+                      color: 'var(--rush-on-primary-container)',
+                    }}
+                  >
+                    <span>Open</span>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -295,9 +345,34 @@ function HierarchyTreeRow({
         </div>
       </div>
 
-      {/* Lazily rendered children (strictly capped to batches of 10) */}
+      {/* Expandable nested container for child decks/topics (20 initially + collapsible Show More / Show Less) */}
       {isExpanded && childBatch && (
-        <div className="space-y-1.5">
+        <div
+          data-testid={`hierarchy-container-${slugTestId(node.label)}`}
+          className="ml-2 sm:ml-3.5 pl-2.5 sm:pl-3.5 py-2 pr-1.5 rounded-r-xl border-l-2 space-y-2"
+          style={{
+            borderLeftColor: 'color-mix(in srgb, var(--rush-primary) 45%, var(--rush-border))',
+            backgroundColor: 'color-mix(in srgb, var(--rush-surface-2) 55%, transparent)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 px-0.5 text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+            <span className="font-medium tabular-nums">
+              Showing {childBatch.items.length} of {childBatch.totalCount} in {node.label}
+            </span>
+            {childBatch.items.length > HIERARCHY_BATCH_SIZE && (
+              <button
+                type="button"
+                data-testid={`hierarchy-show-less-${slugTestId(node.label)}`}
+                onClick={() => onCollapseMoreChildren(node.id)}
+                className="inline-flex items-center gap-1 font-semibold hover:underline"
+                style={{ color: 'var(--rush-primary)' }}
+              >
+                <ChevronUp className="w-3 h-3" />
+                Show less
+              </button>
+            )}
+          </div>
+
           {childBatch.items.map((child) => (
             <HierarchyTreeRow
               key={child.id}
@@ -308,27 +383,48 @@ function HierarchyTreeRow({
               decksById={decksById}
               onToggleExpand={onToggleExpand}
               onLoadMoreChildren={onLoadMoreChildren}
+              onCollapseMoreChildren={onCollapseMoreChildren}
               onOpenDeck={onOpenDeck}
               onCategorizeDeck={onCategorizeDeck}
+              onTogglePinDeck={onTogglePinDeck}
+              onTogglePinCategory={onTogglePinCategory}
             />
           ))}
 
-          {childBatch.hasMore && (
-            <div style={{ marginLeft: `${Math.min(depth + 1, 4) * 16}px` }}>
-              <button
-                type="button"
-                data-testid={`hierarchy-load-more-${slugTestId(node.label)}`}
-                onClick={() => onLoadMoreChildren(node.id)}
-                className="w-full py-2 px-3 rounded-xl border text-xs font-semibold hover:opacity-85 transition-opacity tabular-nums"
-                style={{
-                  borderColor: 'var(--rush-border)',
-                  backgroundColor: 'var(--rush-surface)',
-                  color: 'var(--rush-primary)',
-                }}
-              >
-                Load {Math.min(HIERARCHY_BATCH_SIZE, childBatch.totalCount - childBatch.items.length)} more (
-                {childBatch.totalCount - childBatch.items.length} remaining)
-              </button>
+          {(childBatch.hasMore || childBatch.items.length > HIERARCHY_BATCH_SIZE) && (
+            <div className="flex items-center gap-2 pt-0.5">
+              {childBatch.hasMore && (
+                <button
+                  type="button"
+                  data-testid={`hierarchy-load-more-${slugTestId(node.label)}`}
+                  onClick={() => onLoadMoreChildren(node.id)}
+                  className="flex-1 py-2 px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-85 transition-opacity tabular-nums"
+                  style={{
+                    borderColor: 'var(--rush-border)',
+                    backgroundColor: 'var(--rush-surface)',
+                    color: 'var(--rush-primary)',
+                  }}
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                  Show More (+{Math.min(HIERARCHY_BATCH_SIZE, childBatch.totalCount - childBatch.items.length)} ·{' '}
+                  {childBatch.totalCount - childBatch.items.length} remaining)
+                </button>
+              )}
+              {childBatch.items.length > HIERARCHY_BATCH_SIZE && (
+                <button
+                  type="button"
+                  onClick={() => onCollapseMoreChildren(node.id)}
+                  className="py-2 px-3 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1 hover:opacity-85 transition-opacity"
+                  style={{
+                    borderColor: 'var(--rush-border)',
+                    backgroundColor: 'var(--rush-surface)',
+                    color: 'var(--rush-on-muted)',
+                  }}
+                >
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  Collapse
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -341,6 +437,8 @@ export function StatisticsView({
   collection,
   onOpenDeck,
   onCategorizeDeck,
+  onTogglePinDeck,
+  onTogglePinCategory,
 }: StatisticsViewProps) {
   const [hierarchySectionExpanded, setHierarchySectionExpanded] = useState(true);
   const [visibleRootCount, setVisibleRootCount] = useState(HIERARCHY_BATCH_SIZE);
@@ -386,7 +484,7 @@ export function StatisticsView({
           next.delete(node.id);
         } else {
           next.add(node.id);
-          // Compute first batch of up to 10 children lazily on demand
+          // Compute first batch of up to 20 children lazily on demand
           setLoadedChildrenByParent((cur) => {
             if (cur[node.id]) return cur;
             return {
@@ -420,7 +518,6 @@ export function StatisticsView({
         return {
           ...cur,
           [parentId]: {
-            parentId,
             items: [...(existing?.items ?? []), ...nextBatch.items],
             totalCount: nextBatch.totalCount,
             hasMore: nextBatch.hasMore,
@@ -430,6 +527,22 @@ export function StatisticsView({
     },
     [report.hierarchyIndex],
   );
+
+  const handleCollapseMoreChildren = useCallback((parentId: string) => {
+    setLoadedChildrenByParent((cur) => {
+      const existing = cur[parentId];
+      if (!existing || existing.items.length <= HIERARCHY_BATCH_SIZE) return cur;
+      const trimmed = existing.items.slice(0, HIERARCHY_BATCH_SIZE);
+      return {
+        ...cur,
+        [parentId]: {
+          items: trimmed,
+          totalCount: existing.totalCount,
+          hasMore: existing.totalCount > trimmed.length,
+        },
+      };
+    });
+  }, []);
 
   const handleOpenTopicItem = (item: DeckMasteryOverviewItem) => {
     if (item.deckId) {
@@ -638,7 +751,7 @@ export function StatisticsView({
               </span>
             </div>
             <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
-              Click any Program, Course, or Topic to expand its subdecks on demand (10 items per batch).
+              Click any Program, Course, Major Topic, or Subtopic to expand its contents on demand (20 items initially, +20 with Show More).
             </p>
           </div>
           <span
@@ -677,25 +790,48 @@ export function StatisticsView({
                     decksById={decksById}
                     onToggleExpand={handleToggleNode}
                     onLoadMoreChildren={handleLoadMoreChildren}
+                    onCollapseMoreChildren={handleCollapseMoreChildren}
                     onOpenDeck={onOpenDeck}
                     onCategorizeDeck={onCategorizeDeck}
+                    onTogglePinDeck={onTogglePinDeck}
+                    onTogglePinCategory={onTogglePinCategory}
                   />
                 ))}
 
-                {remainingRootCount > 0 && (
-                  <button
-                    type="button"
-                    data-testid="hierarchy-load-more-roots"
-                    onClick={() => setVisibleRootCount((c) => c + HIERARCHY_BATCH_SIZE)}
-                    className="w-full py-2.5 px-4 rounded-xl border text-xs font-semibold hover:opacity-85 transition-opacity tabular-nums"
-                    style={{
-                      borderColor: 'var(--rush-border)',
-                      backgroundColor: 'var(--rush-surface-2)',
-                      color: 'var(--rush-primary)',
-                    }}
-                  >
-                    Load {Math.min(HIERARCHY_BATCH_SIZE, remainingRootCount)} more ({remainingRootCount} remaining)
-                  </button>
+                {(remainingRootCount > 0 || visibleRootCount > HIERARCHY_BATCH_SIZE) && (
+                  <div className="flex items-center gap-2">
+                    {remainingRootCount > 0 && (
+                      <button
+                        type="button"
+                        data-testid="hierarchy-load-more-roots"
+                        onClick={() => setVisibleRootCount((c) => c + HIERARCHY_BATCH_SIZE)}
+                        className="flex-1 py-2.5 px-4 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:opacity-85 transition-opacity tabular-nums"
+                        style={{
+                          borderColor: 'var(--rush-border)',
+                          backgroundColor: 'var(--rush-surface-2)',
+                          color: 'var(--rush-primary)',
+                        }}
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        Show More (+{Math.min(HIERARCHY_BATCH_SIZE, remainingRootCount)} · {remainingRootCount} remaining)
+                      </button>
+                    )}
+                    {visibleRootCount > HIERARCHY_BATCH_SIZE && (
+                      <button
+                        type="button"
+                        onClick={() => setVisibleRootCount(HIERARCHY_BATCH_SIZE)}
+                        className="py-2.5 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1 hover:opacity-85 transition-opacity"
+                        style={{
+                          borderColor: 'var(--rush-border)',
+                          backgroundColor: 'var(--rush-surface-2)',
+                          color: 'var(--rush-on-muted)',
+                        }}
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        Show Less
+                      </button>
+                    )}
+                  </div>
                 )}
               </>
             )}

@@ -320,7 +320,10 @@ object HierarchyCategorizer {
         )
         return ids.any { cid ->
             val cat = categoriesById[cid]
-            cat != null && cat.deletedAt == null && cat.name.isNotBlank()
+            cat != null &&
+                cat.deletedAt == null &&
+                cat.name.isNotBlank() &&
+                !cat.id.startsWith("auto-cat-")
         }
     }
 
@@ -906,6 +909,199 @@ object HierarchyCategorizer {
             schemaVersion = maxOf(existing.schemaVersion, incoming.schemaVersion),
             updatedAt = now,
             records = merged
+        )
+    }
+
+    data class AutoCategorySyncPlan(
+        val categoriesToInsert: List<CategoryEntity>,
+        val decksToUpdate: List<DeckEntity>,
+        val updatedMetadata: HierarchicalCategorizationMetadataDto,
+        val metadataChanged: Boolean
+    )
+
+    /**
+     * Persists automatically detected Programs, Courses, and Major Topics into the
+     * Room categories table and links missing deck category IDs without creating
+     * duplicates or overwriting existing manual category overrides.
+     */
+    fun computeAutoCategorySyncPlan(
+        decks: List<DeckEntity>,
+        cards: List<CardEntity>,
+        categories: List<CategoryEntity>,
+        existingMetadata: HierarchicalCategorizationMetadataDto?,
+        now: Long = System.currentTimeMillis()
+    ): AutoCategorySyncPlan {
+        val activeDecks = decks.filter { it.deletedAt == null }
+        val baseMeta = reconcileMetadata(
+            decks = decks,
+            cards = cards,
+            categories = categories,
+            existing = existingMetadata,
+            now = now
+        )
+        if (activeDecks.isEmpty()) {
+            val changed = existingMetadata == null || existingMetadata.records != baseMeta.records
+            return AutoCategorySyncPlan(
+                categoriesToInsert = emptyList(),
+                decksToUpdate = emptyList(),
+                updatedMetadata = baseMeta,
+                metadataChanged = changed
+            )
+        }
+
+        val activeCategories = categories.filter { it.deletedAt == null }.toMutableList()
+        val activeCatById = activeCategories.associateBy { it.id }.toMutableMap()
+        val usedIds = categories.mapTo(HashSet()) { it.id }
+        val newCategories = mutableListOf<CategoryEntity>()
+        var nextSortOrder = (activeCategories.maxOfOrNull { it.sortOrder } ?: -1) + 1
+
+        fun norm(name: String): String = name.trim().lowercase().replace(Regex("\\s+"), " ")
+
+        fun findOrCreateCategory(
+            rawName: String?,
+            level: CategoryLevel,
+            parentId: String?
+        ): CategoryEntity? {
+            val trimmed = rawName?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val targetNorm = norm(trimmed)
+
+            // 1. Exact match in same parent scope
+            val exact = activeCategories.firstOrNull {
+                it.level == level &&
+                    it.parentCategoryId == parentId &&
+                    norm(it.name) == targetNorm
+            }
+            if (exact != null) return exact
+
+            // 2. Fallback match across same level when parent is null or for Program/Course
+            if (parentId == null || level == CategoryLevel.PROGRAM || level == CategoryLevel.COURSE) {
+                val crossParent = activeCategories.firstOrNull {
+                    it.level == level && norm(it.name) == targetNorm
+                }
+                if (crossParent != null) return crossParent
+            }
+
+            // 3. Create persistent category with deterministic collision-free ID
+            val slug = trimmed.lowercase()
+                .replace(Regex("[^a-z0-9]+"), "-")
+                .trim('-')
+                .ifBlank { "category" }
+            val parentPart = parentId?.take(12)?.replace(Regex("[^a-zA-Z0-9]+"), "")
+            var candidateId = if (!parentPart.isNullOrBlank()) {
+                "auto-cat-${level.name.lowercase()}-$parentPart-$slug"
+            } else {
+                "auto-cat-${level.name.lowercase()}-$slug"
+            }
+            var suffix = 2
+            while (candidateId in usedIds) {
+                candidateId = "auto-cat-${level.name.lowercase()}-$slug-$suffix"
+                suffix++
+            }
+            usedIds.add(candidateId)
+
+            val created = CategoryEntity(
+                id = candidateId,
+                name = trimmed,
+                parentCategoryId = if (level == CategoryLevel.PROGRAM) null else parentId,
+                level = level,
+                sortOrder = nextSortOrder++,
+                createdAt = now,
+                updatedAt = now
+            )
+            activeCategories.add(created)
+            activeCatById[created.id] = created
+            newCategories.add(created)
+            return created
+        }
+
+        fun validCatId(id: String?): String? =
+            id?.takeIf { it.isNotBlank() && activeCatById[it] != null }
+
+        val updatedDecksById = LinkedHashMap<String, DeckEntity>()
+        val workingDecks = activeDecks.map { deck ->
+            val rec = baseMeta.records[deck.id]
+            val progNode = rec?.hierarchy?.get(HierarchyLevel.PROGRAM.key)
+            val courseNode = rec?.hierarchy?.get(HierarchyLevel.COURSE.key)
+            val topicNode = rec?.hierarchy?.get(HierarchyLevel.MAJOR_TOPIC.key)
+
+            var progId = validCatId(deck.programCategoryId)
+            var courseId = validCatId(deck.courseCategoryId)
+            var topicId = validCatId(deck.topicCategoryId)
+            val existingLegacyCat = validCatId(deck.categoryId)?.let { activeCatById[it] }
+            val hasExplicitLeafCategory =
+                courseId != null ||
+                    topicId != null ||
+                    (existingLegacyCat != null && existingLegacyCat.level != CategoryLevel.PROGRAM)
+
+            if (!hasExplicitLeafCategory) {
+                if (progId == null && progNode != null && progNode.name.isNotBlank()) {
+                    progId = findOrCreateCategory(progNode.name, CategoryLevel.PROGRAM, null)?.id
+                }
+                if (courseId == null && courseNode != null && courseNode.name.isNotBlank()) {
+                    courseId = findOrCreateCategory(courseNode.name, CategoryLevel.COURSE, progId)?.id
+                }
+                if (topicId == null && topicNode != null && topicNode.name.isNotBlank()) {
+                    topicId = findOrCreateCategory(topicNode.name, CategoryLevel.TOPIC, courseId)?.id
+                }
+            }
+
+            val legacyId = validCatId(deck.categoryId) ?: topicId ?: courseId ?: progId
+            if (
+                progId != deck.programCategoryId ||
+                courseId != deck.courseCategoryId ||
+                topicId != deck.topicCategoryId ||
+                legacyId != deck.categoryId
+            ) {
+                val nextDeck = deck.copy(
+                    categoryId = legacyId,
+                    programCategoryId = progId,
+                    courseCategoryId = courseId,
+                    topicCategoryId = topicId,
+                    updatedAt = now
+                )
+                updatedDecksById[deck.id] = nextDeck
+                nextDeck
+            } else {
+                deck
+            }
+        }
+
+        val finalMeta = if (newCategories.isNotEmpty() || updatedDecksById.isNotEmpty()) {
+            // Link created category IDs into hierarchy nodes without flipping AUTO records to CONFIRMED
+            val updatedRecords = baseMeta.records.mapValues { (deckId, rec) ->
+                val updatedDeck = updatedDecksById[deckId] ?: return@mapValues rec
+                val nextHierarchy = rec.hierarchy.mapValues { (lvlKey, node) ->
+                    val linkedCatId = node.categoryId ?: when (lvlKey) {
+                        HierarchyLevel.PROGRAM.key -> updatedDeck.programCategoryId
+                        HierarchyLevel.COURSE.key -> updatedDeck.courseCategoryId
+                        HierarchyLevel.MAJOR_TOPIC.key -> updatedDeck.topicCategoryId
+                        else -> null
+                    }
+                    if (linkedCatId != node.categoryId) node.copy(categoryId = linkedCatId) else node
+                }
+                rec.copy(hierarchy = nextHierarchy)
+            }
+            baseMeta.copy(updatedAt = now, records = updatedRecords)
+        } else {
+            baseMeta
+        }
+
+        val metadataChanged = existingMetadata == null ||
+            existingMetadata.records.keys != finalMeta.records.keys ||
+            existingMetadata.records.any { (id, prevRec) ->
+                val nextRec = finalMeta.records[id]
+                nextRec == null ||
+                    prevRec.source != nextRec.source ||
+                    prevRec.assignedLevel != nextRec.assignedLevel ||
+                    prevRec.hierarchy != nextRec.hierarchy
+            }
+
+        return AutoCategorySyncPlan(
+            categoriesToInsert = newCategories,
+            decksToUpdate = updatedDecksById.values.toList(),
+            updatedMetadata = finalMeta,
+            metadataChanged = metadataChanged
         )
     }
 }

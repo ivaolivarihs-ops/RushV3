@@ -102,6 +102,7 @@ fun DeckDetailScreen(
     onCreateSubdeck: (title: String, description: String) -> Unit,
     onMoveSubdeck: (subdeckId: String, newParentId: String?) -> Unit,
     onToggleDeckFavorite: (String, Boolean) -> Unit,
+    onToggleDeckPin: ((String, Boolean) -> Unit)? = null,
     onAddCardWithImages: (String, String, String, List<Uri>, List<Uri>, CardType?, Boolean, McqMetadata?) -> Unit,
     onAutoSaveCard: (CardEntity, String, String, String, String, Boolean, CardType?, Boolean?, McqMetadata?) -> Unit,
     onAttachImageToCard: (String, CardSide, Uri) -> Unit,
@@ -388,6 +389,15 @@ fun DeckDetailScreen(
                                 }
                             }
                             Row(verticalAlignment = Alignment.Top) {
+                                if (onToggleDeckPin != null) {
+                                    IconButton(onClick = { onToggleDeckPin(deck.id, deck.isPinned) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PushPin,
+                                            contentDescription = if (deck.isPinned) "Unpin Deck" else "Pin Deck",
+                                            tint = if (deck.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                                 IconButton(onClick = { onToggleDeckFavorite(deck.id, deck.isFavorite) }) {
                                     Icon(
                                         imageVector = if (deck.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
@@ -405,6 +415,15 @@ fun DeckDetailScreen(
                                             )
                                         }
                                         DropdownMenu(expanded = showDeckMenu, onDismissRequest = { showDeckMenu = false }) {
+                                            if (onToggleDeckPin != null) {
+                                                DropdownMenuItem(
+                                                    text = { Text(if (deck.isPinned) "Unpin" else "Pin to Top") },
+                                                    onClick = {
+                                                        showDeckMenu = false
+                                                        onToggleDeckPin(deck.id, deck.isPinned)
+                                                    }
+                                                )
+                                            }
                                             DropdownMenuItem(
                                                 text = { Text("Add Subdeck") },
                                                 onClick = {
@@ -919,6 +938,9 @@ fun DeckDetailScreen(
                                 },
                                 onStudyDeck = { onStudySubdeck(sub.deck.id) },
                                 onToggleFavorite = { onToggleDeckFavorite(sub.deck.id, sub.deck.isFavorite) },
+                                onTogglePin = onToggleDeckPin?.let { handler ->
+                                    { handler(sub.deck.id, sub.deck.isPinned) }
+                                },
                                 onEditDeck = if (isMoveModeActive) null else { { renamingDeckTarget = sub.deck.id to sub.deck.title } },
                                 onMoveDeck = if (!isMoveModeActive) {
                                     {

@@ -52,6 +52,7 @@ fun HomeScreen(
     totalCardsCount: Int,
     onOpenDeck: (String) -> Unit,
     onToggleDeckFavorite: (String, Boolean) -> Unit,
+    onToggleDeckPin: ((String, Boolean) -> Unit)? = null,
     onRenameDeck: (String, String) -> Unit,
     onDeleteDeck: (String) -> Unit,
     onNavigateFavorites: () -> Unit,
@@ -391,6 +392,9 @@ fun HomeScreen(
                                     }
                                 },
                                 onToggleFavorite = { onToggleDeckFavorite(item.deck.id, item.deck.isFavorite) },
+                                onTogglePin = onToggleDeckPin?.let { handler ->
+                                    { handler(item.deck.id, item.deck.isPinned) }
+                                },
                                 onEditDeck = if (isMoveModeActive) null else { { editingDeck = item } },
                                 onMoveDeck = if (!isMoveModeActive && moveHandler != null) { { moveHandler(setOf(item.deck.id)) } } else null,
                                 onDeleteDeck = if (isMoveModeActive) null else { { deletingDeck = item } },

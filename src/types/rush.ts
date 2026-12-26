@@ -138,10 +138,28 @@ export interface CategoryEntity {
   level?: CategoryLevel;
   description: string;
   colorHex: string;
+  isPinned?: boolean;
   sortOrder: number;
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
+}
+
+export type TransferProgressPhase =
+  | 'IDLE'
+  | 'READING'
+  | 'PROCESSING'
+  | 'IMPORTING'
+  | 'EXPORTING'
+  | 'FINALIZING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED';
+
+export interface TransferProgressState {
+  phase: TransferProgressPhase;
+  percent: number;
+  detail: string;
 }
 
 export interface DeckEntity {

@@ -314,14 +314,16 @@ test('builds lazy collapsible hierarchical tree with deduplicated metrics at eve
   assert.equal(htnNode.metrics.coveragePercent, 0);
 });
 
-test('lazily paginates large hierarchy levels in batches of 10 without blocking', () => {
+test('lazily paginates large hierarchy levels in batches of 20 and sorts pinned items first', () => {
+  assert.equal(HIERARCHY_BATCH_SIZE, 20);
   const course = makeDeck({ id: 'd-course', title: 'Medical-Surgical Nursing' });
-  const subdecks: DeckEntity[] = Array.from({ length: 25 }, (_, i) =>
+  const subdecks: DeckEntity[] = Array.from({ length: 45 }, (_, i) =>
     makeDeck({
       id: `d-sub-${i + 1}`,
       title: `Cardiovascular Topic ${i + 1}`,
       parentDeckId: 'd-course',
       sortOrder: i + 1,
+      isPinned: i === 44, // Last item pinned — should float to the very first slot!
     }),
   );
   const cards: CardEntity[] = subdecks.map((d, i) =>
@@ -345,19 +347,21 @@ test('lazily paginates large hierarchy levels in batches of 10 without blocking'
   const report = buildCollectionAnalyticsReport(col, NOW);
   assert.equal(report.hierarchyRoots.length, 1);
   const root = report.hierarchyRoots[0];
-  assert.equal(root.childCount, 25);
+  assert.equal(root.childCount, 45);
   assert.equal(root.children.length, 0);
 
   const batch1 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 0, HIERARCHY_BATCH_SIZE);
-  assert.equal(batch1.items.length, 10);
-  assert.equal(batch1.totalCount, 25);
+  assert.equal(batch1.items.length, 20);
+  assert.equal(batch1.totalCount, 45);
   assert.equal(batch1.hasMore, true);
+  assert.equal(batch1.items[0].label, 'Cardiovascular Topic 45');
+  assert.equal(batch1.items[0].isPinned, true);
 
-  const batch2 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 10, HIERARCHY_BATCH_SIZE);
-  assert.equal(batch2.items.length, 10);
+  const batch2 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 20, HIERARCHY_BATCH_SIZE);
+  assert.equal(batch2.items.length, 20);
   assert.equal(batch2.hasMore, true);
 
-  const batch3 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 20, HIERARCHY_BATCH_SIZE);
+  const batch3 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 40, HIERARCHY_BATCH_SIZE);
   assert.equal(batch3.items.length, 5);
   assert.equal(batch3.hasMore, false);
 });
