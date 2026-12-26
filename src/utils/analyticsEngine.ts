@@ -1045,4 +1045,121 @@ export function computeHierarchyChildrenBatch(
   };
 }
 
+/**
+ * Re-materializes a single hierarchy node from a precomputed LazyHierarchyIndex without
+ * rebuilding the whole analytics report.
+ */
+export function findHierarchyNode(
+  index: LazyHierarchyIndex,
+  nodeId: string,
+): HierarchyAnalyticsNode | null {
+  const entry = index.entriesById.get(nodeId);
+  if (!entry) return null;
+  const scopedCards: CardEntity[] = [];
+  const scopedHistory: ReviewHistoryEntity[] = [];
+  for (const did of entry.deckIds) {
+    const cList = index.cardsByDeck.get(did);
+    if (cList) scopedCards.push(...cList);
+    const hList = index.reviewHistoryByDeck.get(did);
+    if (hList) scopedHistory.push(...hList);
+  }
+  const metrics = computeScopeMetrics({
+    cards: scopedCards,
+    reviewHistory: scopedHistory,
+    nowMs: index.nowMs,
+  });
+  return {
+    id: entry.id,
+    label: entry.label,
+    level: entry.level,
+    levelLabel: HIERARCHY_LEVEL_LABELS[entry.level],
+    deckId: entry.deckId,
+    categoryId: entry.categoryId,
+    isPinned: entry.isPinned,
+    deckIds: entry.deckIds,
+    metrics,
+    children: [],
+    childCount: entry.childIds.length,
+    path: entry.path,
+  };
+}
+
+/** Returns the child hierarchy level one step deeper than parentLevel. */
+export function nextHierarchyChildLevel(parentLevel: HierarchyLevel): HierarchyLevel {
+  switch (parentLevel) {
+    case 'PROGRAM':
+      return 'COURSE';
+    case 'COURSE':
+      return 'MAJOR_TOPIC';
+    case 'MAJOR_TOPIC':
+      return 'SUBTOPIC';
+    case 'SUBTOPIC':
+      return 'SPECIFIC_LEARNING_AREA';
+    case 'SPECIFIC_LEARNING_AREA':
+      return 'SPECIFIC_LEARNING_AREA';
+    case 'UNCLASSIFIED':
+      return 'COURSE';
+  }
+}
+
+/** Plural section title displayed in the header of each nested drill-down modal. */
+export function getHierarchyLevelPluralTitle(level: HierarchyLevel): string {
+  switch (level) {
+    case 'PROGRAM':
+      return 'Programs';
+    case 'COURSE':
+      return 'Courses';
+    case 'MAJOR_TOPIC':
+      return 'Major Topics';
+    case 'SUBTOPIC':
+      return 'Subtopics';
+    case 'SPECIFIC_LEARNING_AREA':
+      return 'Specific Learning Areas';
+    case 'UNCLASSIFIED':
+      return 'Subcategories';
+  }
+}
+
+/**
+ * Pushes a category node onto the nested modal navigation stack without duplicates or cycles.
+ * If the node is already present in the stack, slices back to that level cleanly.
+ */
+export function pushHierarchyModalNode(
+  stack: readonly HierarchyAnalyticsNode[],
+  node: HierarchyAnalyticsNode,
+): HierarchyAnalyticsNode[] {
+  const existingIdx = stack.findIndex((item) => item.id === node.id);
+  if (existingIdx >= 0) {
+    return [...stack.slice(0, existingIdx), node];
+  }
+  return [...stack, node];
+}
+
+/** Pops the top modal level, returning an empty array when closing the root modal. */
+export function popHierarchyModalNode(
+  stack: readonly HierarchyAnalyticsNode[],
+): HierarchyAnalyticsNode[] {
+  if (stack.length <= 1) return [];
+  return stack.slice(0, -1);
+}
+
+/**
+ * Reconciles an open modal stack against a refreshed LazyHierarchyIndex so live updates
+ * (edits, pins, reviews) reflect immediately while preserving the user's current modal depth.
+ */
+export function reconcileHierarchyModalStack(
+  stack: readonly HierarchyAnalyticsNode[],
+  index: LazyHierarchyIndex,
+): HierarchyAnalyticsNode[] {
+  if (stack.length === 0) return [];
+  const next: HierarchyAnalyticsNode[] = [];
+  for (const node of stack) {
+    const fresh = findHierarchyNode(index, node.id);
+    if (!fresh) break;
+    next.push(fresh);
+  }
+  return next;
+}
+
 export { formatHierarchyPath };
+

@@ -367,3 +367,54 @@ test('lazily paginates large hierarchy levels in batches of 10 (5 for Programs),
   assert.equal(batch3.items.length, 5);
   assert.equal(batch3.hasMore, false);
 });
+
+test('nested modal navigation helpers push, pop, guard cycles, resolve child level titles, and reconcile live updates', async () => {
+  const {
+    findHierarchyNode,
+    getHierarchyLevelPluralTitle,
+    nextHierarchyChildLevel,
+    popHierarchyModalNode,
+    pushHierarchyModalNode,
+    reconcileHierarchyModalStack,
+  } = await import('./analyticsEngine');
+
+  const report = buildCollectionAnalyticsReport(buildTestCollection(), NOW);
+  const bsn = report.hierarchyRoots[0];
+  assert.equal(bsn.level, 'PROGRAM');
+  assert.equal(getHierarchyLevelPluralTitle(nextHierarchyChildLevel(bsn.level)), 'Courses');
+
+  const ms = computeHierarchyChildrenBatch(report.hierarchyIndex, bsn.id, 0, HIERARCHY_BATCH_SIZE).items[0];
+  assert.equal(getHierarchyLevelPluralTitle(nextHierarchyChildLevel(ms.level)), 'Major Topics');
+
+  const resp = computeHierarchyChildrenBatch(report.hierarchyIndex, ms.id, 0, HIERARCHY_BATCH_SIZE)
+    .items.find((n) => n.label === 'Respiratory')!;
+  assert.equal(getHierarchyLevelPluralTitle(nextHierarchyChildLevel(resp.level)), 'Subtopics');
+
+  let stack = pushHierarchyModalNode([], bsn);
+  stack = pushHierarchyModalNode(stack, ms);
+  stack = pushHierarchyModalNode(stack, resp);
+  assert.equal(stack.length, 3);
+
+  // Pushing an ancestor slices cleanly without duplicates
+  const sliced = pushHierarchyModalNode(stack, ms);
+  assert.deepEqual(
+    sliced.map((n) => n.id),
+    [bsn.id, ms.id],
+  );
+
+  // Popping removes one modal level at a time
+  const popped1 = popHierarchyModalNode(stack);
+  assert.equal(popped1.length, 2);
+  assert.equal(popped1[1].id, ms.id);
+  const poppedAll = popHierarchyModalNode([bsn]);
+  assert.equal(poppedAll.length, 0);
+
+  // Single-node lookup & live stack reconciliation
+  const freshResp = findHierarchyNode(report.hierarchyIndex, resp.id);
+  assert.ok(freshResp);
+  assert.equal(freshResp.metrics.totalCards, 3);
+  const reconciled = reconcileHierarchyModalStack(stack, report.hierarchyIndex);
+  assert.equal(reconciled.length, 3);
+  assert.equal(reconciled[2].metrics.learnedCards, resp.metrics.learnedCards);
+});
+

@@ -676,6 +676,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun getAllCardIdsInDeck(deckId: String): List<String> = repo.getDeckCardIdsOnce(deckId)
 
+    private val inFlightHierarchyLoads = HashSet<String>()
+
     fun refreshAnalyticsDashboardIfNeeded(force: Boolean = false) {
         if (!force && !analyticsDirty && _analyticsDashboard.value != null) return
         if (!force && analyticsRefreshJob?.isActive == true) return
@@ -684,14 +686,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             val built = repo.loadAnalyticsDashboard()
             _analyticsDashboard.value = built
             _categorizationMetadata.value = built.categorizationMetadata
+            synchronized(inFlightHierarchyLoads) { inFlightHierarchyLoads.clear() }
             _hierarchyChildrenByParent.value = emptyMap()
             analyticsDirty = false
         }
     }
 
     /**
-     * Lazily loads up to 20 child hierarchy analytics nodes on demand when a Program/Course/Topic is expanded.
-     * Results are cached per parentId until the dashboard refreshes.
+     * Lazily loads a paginated batch of immediate child hierarchy nodes on demand when a
+     * Program/Course/Topic modal opens or scrolls near the end.
+     * Results stay cached per parentId across modal Back/Forward navigation until dashboard refresh,
+     * and concurrent loads for the same (parentId, offset) are deduplicated.
      */
     fun loadHierarchyChildren(parentId: String, loadMore: Boolean = false) {
         val index = _analyticsDashboard.value?.hierarchyIndex ?: return
@@ -699,32 +704,46 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         if (!loadMore && existing != null) return
         if (loadMore && existing != null && !existing.hasMore) return
         val offset = if (loadMore && existing != null) existing.items.size else 0
+        val requestKey = "$parentId:$offset"
+        val acquired = synchronized(inFlightHierarchyLoads) {
+            inFlightHierarchyLoads.add(requestKey)
+        }
+        if (!acquired) return
         viewModelScope.launch {
-            val nextBatch = withContext(Dispatchers.Default) {
-                AnalyticsEngine.computeHierarchyChildren(
-                    index = index,
-                    parentId = parentId,
-                    offset = offset,
-                    limit = AnalyticsEngine.HIERARCHY_BATCH_SIZE
-                )
+            try {
+                val nextBatch = withContext(Dispatchers.Default) {
+                    AnalyticsEngine.computeHierarchyChildren(
+                        index = index,
+                        parentId = parentId,
+                        offset = offset,
+                        limit = AnalyticsEngine.HIERARCHY_BATCH_SIZE
+                    )
+                }
+                // Discard stale result if dashboard index changed while computing
+                if (_analyticsDashboard.value?.hierarchyIndex !== index) return@launch
+                val currentMap = _hierarchyChildrenByParent.value
+                val latestExisting = currentMap[parentId]
+                val mergedItems = if (loadMore && latestExisting != null) {
+                    (latestExisting.items + nextBatch.items).distinctBy { it.id }
+                } else {
+                    nextBatch.items
+                }
+                _hierarchyChildrenByParent.value = currentMap + (
+                    parentId to HierarchyChildrenBatch(
+                        items = mergedItems,
+                        totalCount = nextBatch.totalCount,
+                        hasMore = mergedItems.size < nextBatch.totalCount
+                    )
+                    )
+            } finally {
+                synchronized(inFlightHierarchyLoads) {
+                    inFlightHierarchyLoads.remove(requestKey)
+                }
             }
-            val currentMap = _hierarchyChildrenByParent.value
-            val mergedItems = if (loadMore && existing != null) {
-                (existing.items + nextBatch.items).distinctBy { it.id }
-            } else {
-                nextBatch.items
-            }
-            _hierarchyChildrenByParent.value = currentMap + (
-                parentId to HierarchyChildrenBatch(
-                    items = mergedItems,
-                    totalCount = nextBatch.totalCount,
-                    hasMore = mergedItems.size < nextBatch.totalCount
-                )
-                )
         }
     }
 
-    /** Collapses an expanded child list back down to the initial 20-item batch. */
+    /** Collapses an expanded child list back down to the initial batch size. */
     fun collapseHierarchyChildrenToInitial(parentId: String) {
         val currentMap = _hierarchyChildrenByParent.value
         val existing = currentMap[parentId] ?: return

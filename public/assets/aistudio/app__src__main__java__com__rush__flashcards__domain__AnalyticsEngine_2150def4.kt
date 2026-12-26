@@ -236,6 +236,7 @@ data class HierarchyAnalyticsNode(
     val newCards: Int = 0,
     val learningCards: Int = 0,
     val reviewCards: Int = 0,
+    val learnedCards: Int = 0,
     val attemptedCards: Int = 0,
     val reviewProgressPercent: Int = 0,
     val masteryPercent: Int = 0,
@@ -557,6 +558,70 @@ object AnalyticsEngine {
         )
     }
 
+    /**
+     * Re-materializes a single node from the precomputed LazyHierarchyIndex in O(descendants)
+     * without recomputing the full dashboard or touching the database.
+     */
+    fun findHierarchyNode(
+        index: LazyHierarchyIndex,
+        nodeId: String
+    ): HierarchyAnalyticsNode? = materializeHierarchyNode(index, nodeId)
+
+    /** Returns the expected child HierarchyLevel one step deeper than [parentLevel]. */
+    fun nextHierarchyChildLevel(parentLevel: HierarchyLevel): HierarchyLevel = when (parentLevel) {
+        HierarchyLevel.PROGRAM -> HierarchyLevel.COURSE
+        HierarchyLevel.COURSE -> HierarchyLevel.MAJOR_TOPIC
+        HierarchyLevel.MAJOR_TOPIC -> HierarchyLevel.SUBTOPIC
+        HierarchyLevel.SUBTOPIC -> HierarchyLevel.SPECIFIC_LEARNING_AREA
+        HierarchyLevel.SPECIFIC_LEARNING_AREA -> HierarchyLevel.SPECIFIC_LEARNING_AREA
+    }
+
+    /** Plural title used as the header of each nested drill-down modal. */
+    fun hierarchyLevelPluralTitle(level: HierarchyLevel): String = when (level) {
+        HierarchyLevel.PROGRAM -> "Programs"
+        HierarchyLevel.COURSE -> "Courses"
+        HierarchyLevel.MAJOR_TOPIC -> "Major Topics"
+        HierarchyLevel.SUBTOPIC -> "Subtopics"
+        HierarchyLevel.SPECIFIC_LEARNING_AREA -> "Specific Learning Areas"
+    }
+
+    /**
+     * Pushes a node onto the nested modal stack safely without duplicates or cycles.
+     * If [node] already exists in [stack], truncates back to that level cleanly.
+     */
+    fun pushHierarchyModalNode(
+        stack: List<HierarchyAnalyticsNode>,
+        node: HierarchyAnalyticsNode
+    ): List<HierarchyAnalyticsNode> {
+        val existingIdx = stack.indexOfFirst { it.id == node.id }
+        if (existingIdx >= 0) {
+            return stack.subList(0, existingIdx) + node
+        }
+        return stack + node
+    }
+
+    /** Pops the top modal level, returning an empty list when dismissing the root modal. */
+    fun popHierarchyModalNode(
+        stack: List<HierarchyAnalyticsNode>
+    ): List<HierarchyAnalyticsNode> = if (stack.size <= 1) emptyList() else stack.dropLast(1)
+
+    /**
+     * Reconciles an open modal stack against a refreshed [LazyHierarchyIndex] so live edits
+     * (pins, category overrides, reviews) update immediately without losing modal position.
+     */
+    fun reconcileHierarchyModalStack(
+        stack: List<HierarchyAnalyticsNode>,
+        index: LazyHierarchyIndex
+    ): List<HierarchyAnalyticsNode> {
+        if (stack.isEmpty()) return emptyList()
+        val updated = ArrayList<HierarchyAnalyticsNode>(stack.size)
+        for (node in stack) {
+            val fresh = materializeHierarchyNode(index, node.id) ?: break
+            updated.add(fresh)
+        }
+        return updated
+    }
+
     private fun materializeHierarchyNode(
         index: LazyHierarchyIndex,
         nodeId: String
@@ -641,6 +706,7 @@ object AnalyticsEngine {
             newCards = newCards,
             learningCards = learningCards,
             reviewCards = reviewCards,
+            learnedCards = learnedCards,
             attemptedCards = attemptedCards,
             reviewProgressPercent = reviewProgressPercent,
             masteryPercent = masteryPercent,

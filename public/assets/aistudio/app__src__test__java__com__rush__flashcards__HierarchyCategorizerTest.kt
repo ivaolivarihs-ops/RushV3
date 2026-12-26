@@ -399,4 +399,72 @@ class HierarchyCategorizerTest {
         assertEquals(5, batch3.items.size)
         assertFalse(batch3.hasMore)
     }
+
+    @Test
+    fun `nested modal stack helpers push, pop, prevent duplicates, resolve child titles, and reconcile live updates`() {
+        val bsn = DeckEntity(id = "d_bsn", title = "BS Nursing", isMainDeck = true)
+        val medSurg = DeckEntity(id = "d_ms", title = "Medical-Surgical", parentDeckId = "d_bsn")
+        val resp = DeckEntity(id = "d_resp", title = "Respiratory", parentDeckId = "d_ms")
+        val asthma = DeckEntity(id = "d_asthma", title = "Asthma", parentDeckId = "d_resp")
+        val learnedCard = CardEntity(
+            id = "c_1",
+            deckId = "d_asthma",
+            front = "Q1",
+            back = "A1",
+            status = CardStatus.REVIEW,
+            stability = 14.0,
+            difficulty = 4.0,
+            reviewCount = 4,
+            correctCount = 4
+        )
+        val newCard = CardEntity(
+            id = "c_2",
+            deckId = "d_asthma",
+            front = "Q2",
+            back = "A2",
+            status = CardStatus.NEW
+        )
+        val decks = listOf(bsn, medSurg, resp, asthma)
+        val meta = HierarchyCategorizer.reconcileMetadata(decks, listOf(learnedCard, newCard), emptyList(), null)
+        val dashboard = AnalyticsEngine.buildDashboard(
+            decks = decks,
+            cards = listOf(learnedCard, newCard),
+            history = emptyList(),
+            categories = emptyList(),
+            today = LocalDate.of(2025, 6, 15),
+            zoneId = ZoneId.of("UTC"),
+            categorizationMetadata = meta
+        )
+
+        val progNode = dashboard.hierarchyTree.first()
+        assertEquals(2, progNode.totalCards)
+        assertEquals(1, progNode.learnedCards)
+        assertEquals("Courses", AnalyticsEngine.hierarchyLevelPluralTitle(AnalyticsEngine.nextHierarchyChildLevel(progNode.level)))
+
+        val courseNode = AnalyticsEngine.computeHierarchyChildren(dashboard.hierarchyIndex, progNode.id).items.first()
+        assertEquals("Major Topics", AnalyticsEngine.hierarchyLevelPluralTitle(AnalyticsEngine.nextHierarchyChildLevel(courseNode.level)))
+
+        val topicNode = AnalyticsEngine.computeHierarchyChildren(dashboard.hierarchyIndex, courseNode.id).items.first()
+        assertEquals("Subtopics", AnalyticsEngine.hierarchyLevelPluralTitle(AnalyticsEngine.nextHierarchyChildLevel(topicNode.level)))
+
+        var stack = AnalyticsEngine.pushHierarchyModalNode(emptyList(), progNode)
+        stack = AnalyticsEngine.pushHierarchyModalNode(stack, courseNode)
+        stack = AnalyticsEngine.pushHierarchyModalNode(stack, topicNode)
+        assertEquals(3, stack.size)
+
+        // Pushing an ancestor truncates back without duplicates
+        val truncated = AnalyticsEngine.pushHierarchyModalNode(stack, courseNode)
+        assertEquals(listOf(progNode.id, courseNode.id), truncated.map { it.id })
+
+        // Pop removes one level at a time
+        val popped = AnalyticsEngine.popHierarchyModalNode(stack)
+        assertEquals(2, popped.size)
+        assertEquals(courseNode.id, popped.last().id)
+
+        // Reconcile preserves depth and updates metrics from latest index
+        val reconciled = AnalyticsEngine.reconcileHierarchyModalStack(stack, dashboard.hierarchyIndex)
+        assertEquals(3, reconciled.size)
+        assertEquals(1, reconciled.last().learnedCards)
+    }
 }
+
