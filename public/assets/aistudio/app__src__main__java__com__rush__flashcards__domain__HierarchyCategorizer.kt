@@ -327,6 +327,14 @@ object HierarchyCategorizer {
         }
     }
 
+    private fun nextLevelDown(level: HierarchyLevel): HierarchyLevel = when (level) {
+        HierarchyLevel.PROGRAM -> HierarchyLevel.COURSE
+        HierarchyLevel.COURSE -> HierarchyLevel.MAJOR_TOPIC
+        HierarchyLevel.MAJOR_TOPIC -> HierarchyLevel.SUBTOPIC
+        HierarchyLevel.SUBTOPIC -> HierarchyLevel.SPECIFIC_LEARNING_AREA
+        HierarchyLevel.SPECIFIC_LEARNING_AREA -> HierarchyLevel.SPECIFIC_LEARNING_AREA
+    }
+
     private fun inferDeckLevel(
         deck: DeckEntity,
         parentLevel: HierarchyLevel?,
@@ -335,6 +343,17 @@ object HierarchyCategorizer {
         cards: List<CardEntity>,
         categoriesById: Map<String, CategoryEntity>
     ): Triple<HierarchyLevel, Double, String> {
+        // Deterministic top-down cascade: once a parent deck has a tier, ALL non-manual
+        // direct subdecks strictly inherit nextLevelDown(parentLevel).
+        if (parentLevel != null) {
+            val cascaded = nextLevelDown(parentLevel)
+            return Triple(
+                cascaded,
+                0.94,
+                "Auto-cascaded as ${cascaded.label} under ${parentLevel.label}"
+            )
+        }
+
         val titleLower = deck.title.trim().lowercase()
         val descLower = deck.description.trim().lowercase()
         val combinedTitle = "$titleLower $descLower"
@@ -602,7 +621,7 @@ object HierarchyCategorizer {
                     parentDeckId = deck.parentDeckId,
                     hierarchy = mergedHierarchy
                 )
-            } else if (isConfirmed && prev != null) {
+            } else if (isConfirmed && prev != null && (parentLevel == null || getAssignedLevel(prev) == nextLevelDown(parentLevel))) {
                 val assigned = getAssignedLevel(prev) ?: HierarchyLevel.MAJOR_TOPIC
                 val mergedHierarchy = buildHierarchyMap(
                     deck = deck,
@@ -815,11 +834,30 @@ object HierarchyCategorizer {
             confirmedAt = now
         )
 
+        // Strip non-manual records from all descendants so subdecks immediately cascade
+        // Course -> Major Topic -> Subtopic -> Specific Learning Area under this deck's new level.
+        val childrenByParent = decks.filter { it.deletedAt == null }.groupBy { it.parentDeckId }
+        val descendantIds = HashSet<String>()
+        val stack = ArrayDeque<String>()
+        childrenByParent[deckId].orEmpty().forEach { stack.addLast(it.id) }
+        while (stack.isNotEmpty()) {
+            val curId = stack.removeLast()
+            if (!descendantIds.add(curId)) continue
+            childrenByParent[curId].orEmpty().forEach { stack.addLast(it.id) }
+        }
+        val filteredRecords = LinkedHashMap<String, DeckCategorizationRecordDto>(base.records.size + 1)
+        base.records.forEach { (id, rec) ->
+            if (id !in descendantIds || rec.source == SOURCE_MANUAL) {
+                filteredRecords[id] = rec
+            }
+        }
+        filteredRecords[deckId] = manualRecord
+
         val updated = base.copy(
             updatedAt = now,
-            records = base.records + (deckId to manualRecord)
+            records = filteredRecords
         )
-        // Re-reconcile so unconfirmed child subdecks inherit the new parent role cleanly
+        // Re-reconcile so all non-manual descendants cascade cleanly from the parent's new role
         return reconcileMetadata(decks, cards, categories, updated, now)
     }
 

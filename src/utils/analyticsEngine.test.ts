@@ -10,6 +10,7 @@ import {
 } from '../types/rush';
 import {
   HIERARCHY_BATCH_SIZE,
+  HIERARCHY_PROGRAM_BATCH_SIZE,
   buildCollectionAnalyticsReport,
   computeHierarchyChildrenBatch,
   sortDeckMasteryItems,
@@ -231,13 +232,15 @@ test('separates review frequency from mastery and supports all 8 Deck Mastery Ov
   assert.equal(report.coursesOverview[0].title, 'Medical-Surgical Nursing');
   assert.equal(report.coursesOverview[0].metrics.totalCards, 4); // No double-counting across descendants
 
-  const subtopics = report.topicsOverview.filter((item) => item.hierarchyLevel === 'SUBTOPIC');
-  assert.equal(subtopics.length, 4);
+  const topicItems = report.topicsOverview.filter((item) =>
+    ['Asthma', 'COPD', 'Pneumonia', 'Hypertension'].includes(item.title),
+  );
+  assert.equal(topicItems.length, 4);
 
-  const asthma = subtopics.find((i) => i.title === 'Asthma')!;
-  const copd = subtopics.find((i) => i.title === 'COPD')!;
-  const pna = subtopics.find((i) => i.title === 'Pneumonia')!;
-  const htn = subtopics.find((i) => i.title === 'Hypertension')!;
+  const asthma = topicItems.find((i) => i.title === 'Asthma')!;
+  const copd = topicItems.find((i) => i.title === 'COPD')!;
+  const pna = topicItems.find((i) => i.title === 'Pneumonia')!;
+  const htn = topicItems.find((i) => i.title === 'Hypertension')!;
 
   // COPD has far MORE reviews than Asthma, yet far LOWER mastery!
   assert.ok(copd.metrics.totalReviews > asthma.metrics.totalReviews);
@@ -247,14 +250,14 @@ test('separates review frequency from mastery and supports all 8 Deck Mastery Ov
   assert.equal(htn.metrics.strengthStatus, 'INSUFFICIENT_DATA');
 
   // All 8 sort orders
-  assert.equal(sortDeckMasteryItems(subtopics, 'MOST_REVIEWED')[0].title, 'COPD');
-  assert.equal(sortDeckMasteryItems(subtopics, 'LEAST_REVIEWED')[0].title, 'Hypertension');
-  assert.equal(sortDeckMasteryItems(subtopics, 'HIGHEST_MASTERY')[0].title, 'Asthma');
-  assert.equal(sortDeckMasteryItems(subtopics, 'LOWEST_MASTERY')[0].title, 'Hypertension');
-  assert.equal(sortDeckMasteryItems(subtopics, 'HIGHEST_ACCURACY')[0].title, 'Asthma');
-  assert.equal(sortDeckMasteryItems(subtopics, 'LOWEST_ACCURACY')[0].title, 'COPD');
-  assert.equal(sortDeckMasteryItems(subtopics, 'MOST_IMPROVED')[0].title, 'Pneumonia');
-  assert.equal(sortDeckMasteryItems(subtopics, 'LEAST_IMPROVED')[0].title, 'COPD');
+  assert.equal(sortDeckMasteryItems(topicItems, 'MOST_REVIEWED')[0].title, 'COPD');
+  assert.equal(sortDeckMasteryItems(topicItems, 'LEAST_REVIEWED')[0].title, 'Hypertension');
+  assert.equal(sortDeckMasteryItems(topicItems, 'HIGHEST_MASTERY')[0].title, 'Asthma');
+  assert.equal(sortDeckMasteryItems(topicItems, 'LOWEST_MASTERY')[0].title, 'Hypertension');
+  assert.equal(sortDeckMasteryItems(topicItems, 'HIGHEST_ACCURACY')[0].title, 'Asthma');
+  assert.equal(sortDeckMasteryItems(topicItems, 'LOWEST_ACCURACY')[0].title, 'COPD');
+  assert.equal(sortDeckMasteryItems(topicItems, 'MOST_IMPROVED')[0].title, 'Pneumonia');
+  assert.equal(sortDeckMasteryItems(topicItems, 'LEAST_IMPROVED')[0].title, 'COPD');
 
   assert.ok((pna.metrics.improvementDeltaPercent ?? 0) > 40);
   assert.ok((copd.metrics.improvementDeltaPercent ?? 0) < -40);
@@ -307,23 +310,27 @@ test('builds lazy collapsible hierarchical tree with deduplicated metrics at eve
   );
   assert.equal(respChildren.items.length, 3);
 
-  // Hypertension was directly under Medical-Surgical Nursing (skipped Major Topic)
+  // Hypertension is directly under Medical-Surgical Nursing (COURSE), so top-down cascade places it as MAJOR_TOPIC
   const htnNode = msChildren.items.find((c) => c.label === 'Hypertension')!;
-  assert.equal(htnNode.level, 'SUBTOPIC');
+  assert.equal(htnNode.level, 'MAJOR_TOPIC');
   assert.equal(htnNode.metrics.totalCards, 1);
+  assert.equal(htnNode.metrics.newCards, 1);
+  assert.equal(htnNode.metrics.learningCards, 0);
+  assert.equal(htnNode.metrics.learnedCards, 0);
   assert.equal(htnNode.metrics.coveragePercent, 0);
 });
 
-test('lazily paginates large hierarchy levels in batches of 20 and sorts pinned items first', () => {
-  assert.equal(HIERARCHY_BATCH_SIZE, 20);
+test('lazily paginates large hierarchy levels in batches of 10 (5 for Programs) and sorts pinned items first', () => {
+  assert.equal(HIERARCHY_PROGRAM_BATCH_SIZE, 5);
+  assert.equal(HIERARCHY_BATCH_SIZE, 10);
   const course = makeDeck({ id: 'd-course', title: 'Medical-Surgical Nursing' });
-  const subdecks: DeckEntity[] = Array.from({ length: 45 }, (_, i) =>
+  const subdecks: DeckEntity[] = Array.from({ length: 25 }, (_, i) =>
     makeDeck({
       id: `d-sub-${i + 1}`,
       title: `Cardiovascular Topic ${i + 1}`,
       parentDeckId: 'd-course',
       sortOrder: i + 1,
-      isPinned: i === 44, // Last item pinned — should float to the very first slot!
+      isPinned: i === 24, // Last item pinned — should float to the very first slot!
     }),
   );
   const cards: CardEntity[] = subdecks.map((d, i) =>
@@ -347,21 +354,21 @@ test('lazily paginates large hierarchy levels in batches of 20 and sorts pinned 
   const report = buildCollectionAnalyticsReport(col, NOW);
   assert.equal(report.hierarchyRoots.length, 1);
   const root = report.hierarchyRoots[0];
-  assert.equal(root.childCount, 45);
+  assert.equal(root.childCount, 25);
   assert.equal(root.children.length, 0);
 
   const batch1 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 0, HIERARCHY_BATCH_SIZE);
-  assert.equal(batch1.items.length, 20);
-  assert.equal(batch1.totalCount, 45);
+  assert.equal(batch1.items.length, 10);
+  assert.equal(batch1.totalCount, 25);
   assert.equal(batch1.hasMore, true);
-  assert.equal(batch1.items[0].label, 'Cardiovascular Topic 45');
+  assert.equal(batch1.items[0].label, 'Cardiovascular Topic 25');
   assert.equal(batch1.items[0].isPinned, true);
 
-  const batch2 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 20, HIERARCHY_BATCH_SIZE);
-  assert.equal(batch2.items.length, 20);
+  const batch2 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 10, HIERARCHY_BATCH_SIZE);
+  assert.equal(batch2.items.length, 10);
   assert.equal(batch2.hasMore, true);
 
-  const batch3 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 40, HIERARCHY_BATCH_SIZE);
+  const batch3 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 20, HIERARCHY_BATCH_SIZE);
   assert.equal(batch3.items.length, 5);
   assert.equal(batch3.hasMore, false);
 });

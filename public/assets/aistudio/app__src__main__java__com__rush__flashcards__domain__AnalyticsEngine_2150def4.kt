@@ -178,6 +178,9 @@ data class CollectionLearningOverview(
 data class DeckNumericRollup(
     val deckId: String,
     val totalCards: Int = 0,
+    val newCards: Int = 0,
+    val learningCards: Int = 0,
+    val reviewCards: Int = 0,
     val attemptedCards: Int = 0,
     val learnedCards: Int = 0,
     val eligibleCards: Int = 0,
@@ -230,6 +233,9 @@ data class HierarchyAnalyticsNode(
     val categoryId: String? = null,
     val isPinned: Boolean = false,
     val totalCards: Int = 0,
+    val newCards: Int = 0,
+    val learningCards: Int = 0,
+    val reviewCards: Int = 0,
     val attemptedCards: Int = 0,
     val reviewProgressPercent: Int = 0,
     val masteryPercent: Int = 0,
@@ -269,7 +275,8 @@ data class StudyAnalyticsDashboard(
 object AnalyticsEngine {
 
     const val MIN_REVIEWS_FOR_PERFORMANCE = 3
-    const val HIERARCHY_BATCH_SIZE = 20
+    const val HIERARCHY_PROGRAM_BATCH_SIZE = 5
+    const val HIERARCHY_BATCH_SIZE = 10
 
     fun buildDashboard(
         decks: List<DeckEntity>,
@@ -556,6 +563,9 @@ object AnalyticsEngine {
     ): HierarchyAnalyticsNode? {
         val entry = index.entriesById[nodeId] ?: return null
         var totalCards = 0
+        var newCards = 0
+        var learningCards = 0
+        var reviewCards = 0
         var attemptedCards = 0
         var learnedCards = 0
         var eligibleCards = 0
@@ -574,6 +584,9 @@ object AnalyticsEngine {
         entry.expandedDeckIds.forEach { did ->
             val r = index.deckRollups[did] ?: return@forEach
             totalCards += r.totalCards
+            newCards += r.newCards
+            learningCards += r.learningCards
+            reviewCards += r.reviewCards
             attemptedCards += r.attemptedCards
             learnedCards += r.learnedCards
             eligibleCards += r.eligibleCards
@@ -625,6 +638,9 @@ object AnalyticsEngine {
             categoryId = entry.categoryId,
             isPinned = entry.isPinned,
             totalCards = totalCards,
+            newCards = newCards,
+            learningCards = learningCards,
+            reviewCards = reviewCards,
             attemptedCards = attemptedCards,
             reviewProgressPercent = reviewProgressPercent,
             masteryPercent = masteryPercent,
@@ -687,6 +703,9 @@ object AnalyticsEngine {
         activeDecks.forEach { deck ->
             val dCards = cardsByDeck[deck.id].orEmpty().filter { it.deletedAt == null }
             val dHist = historyByDeck[deck.id].orEmpty().filter { it.deletedAt == null }
+            var newCount = 0
+            var learningCount = 0
+            var reviewCount = 0
             var attempted = 0
             var learned = 0
             var eligible = 0
@@ -695,6 +714,11 @@ object AnalyticsEngine {
             var retCount = 0
 
             dCards.forEach { c ->
+                when (c.status) {
+                    CardStatus.NEW -> newCount++
+                    CardStatus.REVIEW -> reviewCount++
+                    CardStatus.LEARNING, CardStatus.RELEARNING -> learningCount++
+                }
                 val cHist = historyByCard[c.id].orEmpty()
                 if (isCardAttempted(c, cHist)) attempted++
                 if (!(c.reviewCount == 0 && c.status == CardStatus.NEW)) {
@@ -748,6 +772,9 @@ object AnalyticsEngine {
             deckRollups[deck.id] = DeckNumericRollup(
                 deckId = deck.id,
                 totalCards = dCards.size,
+                newCards = newCount,
+                learningCards = learningCount,
+                reviewCards = reviewCount,
                 attemptedCards = attempted,
                 learnedCards = learned,
                 eligibleCards = eligible,

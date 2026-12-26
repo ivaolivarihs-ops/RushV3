@@ -14,7 +14,8 @@ import { collectDescendantDeckIds } from './deckOrganizer';
 import { formatHierarchyPath, reconcileCategorizationMetadata } from './hierarchyCategorizer';
 
 export const MIN_REVIEWS_FOR_PERFORMANCE = 3;
-export const HIERARCHY_BATCH_SIZE = 20;
+export const HIERARCHY_PROGRAM_BATCH_SIZE = 5;
+export const HIERARCHY_BATCH_SIZE = 10;
 
 export type DeckMasteryCategoryTab = 'COURSES' | 'TOPICS';
 
@@ -891,7 +892,7 @@ export function buildCollectionAnalyticsReport(
     return built;
   };
 
-  // Materialize ONLY top-level roots initially; children load lazily in batches of 20 on expand
+  // Materialize ONLY top-level roots initially; children load lazily in batches of 10 on expand
   const hierarchyRoots = rootIds
     .map((id) => entriesById.get(id))
     .filter((e): e is LazyHierarchyEntry => Boolean(e))
@@ -922,7 +923,7 @@ export function buildCollectionAnalyticsReport(
 }
 
 /**
- * Lazily computes analytics for a single batch (max 20) of child hierarchy nodes ONLY when expanded.
+ * Lazily computes analytics for a single batch (max 10) of child hierarchy nodes ONLY when expanded.
  */
 export function computeHierarchyChildrenBatch(
   index: LazyHierarchyIndex,

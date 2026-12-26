@@ -686,7 +686,9 @@ export function reconcileCategorizationMetadata(
     preliminaryLevelByDeck.set(deck.id, pickWinningLevel(signals).level);
   }
 
-  // Pass 3: Top-down contextual resolution honoring parent classifications & locked manual/confirmed overrides
+  // Pass 3: Top-down deterministic cascade — root deck can be categorized freely;
+  // every non-manual subdeck strictly cascades +1 tier below its parent
+  // (Program -> Course -> Major Topic -> Subtopic -> Specific Learning Area).
   const topDownDecks = [...activeDecks].sort((a, b) => getDepth(a.id) - getDepth(b.id));
   const finalAssignedLevel = new Map<string, ConcreteHierarchyLevel>();
   const finalConfidence = new Map<string, number>();
@@ -694,21 +696,42 @@ export function reconcileCategorizationMetadata(
 
   for (const deck of topDownDecks) {
     const existing = existingRecords[deck.id];
-    const isLocked =
+    const parentDeck = deck.parentDeckId ? deckById.get(deck.parentDeckId) : undefined;
+    const parentLevel = parentDeck ? finalAssignedLevel.get(parentDeck.id) : undefined;
+    const isManualLocked = Boolean(
       existing &&
-      (existing.isManualOverride || existing.source === 'MANUAL' || existing.source === 'CONFIRMED');
+        (existing.isManualOverride || existing.source === 'MANUAL') &&
+        existing.assignedLevel !== 'UNCLASSIFIED',
+    );
+    const isRootConfirmedLocked = Boolean(
+      !parentLevel &&
+        existing &&
+        existing.source === 'CONFIRMED' &&
+        existing.assignedLevel !== 'UNCLASSIFIED',
+    );
 
-    if (isLocked && existing.assignedLevel !== 'UNCLASSIFIED') {
+    if ((isManualLocked || isRootConfirmedLocked) && existing && existing.assignedLevel !== 'UNCLASSIFIED') {
       finalAssignedLevel.set(deck.id, existing.assignedLevel);
       finalConfidence.set(deck.id, existing.confidence);
       finalReason.set(deck.id, existing.reason);
       continue;
     }
 
+    if (parentLevel) {
+      // Deterministic top-down cascade: ALL direct subdecks automatically take nextLevelDown(parentLevel)
+      const cascadedLevel = nextLevelDown(parentLevel);
+      finalAssignedLevel.set(deck.id, cascadedLevel);
+      finalConfidence.set(deck.id, 0.94);
+      finalReason.set(
+        deck.id,
+        `Auto-cascaded as ${HIERARCHY_LEVEL_LABELS[cascadedLevel]} under ${HIERARCHY_LEVEL_LABELS[parentLevel]} "${parentDeck!.title}"`,
+      );
+      continue;
+    }
+
+    // Root deck (no parent deck): infer cleanly from category, title, or child breadth
     const signals = { ...baseSignalsByDeck.get(deck.id)! };
     const reasons: string[] = [];
-    const parentDeck = deck.parentDeckId ? deckById.get(deck.parentDeckId) : undefined;
-    const parentLevel = parentDeck ? finalAssignedLevel.get(parentDeck.id) : undefined;
     const children = childrenByParent.get(deck.id) ?? [];
 
     const hasTitleMatch =
@@ -723,38 +746,20 @@ export function reconcileCategorizationMetadata(
       reasons.push('matched academic subject naming');
     }
 
-    if (parentLevel) {
-      const expectedChild = nextLevelDown(parentLevel);
-      const pRank = levelRank(parentLevel);
-
-      // A child should normally sit strictly below its parent level (unless parent is already SPECIFIC_LEARNING_AREA)
-      if (pRank >= levelRank('PROGRAM')) signals.PROGRAM -= 6.0;
-      if (pRank >= levelRank('COURSE')) signals.COURSE -= 5.0;
-      if (pRank >= levelRank('MAJOR_TOPIC')) signals.MAJOR_TOPIC -= 4.5;
-      if (pRank >= levelRank('SUBTOPIC')) signals.SUBTOPIC -= 4.5;
-
-      // Boost expected child tier proportionally — softer if title already strongly indicates a deeper skipped level
-      const boost = hasTitleMatch ? 2.4 : 4.2;
-      signals[expectedChild] += boost;
-      reasons.push(`child of ${HIERARCHY_LEVEL_LABELS[parentLevel]} "${parentDeck!.title}"`);
-    } else {
-      // Root deck without strong signals: inspect whether it sits inside an existing Course category or has subdecks
-      const resolvedCats = resolveDeckCategorizationIds(deck, categoriesById);
-      if (!hasTitleMatch) {
-        if (children.length >= 2) {
-          signals.COURSE += 2.6;
-          reasons.push(`parent of ${children.length} subject subdecks`);
-        } else if (resolvedCats.courseCategoryId) {
-          signals.MAJOR_TOPIC += 2.2;
-          reasons.push('assigned to a Course category');
-        } else if (children.length === 1) {
-          signals.COURSE += 1.6;
-          reasons.push('top-level deck with subdeck');
-        } else {
-          // Single standalone deck with no parent & no subdecks defaults to Major Topic unless disease/area signals win
-          signals.MAJOR_TOPIC += 1.4;
-          reasons.push('standalone deck');
-        }
+    const resolvedCats = resolveDeckCategorizationIds(deck, categoriesById);
+    if (!hasTitleMatch) {
+      if (children.length >= 2) {
+        signals.COURSE += 2.6;
+        reasons.push(`parent of ${children.length} subject subdecks`);
+      } else if (resolvedCats.courseCategoryId) {
+        signals.MAJOR_TOPIC += 2.2;
+        reasons.push('assigned to a Course category');
+      } else if (children.length === 1) {
+        signals.COURSE += 1.6;
+        reasons.push('top-level deck with subdeck');
+      } else {
+        signals.MAJOR_TOPIC += 1.4;
+        reasons.push('standalone deck');
       }
     }
 
@@ -772,11 +777,14 @@ export function reconcileCategorizationMetadata(
     );
   }
 
-  // Pass 4: Assemble final records, preserving locked manual/confirmed records intact
+  // Pass 4: Assemble final records, preserving manual overrides and keeping subdecks cascaded cleanly
   const records: Record<string, DeckCategorizationRecord> = {};
   for (const deck of topDownDecks) {
     const existing = existingRecords[deck.id];
     const resolvedCats = resolveDeckCategorizationIds(deck, categoriesById);
+    const parentDeck = deck.parentDeckId ? deckById.get(deck.parentDeckId) : undefined;
+    const parentLevel = parentDeck ? finalAssignedLevel.get(parentDeck.id) : undefined;
+    const expectedLevel = finalAssignedLevel.get(deck.id) ?? 'MAJOR_TOPIC';
     const categoriesUnchanged = Boolean(
       existing &&
         existing.parentDeckId === (deck.parentDeckId ?? null) &&
@@ -789,7 +797,10 @@ export function reconcileCategorizationMetadata(
       existing && (existing.isManualOverride || existing.source === 'MANUAL'),
     );
     const isConfirmedLocked = Boolean(
-      existing && existing.source === 'CONFIRMED' && categoriesUnchanged,
+      existing &&
+        existing.source === 'CONFIRMED' &&
+        categoriesUnchanged &&
+        (!parentLevel || existing.assignedLevel === expectedLevel),
     );
 
     if (isManualLocked || isConfirmedLocked) {
@@ -820,11 +831,12 @@ export function reconcileCategorizationMetadata(
         isUserCreatedCategory(resolvedCats.categoryId),
     );
 
-    // Preserve existing valid AUTO record if not forcing re-detection and structure/categories didn't change
+    // Preserve existing valid AUTO record if not forcing re-detection, structure/categories didn't change,
+    // and subdeck level still matches the top-down cascade.
     if (
       existing &&
       !forceAutoRedetect &&
-      existing.assignedLevel !== 'UNCLASSIFIED' &&
+      existing.assignedLevel === expectedLevel &&
       existing.parentDeckId === (deck.parentDeckId ?? null) &&
       existing.categoryIds?.programCategoryId === resolvedCats.programCategoryId &&
       existing.categoryIds?.courseCategoryId === resolvedCats.courseCategoryId &&
@@ -846,7 +858,7 @@ export function reconcileCategorizationMetadata(
 
     const built = buildAutoDeckRecord({
       deck,
-      assignedLevel: finalAssignedLevel.get(deck.id) ?? 'MAJOR_TOPIC',
+      assignedLevel: expectedLevel,
       confidence: finalConfidence.get(deck.id) ?? 0.65,
       reason: finalReason.get(deck.id) ?? 'inferred from deck structure',
       deckById,
@@ -921,6 +933,7 @@ export function setManualDeckCategorization(
   );
   const resolvedCats = resolveDeckCategorizationIds(deck, categoriesById);
 
+  const assignedRank = levelRank(assignedLevel);
   const nextRecord: DeckCategorizationRecord = {
     deckId,
     assignedLevel,
@@ -932,19 +945,27 @@ export function setManualDeckCategorization(
     program:
       input.programLabel !== undefined
         ? makeManualRef(input.programLabel, 'PROGRAM', existing?.program ?? null, 'prog')
-        : (existing?.program ?? null),
+        : assignedRank >= levelRank('PROGRAM')
+          ? (existing?.program ?? null)
+          : null,
     course:
       input.courseLabel !== undefined
         ? makeManualRef(input.courseLabel, 'COURSE', existing?.course ?? null, 'course')
-        : (existing?.course ?? null),
+        : assignedRank >= levelRank('COURSE')
+          ? (existing?.course ?? null)
+          : null,
     majorTopic:
       input.majorTopicLabel !== undefined
         ? makeManualRef(input.majorTopicLabel, 'MAJOR_TOPIC', existing?.majorTopic ?? null, 'topic')
-        : (existing?.majorTopic ?? null),
+        : assignedRank >= levelRank('MAJOR_TOPIC')
+          ? (existing?.majorTopic ?? null)
+          : null,
     subtopic:
       input.subtopicLabel !== undefined
         ? makeManualRef(input.subtopicLabel, 'SUBTOPIC', existing?.subtopic ?? null, 'subtopic')
-        : (existing?.subtopic ?? null),
+        : assignedRank >= levelRank('SUBTOPIC')
+          ? (existing?.subtopic ?? null)
+          : null,
     specificLearningArea:
       input.specificLearningAreaLabel !== undefined
         ? makeManualRef(
@@ -953,21 +974,23 @@ export function setManualDeckCategorization(
             existing?.specificLearningArea ?? null,
             'area',
           )
-        : (existing?.specificLearningArea ?? null),
+        : assignedRank >= levelRank('SPECIFIC_LEARNING_AREA')
+          ? (existing?.specificLearningArea ?? null)
+          : null,
     categoryIds: resolvedCats,
     updatedAt: nowMs,
   };
 
-  // Ensure the deck itself appears in its own assigned slot if that slot was left blank
-  if (assignedLevel === 'PROGRAM' && !nextRecord.program) {
+  // Ensure the deck itself appears in its own assigned slot (unless custom label was explicitly given)
+  if (assignedLevel === 'PROGRAM' && input.programLabel === undefined) {
     nextRecord.program = { id: `deck:${deck.id}`, label: deck.title.trim(), level: 'PROGRAM' };
-  } else if (assignedLevel === 'COURSE' && !nextRecord.course) {
+  } else if (assignedLevel === 'COURSE' && input.courseLabel === undefined) {
     nextRecord.course = { id: `deck:${deck.id}`, label: deck.title.trim(), level: 'COURSE' };
-  } else if (assignedLevel === 'MAJOR_TOPIC' && !nextRecord.majorTopic) {
+  } else if (assignedLevel === 'MAJOR_TOPIC' && input.majorTopicLabel === undefined) {
     nextRecord.majorTopic = { id: `deck:${deck.id}`, label: deck.title.trim(), level: 'MAJOR_TOPIC' };
-  } else if (assignedLevel === 'SUBTOPIC' && !nextRecord.subtopic) {
+  } else if (assignedLevel === 'SUBTOPIC' && input.subtopicLabel === undefined) {
     nextRecord.subtopic = { id: `deck:${deck.id}`, label: deck.title.trim(), level: 'SUBTOPIC' };
-  } else if (assignedLevel === 'SPECIFIC_LEARNING_AREA' && !nextRecord.specificLearningArea) {
+  } else if (assignedLevel === 'SPECIFIC_LEARNING_AREA' && input.specificLearningAreaLabel === undefined) {
     nextRecord.specificLearningArea = {
       id: `deck:${deck.id}`,
       label: deck.title.trim(),
@@ -975,19 +998,47 @@ export function setManualDeckCategorization(
     };
   }
 
+  // Collect all descendant decks so non-manual descendants immediately re-cascade from this deck's new level
+  const activeDecks = collection.decks.filter((d) => !d.deletedAt);
+  const childrenMap = new Map<string, string[]>();
+  for (const d of activeDecks) {
+    if (d.parentDeckId) {
+      const list = childrenMap.get(d.parentDeckId);
+      if (list) list.push(d.id);
+      else childrenMap.set(d.parentDeckId, [d.id]);
+    }
+  }
+  const descendantIds = new Set<string>();
+  const stack = [...(childrenMap.get(deckId) ?? [])];
+  while (stack.length > 0) {
+    const curId = stack.pop()!;
+    if (!descendantIds.add(curId)) continue;
+    for (const childId of childrenMap.get(curId) ?? []) {
+      stack.push(childId);
+    }
+  }
+
+  const nextRecords: Record<string, DeckCategorizationRecord> = {
+    ...base.records,
+    [deckId]: nextRecord,
+  };
+  for (const descId of descendantIds) {
+    const descRec = nextRecords[descId];
+    if (descRec && !descRec.isManualOverride && descRec.source !== 'MANUAL') {
+      delete nextRecords[descId];
+    }
+  }
+
   const nextCollection: RushCollection = {
     ...collection,
     categorizationMetadata: {
       schemaVersion: HIERARCHY_METADATA_SCHEMA_VERSION,
       generatedAt: nowMs,
-      records: {
-        ...base.records,
-        [deckId]: nextRecord,
-      },
+      records: nextRecords,
     },
   };
 
-  // Re-evaluate unconfirmed descendants so children adapt immediately when a parent's level changes
+  // Re-evaluate descendants so subdecks automatically cascade Course -> Major Topic -> Subtopic -> Specific Learning Area
   return reconcileCategorizationMetadata(nextCollection, { nowMs, forceAutoRedetect: true });
 }
 

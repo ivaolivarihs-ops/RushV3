@@ -187,11 +187,48 @@ test('skips unsupported levels and never misclassifies diseases as courses or le
   assert.equal(meta.records['d-standalone-asthma'].majorTopic, null);
 
   assert.equal(meta.records['d-course'].assignedLevel, 'COURSE');
-  assert.equal(meta.records['d-direct-meds'].assignedLevel, 'SPECIFIC_LEARNING_AREA');
-  assert.equal(meta.records['d-direct-meds'].majorTopic, null);
-  assert.equal(meta.records['d-direct-meds'].subtopic, null);
+  // Direct child of a COURSE strictly cascades one level down to MAJOR_TOPIC (no sibling misplacement)
+  assert.equal(meta.records['d-direct-meds'].assignedLevel, 'MAJOR_TOPIC');
+  assert.equal(meta.records['d-direct-meds'].course?.label, 'Pediatric Nursing');
+  assert.equal(meta.records['d-direct-meds'].majorTopic?.label, 'Medications');
 
+  // Direct child of a SUBTOPIC strictly cascades one level down to SPECIFIC_LEARNING_AREA
   assert.equal(meta.records['d-ambig'].assignedLevel, 'SPECIFIC_LEARNING_AREA');
+});
+
+test('categorizing a root deck as Program strictly auto-cascades Course -> Major Topic -> Subtopic -> Specific Learning Area to all subdecks', () => {
+  const decks: DeckEntity[] = [
+    makeDeck({ id: 'd-root', title: 'Nursing Board Prep' }),
+    makeDeck({ id: 'd-c1', title: 'Asthma', parentDeckId: 'd-root' }), // Disease keyword should still become Course under Program!
+    makeDeck({ id: 'd-c2', title: 'Medications', parentDeckId: 'd-root' }), // Learning-area keyword should still become Course under Program!
+    makeDeck({ id: 'd-mt', title: 'Unit 1 Overview', parentDeckId: 'd-c1' }),
+    makeDeck({ id: 'd-st', title: 'Pathophysiology', parentDeckId: 'd-mt' }),
+    makeDeck({ id: 'd-sla', title: 'Clinical Scenarios', parentDeckId: 'd-st' }),
+    makeDeck({ id: 'd-deep', title: 'Extra Drill', parentDeckId: 'd-sla' }),
+  ];
+
+  let collection = makeBaseCollection(decks);
+  collection = {
+    ...collection,
+    categorizationMetadata: setManualDeckCategorization(collection, 'd-root', {
+      assignedLevel: 'PROGRAM',
+      programLabel: 'Nursing Board Prep',
+    }),
+  };
+
+  const recs = collection.categorizationMetadata!.records;
+  assert.equal(recs['d-root'].assignedLevel, 'PROGRAM');
+  assert.equal(recs['d-c1'].assignedLevel, 'COURSE');
+  assert.equal(recs['d-c2'].assignedLevel, 'COURSE');
+  assert.equal(recs['d-mt'].assignedLevel, 'MAJOR_TOPIC');
+  assert.equal(recs['d-st'].assignedLevel, 'SUBTOPIC');
+  assert.equal(recs['d-sla'].assignedLevel, 'SPECIFIC_LEARNING_AREA');
+  // Deeper levels clamp cleanly at SPECIFIC_LEARNING_AREA
+  assert.equal(recs['d-deep'].assignedLevel, 'SPECIFIC_LEARNING_AREA');
+  assert.equal(
+    formatHierarchyPath(recs['d-sla']),
+    'Nursing Board Prep › Asthma › Unit 1 Overview › Pathophysiology › Clinical Scenarios',
+  );
 });
 
 test('manual overrides and confirmations persist across .rush export/import and missing metadata triggers fallback auto-detection', async () => {

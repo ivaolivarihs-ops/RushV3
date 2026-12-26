@@ -170,3 +170,122 @@ export function AdaptiveFitText({
     </div>
   );
 }
+
+export interface AdaptiveDeckCountersProps {
+  newCards: number;
+  learningCards: number;
+  reviewCards: number;
+  maxFontSize?: number;
+  minFontSize?: number;
+  className?: string;
+}
+
+/**
+ * Always-visible single-line New / Learning / Review (0 / 0 / 0) counter
+ * that automatically scales its font size down inside narrow cards so
+ * large counts never wrap or clip out of view.
+ */
+export function AdaptiveDeckCounters({
+  newCards,
+  learningCards,
+  reviewCards,
+  maxFontSize = 12,
+  minFontSize = 8.5,
+  className = '',
+}: AdaptiveDeckCountersProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLSpanElement | null>(null);
+  const [fontSize, setFontSize] = useState<number>(maxFontSize);
+
+  const label = `${newCards} / ${learningCards} / ${reviewCards}`;
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const el = contentRef.current;
+    if (!container || !el) return;
+
+    let rafId = 0;
+    let disposed = false;
+    let lastWidth = -1;
+
+    const fit = () => {
+      if (disposed) return;
+      const availWidth = container.clientWidth;
+      if (availWidth <= 0) return;
+
+      const fitsAt = (size: number): boolean => {
+        el.style.fontSize = `${size}px`;
+        return el.scrollWidth <= availWidth + 0.5;
+      };
+
+      let best = minFontSize;
+      if (fitsAt(maxFontSize)) {
+        best = maxFontSize;
+      } else {
+        let low = Math.round(minFontSize * 2);
+        let high = Math.round(maxFontSize * 2);
+        while (low <= high) {
+          const mid = Math.floor((low + high) / 2);
+          const candidate = mid / 2;
+          if (fitsAt(candidate)) {
+            best = candidate;
+            low = mid + 1;
+          } else {
+            high = mid - 1;
+          }
+        }
+      }
+
+      el.style.fontSize = `${best}px`;
+      lastWidth = container.clientWidth;
+      setFontSize((prev) => (Math.abs(prev - best) >= 0.25 ? best : prev));
+    };
+
+    fit();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        const nextWidth = entry ? Math.round(entry.contentRect.width) : container.clientWidth;
+        if (Math.abs(nextWidth - lastWidth) < 1) return;
+        cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => fit());
+      });
+      ro.observe(container);
+      return () => {
+        disposed = true;
+        cancelAnimationFrame(rafId);
+        ro.disconnect();
+      };
+    }
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [label, maxFontSize, minFontSize]);
+
+  return (
+    <div ref={containerRef} className={`w-full min-w-0 overflow-hidden ${className}`}>
+      <span
+        ref={contentRef}
+        data-testid="deck-status-counters"
+        aria-label={`${newCards} new, ${learningCards} learning, ${reviewCards} review`}
+        className="inline-flex items-center gap-1 font-bold whitespace-nowrap tabular-nums leading-tight"
+        style={{ fontSize: `${fontSize}px` }}
+      >
+        <span className="text-sky-600 dark:text-sky-400" title="New">
+          {newCards}
+        </span>
+        <span className="opacity-50 font-normal">/</span>
+        <span className="text-amber-600 dark:text-amber-300" title="Learning">
+          {learningCards}
+        </span>
+        <span className="opacity-50 font-normal">/</span>
+        <span className="text-emerald-600 dark:text-emerald-400" title="Review">
+          {reviewCards}
+        </span>
+      </span>
+    </div>
+  );
+}

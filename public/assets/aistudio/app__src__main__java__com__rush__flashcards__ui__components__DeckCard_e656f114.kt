@@ -29,11 +29,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -61,7 +64,7 @@ fun AdaptiveFitText(
 ) {
     val safeMin = minFontSize.value.coerceAtMost(maxFontSize.value)
     // Fast path: very short strings or fixed-size labels skip BoxWithConstraints subcomposition completely
-    if (text.isEmpty() || maxFontSize.value <= safeMin + 0.1f || (text.length <= 10 && maxLines == 1)) {
+    if (text.isEmpty() || maxFontSize.value <= safeMin + 0.1f || (text.length <= 4 && maxLines == 1)) {
         Text(
             text = text,
             style = style.copy(
@@ -148,12 +151,13 @@ fun AdaptiveFitText(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CompactDeckCounters(
     newCards: Int,
     learningCards: Int,
     reviewCards: Int,
+    maxFontSize: TextUnit = 11.5.sp,
+    minFontSize: TextUnit = 8.sp,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalRushThemeTokens.current
@@ -161,38 +165,81 @@ fun CompactDeckCounters(
     val learningTint = if (tokens.isDark) Color(0xFFF6CE5B) else CramColors.Moderate
     val reviewTint = if (tokens.isDark) Color(0xFF66E2A0) else CramColors.Easy
     val separatorTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        modifier = modifier
-    ) {
+    val baseStyle = MaterialTheme.typography.labelSmall
+    val counterText = remember(newCards, learningCards, reviewCards, newTint, learningTint, reviewTint, separatorTint) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = newTint, fontWeight = FontWeight.Bold)) {
+                append(newCards.toString())
+            }
+            withStyle(SpanStyle(color = separatorTint, fontWeight = FontWeight.Normal)) {
+                append(" / ")
+            }
+            withStyle(SpanStyle(color = learningTint, fontWeight = FontWeight.Bold)) {
+                append(learningCards.toString())
+            }
+            withStyle(SpanStyle(color = separatorTint, fontWeight = FontWeight.Normal)) {
+                append(" / ")
+            }
+            withStyle(SpanStyle(color = reviewTint, fontWeight = FontWeight.Bold)) {
+                append(reviewCards.toString())
+            }
+        }
+    }
+
+    val safeMin = minFontSize.value.coerceAtMost(maxFontSize.value)
+    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
+
+    BoxWithConstraints(modifier = modifier) {
+        val maxWidthPx = constraints.maxWidth
+        val fittedSizeSp = remember(counterText, maxWidthPx, maxFontSize.value, safeMin, baseStyle) {
+            if (maxWidthPx <= 0 || maxWidthPx == Constraints.Infinity) {
+                maxFontSize.value
+            } else {
+                val measureConstraints = Constraints(maxWidth = maxWidthPx)
+                fun fits(sizeSp: Float): Boolean {
+                    val result = textMeasurer.measure(
+                        text = counterText,
+                        style = baseStyle.copy(
+                            fontSize = sizeSp.sp,
+                            lineHeight = (sizeSp * 1.18f).sp
+                        ),
+                        overflow = TextOverflow.Clip,
+                        softWrap = false,
+                        maxLines = 1,
+                        constraints = measureConstraints
+                    )
+                    return !result.hasVisualOverflow && !result.didOverflowWidth
+                }
+
+                if (fits(maxFontSize.value)) {
+                    maxFontSize.value
+                } else {
+                    var low = safeMin
+                    var high = maxFontSize.value
+                    var best = safeMin
+                    repeat(5) {
+                        val mid = (low + high) * 0.5f
+                        if (fits(mid)) {
+                            best = mid
+                            low = mid
+                        } else {
+                            high = mid
+                        }
+                    }
+                    best
+                }
+            }
+        }
+
         Text(
-            text = newCards.toString(),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = newTint
-        )
-        Text(
-            text = "/",
-            style = MaterialTheme.typography.labelSmall,
-            color = separatorTint
-        )
-        Text(
-            text = learningCards.toString(),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = learningTint
-        )
-        Text(
-            text = "/",
-            style = MaterialTheme.typography.labelSmall,
-            color = separatorTint
-        )
-        Text(
-            text = reviewCards.toString(),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = reviewTint
+            text = counterText,
+            style = baseStyle.copy(
+                fontSize = fittedSizeSp.sp,
+                lineHeight = (fittedSizeSp * 1.18f).sp
+            ),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -395,13 +442,12 @@ fun DeckCard(
                         )
                     }
                 }
-                if (item.totalCards > 0) {
-                    CompactDeckCounters(
-                        newCards = item.newCards,
-                        learningCards = item.learningCards,
-                        reviewCards = item.reviewCards
-                    )
-                }
+                CompactDeckCounters(
+                    newCards = item.newCards,
+                    learningCards = item.learningCards,
+                    reviewCards = item.reviewCards,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -540,7 +586,7 @@ fun MainDeckGridTile(
     val onPrimaryTint = MaterialTheme.colorScheme.onPrimary
     val unselectedBadgeBorder = MaterialTheme.colorScheme.outline
 
-    val tileHeight = (150f * fontScale.coerceIn(1f, 1.35f)).dp
+    val tileHeight = (158f * fontScale.coerceIn(1f, 1.35f)).dp
 
     Box(modifier = modifier) {
         RushModernCard(
@@ -706,24 +752,27 @@ fun MainDeckGridTile(
                         text = item.deck.title,
                         style = MaterialTheme.typography.titleSmall,
                         maxFontSize = 14.5.sp,
-                        minFontSize = 10.sp,
-                        maxLines = 3,
+                        minFontSize = 9.5.sp,
+                        maxLines = 2,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Text(
+                    AdaptiveFitText(
                         text = "${item.totalCards} Card${if (item.totalCards == 1) "" else "s"}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        maxFontSize = 12.sp,
+                        minFontSize = 9.sp,
+                        maxLines = 1,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    if (item.totalCards > 0) {
-                        CompactDeckCounters(
-                            newCards = item.newCards,
-                            learningCards = item.learningCards,
-                            reviewCards = item.reviewCards
-                        )
-                    }
+                    CompactDeckCounters(
+                        newCards = item.newCards,
+                        learningCards = item.learningCards,
+                        reviewCards = item.reviewCards,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 if (fontScale >= 1.7f) {

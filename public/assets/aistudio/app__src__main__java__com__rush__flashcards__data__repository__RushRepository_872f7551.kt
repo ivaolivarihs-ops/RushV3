@@ -640,9 +640,9 @@ class RushRepository(
         statsMap.values
             .filter { !it.deck.isArchived && it.deck.parentDeckId == null }
             .sortedWith(
-                compareBy<DeckWithStats> { it.deck.sortOrder }
+                compareByDescending<DeckWithStats> { it.deck.isPinned }
+                    .thenBy { it.deck.sortOrder }
                     .thenByDescending { it.deck.isMainDeck }
-                    .thenByDescending { it.deck.isPinned }
                     .thenByDescending { it.deck.isFavorite }
                     .thenByDescending { it.deck.updatedAt }
             )
@@ -652,8 +652,8 @@ class RushRepository(
         statsMap.values
             .filter { !it.deck.isArchived && it.deck.parentDeckId == parentDeckId }
             .sortedWith(
-                compareBy<DeckWithStats> { it.deck.sortOrder }
-                    .thenByDescending { it.deck.isPinned }
+                compareByDescending<DeckWithStats> { it.deck.isPinned }
+                    .thenBy { it.deck.sortOrder }
                     .thenByDescending { it.deck.isFavorite }
                     .thenBy { it.deck.title.lowercase() }
             )
@@ -662,7 +662,10 @@ class RushRepository(
     fun observeFavoriteDecks(): Flow<List<DeckWithStats>> = hierarchicalDeckStatsFlow.map { statsMap ->
         statsMap.values
             .filter { it.deck.isFavorite }
-            .sortedByDescending { it.deck.updatedAt }
+            .sortedWith(
+                compareByDescending<DeckWithStats> { it.deck.isPinned }
+                    .thenByDescending { it.deck.updatedAt }
+            )
     }.flowOn(Dispatchers.Default)
 
     fun observeRecentlyStudied(): Flow<List<DeckWithStats>> = hierarchicalDeckStatsFlow.map { statsMap ->

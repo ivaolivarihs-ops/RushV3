@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { HIERARCHY_LEVEL_LABELS, type DeckCategorizationRecord } from '../types/rush';
 import { completionPercent, type DeckWithStats } from '../utils/deckOrganizer';
-import { AdaptiveFitText } from './AdaptiveFitText';
+import { AdaptiveDeckCounters, AdaptiveFitText } from './AdaptiveFitText';
 
 export interface DeckGridTileProps {
   item: DeckWithStats;
@@ -140,22 +140,37 @@ export function DeckGridTile({
             </button>
           )}
 
-          <Folder
-            className="w-3.5 h-3.5 shrink-0"
-            style={{ color: 'var(--rush-primary)' }}
-            aria-hidden="true"
-          />
-
-          <div className="min-w-0 flex-1">
-            <AdaptiveFitText
-              text={topMetaText || 'Deck'}
-              maxFontSize={11}
-              minFontSize={9.5}
-              maxLines={1}
-              className="font-medium tabular-nums"
-              style={{ color: 'var(--rush-on-muted)' }}
-            />
-          </div>
+          {showSubdeckCount ? (
+            <span
+              className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium whitespace-nowrap truncate max-w-full border"
+              style={{
+                backgroundColor: 'var(--rush-surface-2)',
+                borderColor: 'var(--rush-border)',
+                color: 'var(--rush-on-surface)',
+              }}
+              title={topMetaText || undefined}
+            >
+              {item.subdeckCount} Subdeck{item.subdeckCount === 1 ? '' : 's'}
+            </span>
+          ) : (
+            <>
+              <Folder
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: 'var(--rush-primary)' }}
+                aria-hidden="true"
+              />
+              <div className="min-w-0 flex-1">
+                <AdaptiveFitText
+                  text={hierarchyLabel || item.categoryName || 'Deck'}
+                  maxFontSize={11}
+                  minFontSize={9}
+                  maxLines={1}
+                  className="font-medium tabular-nums"
+                  style={{ color: 'var(--rush-on-muted)' }}
+                />
+              </div>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
@@ -329,21 +344,38 @@ export function DeckGridTile({
         </div>
       </div>
 
-      {/* Middle row: fixed-height slot where ONLY title typography adapts */}
+      {/* Middle row: adaptive title + card count + always-visible 0 / 0 / 0 alongside circular ring */}
       <button
         type="button"
         onClick={handleTileClick}
-        className="w-full h-[64px] flex items-center justify-between gap-3 text-left shrink-0 overflow-hidden focus:outline-none"
+        className="w-full flex-1 min-h-0 flex items-center justify-between gap-2.5 text-left overflow-hidden focus:outline-none py-1"
       >
-        <div className="min-w-0 flex-1 h-full flex items-center overflow-hidden">
+        <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5 overflow-hidden">
+          <div className="w-full min-w-0">
+            <AdaptiveFitText
+              as="h3"
+              text={item.deck.title}
+              maxFontSize={15}
+              minFontSize={10}
+              lineHeight={1.18}
+              maxLines={2}
+              className="font-bold tracking-tight"
+            />
+          </div>
           <AdaptiveFitText
-            as="h3"
-            text={item.deck.title}
-            maxFontSize={15}
-            minFontSize={10.5}
-            lineHeight={1.2}
-            maxLines={3}
-            className="font-bold tracking-tight"
+            text={`${item.totalCards} Card${item.totalCards === 1 ? '' : 's'}`}
+            maxFontSize={12}
+            minFontSize={9.5}
+            maxLines={1}
+            className="font-medium tabular-nums"
+            style={{ color: 'var(--rush-on-muted)' }}
+          />
+          <AdaptiveDeckCounters
+            newCards={item.newCards}
+            learningCards={item.learningCards}
+            reviewCards={item.reviewCards}
+            maxFontSize={12}
+            minFontSize={8.5}
           />
         </div>
 
@@ -388,47 +420,44 @@ export function DeckGridTile({
         </div>
       </button>
 
-      {/* Bottom row: consistent numerical card counts + status breakdown + notes button */}
-      <div
-        className="pt-2 border-t flex items-center justify-between gap-1.5 sm:gap-2 h-8 shrink-0 overflow-hidden"
-        style={{ borderColor: 'var(--rush-border)' }}
-      >
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 tabular-nums">
-          <span className="text-xs font-medium whitespace-nowrap" style={{ color: 'var(--rush-on-muted)' }}>
-            {item.totalCards} Card{item.totalCards === 1 ? '' : 's'}
-          </span>
+      {/* Bottom row: hierarchy/category label + optional notes button */}
+      {(onOpenNotes || hierarchyLabel || item.categoryName) && (
+        <div
+          className="pt-1.5 border-t flex items-center justify-between gap-1.5 h-7 shrink-0 overflow-hidden"
+          style={{ borderColor: 'var(--rush-border)' }}
+        >
+          <div className="min-w-0 flex-1">
+            <AdaptiveFitText
+              text={[hierarchyLabel, item.categoryName].filter(Boolean).join(' · ') || 'Deck'}
+              maxFontSize={11}
+              minFontSize={9}
+              maxLines={1}
+              className="font-medium"
+              style={{ color: 'var(--rush-on-muted)' }}
+            />
+          </div>
 
-          {item.totalCards > 0 && (
-            <span className="inline-flex items-center gap-0.5 sm:gap-1 text-xs font-bold whitespace-nowrap">
-              <span className="text-blue-700 dark:text-sky-400" title="New">{item.newCards}</span>
-              <span className="opacity-50 font-normal">/</span>
-              <span className="text-amber-700 dark:text-amber-400" title="Learning">{item.learningCards}</span>
-              <span className="opacity-50 font-normal">/</span>
-              <span className="text-emerald-700 dark:text-emerald-400" title="Review">{item.reviewCards}</span>
-            </span>
+          {onOpenNotes && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenNotes();
+              }}
+              aria-label={`Open notes for ${item.deck.title}`}
+              className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 hover:opacity-85"
+              style={{
+                backgroundColor: 'var(--rush-surface-2)',
+                color: 'var(--rush-primary)',
+              }}
+            >
+              <BookOpen className="w-3 h-3" />
+              <span className="hidden min-[440px]:inline">Notes</span>
+              {noteCount > 0 && <span>({noteCount})</span>}
+            </button>
           )}
         </div>
-
-        {onOpenNotes && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenNotes();
-            }}
-            aria-label={`Open notes for ${item.deck.title}`}
-            className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 hover:opacity-85"
-            style={{
-              backgroundColor: 'var(--rush-surface-2)',
-              color: 'var(--rush-primary)',
-            }}
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            <span className="hidden min-[440px]:inline">Notes</span>
-            {noteCount > 0 && <span>({noteCount})</span>}
-          </button>
-        )}
-      </div>
+      )}
     </div>
   );
 }
