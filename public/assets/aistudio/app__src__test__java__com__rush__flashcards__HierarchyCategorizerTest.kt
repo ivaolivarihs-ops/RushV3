@@ -224,7 +224,7 @@ class HierarchyCategorizerTest {
         val catBsn = com.rush.flashcards.data.local.entity.CategoryEntity(
             id = "cat_bsn",
             name = "BSN",
-            level = "PROGRAM"
+            level = com.rush.flashcards.data.local.entity.CategoryLevel.PROGRAM
         )
         val course = DeckEntity(
             id = "d_course",
