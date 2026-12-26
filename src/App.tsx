@@ -4,9 +4,13 @@ import {
   Download,
   FolderTree,
   Home,
+  Menu,
+  Monitor,
   Search,
   Settings,
+  Smartphone,
   Upload,
+  X,
 } from 'lucide-react';
 import { createSeedData } from './data/seedData';
 import { applyThemeToDocument, getThemeByKey } from './data/themes';
@@ -68,6 +72,8 @@ export default function App() {
   const [newDeckCourseId, setNewDeckCourseId] = useState('');
   const [newDeckCatId, setNewDeckCatId] = useState('');
   const [globalCategorizingDeckId, setGlobalCategorizingDeckId] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [phonePreviewMode, setPhonePreviewMode] = useState(false);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -253,23 +259,41 @@ export default function App() {
         categoryId: string | null;
       },
       manualHierarchy?: ManualCategorizationInput | null,
+      parentMove?: { newParentDeckId: string | null; updateParentDeck: boolean },
     ) => {
       const now = Date.now();
       commit((prev) => {
+        const activeDecks = prev.decks.filter((d) => !d.deletedAt);
+        const canApplyParentMove = Boolean(
+          parentMove?.updateParentDeck &&
+            !wouldCreateDeckCycle(deckId, parentMove.newParentDeckId, activeDecks),
+        );
+        const targetParentId = canApplyParentMove ? (parentMove?.newParentDeckId ?? null) : null;
+
         const updatedCollection: RushCollection = {
           ...prev,
-          decks: prev.decks.map((d) =>
-            d.id === deckId
-              ? {
-                  ...d,
-                  programCategoryId: assignment.programCategoryId,
-                  courseCategoryId: assignment.courseCategoryId,
-                  topicCategoryId: assignment.topicCategoryId,
-                  categoryId: assignment.categoryId,
-                  updatedAt: now,
-                }
-              : d,
-          ),
+          decks: prev.decks.map((d) => {
+            if (d.id === deckId) {
+              return {
+                ...d,
+                programCategoryId: assignment.programCategoryId,
+                courseCategoryId: assignment.courseCategoryId,
+                topicCategoryId: assignment.topicCategoryId,
+                categoryId: assignment.categoryId,
+                parentDeckId: canApplyParentMove ? targetParentId : d.parentDeckId,
+                isMainDeck: canApplyParentMove
+                  ? targetParentId === null
+                    ? true
+                    : false
+                  : d.isMainDeck,
+                updatedAt: now,
+              };
+            }
+            if (canApplyParentMove && targetParentId && d.id === targetParentId) {
+              return { ...d, isMainDeck: true, updatedAt: now };
+            }
+            return d;
+          }),
         };
         const categorizationMetadata = manualHierarchy
           ? setManualDeckCategorization(updatedCollection, deckId, manualHierarchy, now)
@@ -586,6 +610,7 @@ export default function App() {
           onCategorizeDeck={(deck) => setGlobalCategorizingDeckId(deck.id)}
           onTogglePinDeck={handleTogglePinDeck}
           onTogglePinCategory={handleTogglePinCategory}
+          onCreateCategory={handleCreateCategoryQuick}
         />
       );
     }
@@ -756,18 +781,52 @@ export default function App() {
     ? collection.decks.find((d) => !d.deletedAt && d.id === globalCategorizingDeckId) ?? null
     : null;
 
+  const topBarTitle = (() => {
+    switch (route.name) {
+      case 'home':
+        return 'RUSH';
+      case 'statistics':
+        return 'Stats';
+      case 'categories':
+        return 'Categories';
+      case 'search':
+        return 'Search';
+      case 'import':
+        return 'Import';
+      case 'export':
+        return 'Export';
+      case 'settings':
+        return 'Settings';
+      case 'deck':
+        return collection.decks.find((d) => d.id === route.deckId)?.title ?? 'Deck';
+      case 'notes':
+        return 'Deck Notes';
+      case 'all_decks':
+        return 'Decks';
+      case 'review':
+        return 'Study';
+      default:
+        return 'RUSH';
+    }
+  })();
+
+  const handleNavigateRoute = (target: Route) => {
+    setDrawerOpen(false);
+    setRoute(target);
+  };
+
   return (
     <div className="min-h-screen flex rush-backdrop">
       {/* Desktop sidebar */}
       <aside
-        className="hidden md:flex flex-col w-60 shrink-0 border-r p-4 gap-6 sticky top-0 h-screen rush-sidebar"
+        className="hidden md:flex flex-col w-60 shrink-0 border-r p-4 gap-5 sticky top-0 h-screen rush-sidebar"
       >
         <button
           type="button"
-          onClick={() => setRoute({ name: 'home' })}
+          onClick={() => handleNavigateRoute({ name: 'home' })}
           className="flex items-center gap-3 px-2 py-1 text-left"
         >
-          <RushBrandIcon themeKey={collection.settings.themeKey} size={34} />
+          <RushBrandIcon themeKey={collection.settings.themeKey} size={36} />
           <span className="text-lg font-bold tracking-tight whitespace-nowrap">RUSH</span>
         </button>
 
@@ -778,7 +837,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setRoute({ name: item.id } as Route)}
+                onClick={() => handleNavigateRoute({ name: item.id } as Route)}
                 className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap"
                 style={{
                   backgroundColor: active ? 'var(--rush-primary-container)' : 'transparent',
@@ -791,36 +850,140 @@ export default function App() {
             );
           })}
         </nav>
+
+        <div className="pt-3 border-t" style={{ borderColor: 'var(--rush-border)' }}>
+          <button
+            type="button"
+            data-testid="toggle-phone-preview"
+            onClick={() => setPhonePreviewMode((prev) => !prev)}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold rush-gloss-btn hover:opacity-90 transition-opacity whitespace-nowrap"
+          >
+            {phonePreviewMode ? (
+              <>
+                <Monitor className="w-3.5 h-3.5" />
+                <span>Full Desktop Width</span>
+              </>
+            ) : (
+              <>
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Phone Preview (390px)</span>
+              </>
+            )}
+          </button>
+        </div>
       </aside>
 
-      {/* Main content */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <main className="flex-1 min-w-0">{renderMain()}</main>
-
-        {/* Mobile bottom nav (<= 15% sticky height cap) */}
-        <nav
-          aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 border-t grid grid-cols-5 items-center rush-sidebar"
+      {/* Main content area (supports exact Android phone viewport width on desktop toggle) */}
+      <div
+        className={`flex-1 min-w-0 flex flex-col ${
+          phonePreviewMode ? 'md:items-center md:py-5 md:px-4' : ''
+        }`}
+      >
+        <div
+          className={`flex-1 min-w-0 flex flex-col w-full ${
+            phonePreviewMode
+              ? 'rush-phone-frame md:max-w-[402px] md:rounded-[28px] md:border md:overflow-hidden md:shadow-2xl rush-backdrop'
+              : ''
+          }`}
+          style={phonePreviewMode ? { borderColor: 'var(--rush-border-top)' } : undefined}
         >
-          {navItems
-            .filter((i) => i.id !== 'search' && i.id !== 'import')
-            .map((item) => {
-              const active = isNavActive(item.id);
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setRoute({ name: item.id } as Route)}
-                  className="flex flex-col items-center justify-center gap-0.5 h-full text-[10px] font-medium whitespace-nowrap"
-                  style={{ color: active ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-        </nav>
+          {/* Android TopAppBar: shown on mobile and inside desktop Phone Preview */}
+          <header
+            className={`${
+              phonePreviewMode ? 'flex' : 'flex md:hidden'
+            } sticky top-0 z-30 h-14 px-2.5 items-center justify-between gap-2 border-b rush-topbar shrink-0`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                data-testid="mobile-drawer-toggle"
+                onClick={() => setDrawerOpen(true)}
+                aria-label="Open navigation menu"
+                className="w-10 h-10 rounded-xl flex items-center justify-center hover:opacity-80 shrink-0"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNavigateRoute({ name: 'home' })}
+                className="flex items-center gap-2.5 min-w-0 text-left"
+              >
+                {route.name === 'home' && (
+                  <RushBrandIcon themeKey={collection.settings.themeKey} size={28} />
+                )}
+                <span className="text-[18px] font-bold tracking-tight truncate">
+                  {topBarTitle}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleNavigateRoute({ name: 'search' })}
+                aria-label="Search library"
+                className="w-10 h-10 rounded-xl flex items-center justify-center hover:opacity-80"
+              >
+                <Search className="w-5 h-5" />
+              </button>
+            </div>
+          </header>
+
+          <main className="flex-1 min-w-0">{renderMain()}</main>
+        </div>
       </div>
+
+      {/* Android-style Slide-Out ModalNavigationDrawer */}
+      {drawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex bg-black/60 backdrop-blur-[2px]"
+          onClick={() => setDrawerOpen(false)}
+        >
+          <aside
+            aria-label="Navigation drawer"
+            className="w-[276px] max-w-[82vw] h-full border-r p-4 flex flex-col gap-2 rush-sidebar shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-1.5 py-2">
+              <div className="flex items-center gap-3">
+                <RushBrandIcon themeKey={collection.settings.themeKey} size={40} />
+                <span className="text-xl font-bold tracking-tight">RUSH</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close navigation menu"
+                className="w-9 h-9 rounded-xl flex items-center justify-center hover:opacity-80"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="h-px my-1" style={{ backgroundColor: 'var(--rush-border)' }} />
+
+            <nav className="flex flex-col gap-1 flex-1 overflow-y-auto">
+              {navItems.map((item) => {
+                const active = isNavActive(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleNavigateRoute({ name: item.id } as Route)}
+                    className="flex items-center gap-3.5 px-3.5 py-3 rounded-[14px] text-sm font-medium transition-colors whitespace-nowrap"
+                    style={{
+                      backgroundColor: active ? 'var(--rush-primary-container)' : 'transparent',
+                      color: active ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
+                    }}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
+        </div>
+      )}
 
       {/* Create Deck modal */}
       {showCreateDeck && (
@@ -963,13 +1126,15 @@ export default function App() {
       {globalCategorizingDeck && (
         <CategorizeDeckModal
           deck={globalCategorizingDeck}
+          allDecks={collection.decks}
           categories={collection.categories}
           categorizationRecord={
             collection.categorizationMetadata?.records[globalCategorizingDeck.id] ?? null
           }
+          allCategorizationRecords={collection.categorizationMetadata?.records}
           onCreateCategory={handleCreateCategoryQuick}
-          onApply={(assignment, manualHierarchy) =>
-            handleCategorizeDeck(globalCategorizingDeck.id, assignment, manualHierarchy)
+          onApply={(assignment, manualHierarchy, parentMove) =>
+            handleCategorizeDeck(globalCategorizingDeck.id, assignment, manualHierarchy, parentMove)
           }
           onConfirmAuto={() => handleConfirmDeckHierarchy(globalCategorizingDeck.id)}
           onResetAuto={() => handleResetDeckHierarchy(globalCategorizingDeck.id)}

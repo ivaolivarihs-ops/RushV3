@@ -2,12 +2,12 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --rush-bg: #050608;
-  --rush-bg-2: #0c0e12;
-  --rush-bg-3: #07080b;
-  --rush-surface: rgba(24, 26, 32, 0.90);
-  --rush-surface-2: rgba(16, 18, 23, 0.86);
-  --rush-surface-3: #252830;
+  --rush-bg: #06080c;
+  --rush-bg-2: #0f131b;
+  --rush-bg-3: #090b10;
+  --rush-surface: rgba(30, 35, 45, 0.82);
+  --rush-surface-2: rgba(16, 20, 28, 0.72);
+  --rush-surface-3: #1e232d;
   --rush-on-bg: #ffffff;
   --rush-on-surface: #ffffff;
   --rush-on-muted: rgba(255, 255, 255, 0.72);
@@ -17,15 +17,18 @@
   --rush-on-primary-container: #ffffff;
   --rush-secondary: #d2d2dc;
   --rush-border: rgba(255, 255, 255, 0.16);
-  --rush-border-strong: rgba(255, 255, 255, 0.40);
-  --rush-sidebar: rgba(10, 11, 15, 0.94);
+  --rush-border-top: rgba(255, 255, 255, 0.34);
+  --rush-border-strong: rgba(255, 255, 255, 0.44);
+  --rush-sidebar: rgba(12, 16, 23, 0.95);
+  --rush-topbar: rgba(10, 13, 19, 0.88);
   --rush-scrollbar-track: rgba(255, 255, 255, 0.12);
   --rush-scrollbar-thumb: rgba(255, 255, 255, 0.62);
   --rush-scrollbar-thumb-hover: rgba(255, 255, 255, 0.95);
-  --rush-sheen: rgba(255, 255, 255, 0.08);
-  --rush-shadow: 0 6px 28px rgba(0, 0, 0, 0.52);
-  --rush-known: #16a34a;
-  --rush-amber: #d97706;
+  --rush-sheen: rgba(255, 255, 255, 0.095);
+  --rush-shadow: 0 6px 24px rgba(0, 0, 0, 0.48);
+  --rush-known: #66e2a0;
+  --rush-amber: #f6ce5b;
+  --rush-new: #7bb8ff;
   --rush-error: #dc2626;
 }
 
@@ -50,8 +53,15 @@
 }
 
 .rush-backdrop {
-  background: linear-gradient(180deg, var(--rush-bg) 0%, var(--rush-bg-2) 52%, var(--rush-bg-3) 100%);
+  background-color: var(--rush-bg);
+  background-image: linear-gradient(180deg, var(--rush-bg) 0%, var(--rush-bg-2) 52%, var(--rush-bg-3) 100%);
   color: var(--rush-on-bg);
+}
+
+.rush-glossy .rush-backdrop {
+  background-image:
+    radial-gradient(circle at 88% 12%, rgba(255, 255, 255, 0.065) 0%, transparent 52%),
+    linear-gradient(180deg, var(--rush-bg) 0%, var(--rush-bg-2) 52%, var(--rush-bg-3) 100%);
 }
 
 .rush-card {
@@ -61,10 +71,43 @@
   box-shadow: var(--rush-shadow);
 }
 
+/* Matches Android RushModernCard glossy specular rim + top glass sheen */
 .rush-glossy .rush-card {
-  background: linear-gradient(180deg, var(--rush-surface) 0%, var(--rush-surface-2) 100%);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background:
+    linear-gradient(180deg, var(--rush-sheen) 0%, transparent 45%),
+    linear-gradient(180deg, var(--rush-surface) 0%, var(--rush-surface-2) 100%);
+  border-color: var(--rush-border);
+  border-top-color: var(--rush-border-top);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    var(--rush-shadow);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+/* Matches Android glossy inner pill/action buttons (Flashcards, MCQ, RECALL, CRAM, Category) */
+.rush-gloss-btn {
+  background: var(--rush-surface-2);
+  color: var(--rush-on-surface);
+  border: 1px solid var(--rush-border);
+}
+
+.rush-glossy .rush-gloss-btn {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.02) 48%, transparent 100%),
+    linear-gradient(180deg, rgba(36, 42, 54, 0.72) 0%, rgba(16, 20, 28, 0.78) 100%);
+  border-color: rgba(255, 255, 255, 0.24);
+  border-top-color: rgba(255, 255, 255, 0.44);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.rush-glossy .rush-gloss-btn-active {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0.05) 55%, transparent 100%),
+    linear-gradient(180deg, rgba(48, 55, 68, 0.88) 0%, rgba(22, 27, 36, 0.88) 100%);
+  border-color: rgba(255, 255, 255, 0.65);
+  border-top-color: rgba(255, 255, 255, 0.85);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
 
 .rush-subsurface {
@@ -73,10 +116,18 @@
   border: 1px solid var(--rush-border);
 }
 
+.rush-topbar {
+  background: var(--rush-topbar);
+  border-color: var(--rush-border);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
 .rush-sidebar {
   background: var(--rush-sidebar);
   border-color: var(--rush-border);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
 }
 
 /* Hide native scrollbar only on containers using DraggableFastScrollbar */
@@ -86,6 +137,12 @@
 }
 .rush-custom-scroll::-webkit-scrollbar {
   display: none;
+}
+
+/* Keep desktop Phone Preview (390px) padding faithful to real mobile width */
+.rush-phone-frame main > div {
+  padding-left: 1rem;
+  padding-right: 1rem;
 }
 
 .tabular-nums {

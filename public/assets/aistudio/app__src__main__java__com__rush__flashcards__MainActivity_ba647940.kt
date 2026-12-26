@@ -674,7 +674,22 @@ fun RushAppShell(vm: RushViewModel) {
                         onLoadHierarchyChildren = vm::loadHierarchyChildren,
                         onCollapseHierarchyChildren = vm::collapseHierarchyChildrenToInitial,
                         onTogglePinDeck = vm::toggleDeckPin,
-                        onTogglePinCategory = vm::toggleCategoryPin
+                        onTogglePinCategory = vm::toggleCategoryPin,
+                        onCreateCategoryWithLevel = { name, parentId, level ->
+                            vm.createCategory(name, parentId, level)
+                        },
+                        onUpdateDeckCategoryAndHierarchy = { targetDeckId, progId, courseId, topicId, manualLevel, customNames, newParentId, updateParent ->
+                            vm.updateDeckCategoryAndHierarchy(
+                                deckId = targetDeckId,
+                                programCategoryId = progId,
+                                courseCategoryId = courseId,
+                                topicCategoryId = topicId,
+                                manualAssignedLevel = manualLevel,
+                                customNodeNames = customNames,
+                                newParentDeckId = newParentId,
+                                updateParentDeck = updateParent
+                            )
+                        }
                     )
                 }
                 composable(RushRoutes.IMPORT) {
@@ -986,19 +1001,22 @@ fun RushAppShell(vm: RushViewModel) {
                             }
                         },
                         categorizationRecord = categorizationMeta.records[deckId],
+                        allCategorizationRecords = categorizationMeta.records,
                         onConfirmDeckHierarchy = { vm.confirmDeckHierarchy(deckId) },
                         onSetManualDeckHierarchy = { level, customNames ->
                             vm.setManualDeckHierarchy(deckId, level, customNames)
                         },
                         onResetDeckHierarchy = { vm.resetDeckHierarchyToAuto(deckId) },
-                        onUpdateCategoryAndHierarchy = { progId, courseId, topicId, manualLevel, customNames ->
+                        onUpdateCategoryAndHierarchy = { progId, courseId, topicId, manualLevel, customNames, newParentId, updateParent ->
                             vm.updateDeckCategoryAndHierarchy(
                                 deckId = deckId,
                                 programCategoryId = progId,
                                 courseCategoryId = courseId,
                                 topicCategoryId = topicId,
                                 manualAssignedLevel = manualLevel,
-                                customNodeNames = customNames
+                                customNodeNames = customNames,
+                                newParentDeckId = newParentId,
+                                updateParentDeck = updateParent
                             )
                         }
                     )

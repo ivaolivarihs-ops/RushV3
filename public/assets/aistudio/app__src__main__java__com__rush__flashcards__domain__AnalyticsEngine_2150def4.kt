@@ -667,9 +667,9 @@ object AnalyticsEngine {
         nowMs: Long
     ): LazyHierarchyIndex {
         val activeDecks = decks.filter { it.deletedAt == null }
-        if (activeDecks.isEmpty()) return LazyHierarchyIndex()
-        val decksById = activeDecks.associateBy { it.id }
         val activeCategories = categories.filter { it.deletedAt == null }
+        if (activeDecks.isEmpty() && activeCategories.isEmpty()) return LazyHierarchyIndex()
+        val decksById = activeDecks.associateBy { it.id }
         val categoriesById = activeCategories.associateBy { it.id }
         val categoryByLevelAndName = LinkedHashMap<String, CategoryEntity>()
         activeCategories.forEach { cat ->
@@ -828,6 +828,58 @@ object AnalyticsEngine {
                 }
                 prevNodeId = nodeId
             }
+        }
+
+        // Also include user-created categories with 0 decks yet so "+ Create Category" appears immediately
+        val userCategories = activeCategories.filter { !it.id.startsWith("auto-cat") }
+        fun catDepth(c: CategoryEntity): Int {
+            var d = 0
+            var cur = c.parentCategoryId
+            val seen = HashSet<String>().apply { add(c.id) }
+            while (cur != null && cur in categoriesById && seen.add(cur)) {
+                d += 1
+                cur = categoriesById[cur]?.parentCategoryId
+            }
+            return d
+        }
+        val categoryNodeIdByCatId = HashMap<String, String>()
+        userCategories.sortedBy { catDepth(it) }.forEach { cat ->
+            val cleanName = cat.name.trim()
+            if (cleanName.isBlank()) return@forEach
+            val depth = catDepth(cat)
+            val catLevel = when (depth) {
+                0 -> when (cat.level) {
+                    CategoryLevel.COURSE -> HierarchyLevel.COURSE
+                    CategoryLevel.TOPIC -> HierarchyLevel.MAJOR_TOPIC
+                    else -> HierarchyLevel.PROGRAM
+                }
+                1 -> HierarchyLevel.COURSE
+                2 -> HierarchyLevel.MAJOR_TOPIC
+                3 -> HierarchyLevel.SUBTOPIC
+                else -> HierarchyLevel.SPECIFIC_LEARNING_AREA
+            }
+            val parentNodeId = cat.parentCategoryId?.let { categoryNodeIdByCatId[it] }
+            val existingMatch = nodesById.values.firstOrNull { candidate ->
+                candidate.parentId == parentNodeId &&
+                    candidate.level == catLevel &&
+                    candidate.name.trim().equals(cleanName, ignoreCase = true)
+            }
+            if (existingMatch != null) {
+                categoryNodeIdByCatId[cat.id] = existingMatch.id
+                return@forEach
+            }
+            val nodeId = "cat:${cat.id}"
+            val created = MutableNode(
+                id = nodeId,
+                level = catLevel,
+                name = cleanName,
+                parentId = parentNodeId
+            )
+            nodesById[nodeId] = created
+            if (parentNodeId != null) {
+                nodesById[parentNodeId]?.childIds?.add(nodeId)
+            }
+            categoryNodeIdByCatId[cat.id] = nodeId
         }
 
         val expandedMemo = HashMap<String, Set<String>>(nodesById.size)

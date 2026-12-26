@@ -798,6 +798,72 @@ export function buildCollectionAnalyticsReport(
     }
   }
 
+  // Also surface user-created categories that have 0 decks yet so "+ Create Category" appears immediately
+  const userCategories = activeCategories.filter((c) => !c.id.startsWith('auto-cat:'));
+  const findExistingChildByLevelAndLabel = (
+    map: Map<string, MutableTreeNode>,
+    lvl: HierarchyLevel,
+    labelLower: string,
+  ): MutableTreeNode | undefined => {
+    for (const candidate of map.values()) {
+      if (candidate.level === lvl && candidate.label.trim().toLowerCase() === labelLower) {
+        return candidate;
+      }
+    }
+    return undefined;
+  };
+  const catDepth = (c: (typeof userCategories)[number]): number => {
+    let d = 0;
+    let cur = c.parentCategoryId;
+    const seen = new Set<string>([c.id]);
+    while (cur && categoriesById.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      d += 1;
+      cur = categoriesById.get(cur)?.parentCategoryId ?? null;
+    }
+    return d;
+  };
+  const categoryNodeById = new Map<string, MutableTreeNode>();
+  for (const cat of [...userCategories].sort((a, b) => catDepth(a) - catDepth(b))) {
+    const cleanName = cat.name.trim();
+    if (!cleanName) continue;
+    const d = catDepth(cat);
+    const catLevel: HierarchyLevel =
+      d === 0
+        ? cat.level === 'COURSE'
+          ? 'COURSE'
+          : cat.level === 'TOPIC'
+            ? 'MAJOR_TOPIC'
+            : 'PROGRAM'
+        : d === 1
+          ? 'COURSE'
+          : d === 2
+            ? 'MAJOR_TOPIC'
+            : d === 3
+              ? 'SUBTOPIC'
+              : 'SPECIFIC_LEARNING_AREA';
+    const parentNode = cat.parentCategoryId ? categoryNodeById.get(cat.parentCategoryId) : undefined;
+    const targetMap = parentNode ? parentNode.children : rootMap;
+    const existing = findExistingChildByLevelAndLabel(targetMap, catLevel, cleanName.toLowerCase());
+    if (existing) {
+      if (!existing.categoryId) existing.categoryId = cat.id;
+      categoryNodeById.set(cat.id, existing);
+      continue;
+    }
+    const nodeKey = `${catLevel}::cat:${cat.id}`;
+    const createdNode: MutableTreeNode = {
+      id: nodeKey,
+      label: cleanName,
+      level: catLevel,
+      deckId: null,
+      categoryId: cat.id,
+      deckIdSet: new Set<string>(),
+      children: new Map<string, MutableTreeNode>(),
+    };
+    targetMap.set(nodeKey, createdNode);
+    categoryNodeById.set(cat.id, createdNode);
+  }
+
   const historyByDeck = new Map<string, ReviewHistoryEntity[]>();
   for (const h of activeHistory) {
     const list = historyByDeck.get(h.deckId);

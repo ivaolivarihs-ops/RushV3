@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -62,6 +64,7 @@ import com.rush.flashcards.data.local.dao.ReviewHistoryItem
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CategoryLevel
+import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.domain.AnalyticsEngine
 import com.rush.flashcards.domain.CategoryDeckHierarchy
@@ -71,6 +74,7 @@ import com.rush.flashcards.domain.DeckAnalyticsSummary
 import com.rush.flashcards.domain.DeckDetailAnalytics
 import com.rush.flashcards.domain.DeckMasteryCategoryTab
 import com.rush.flashcards.domain.DeckMasterySortMode
+import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.domain.FsrsScheduler
 import com.rush.flashcards.domain.HierarchyAnalyticsNode
 import com.rush.flashcards.domain.HierarchyCategorizer
@@ -79,6 +83,7 @@ import com.rush.flashcards.domain.HierarchyLevel
 import com.rush.flashcards.domain.ProgressSortOrder
 import com.rush.flashcards.domain.StudyAnalyticsDashboard
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import com.rush.flashcards.ui.components.AdaptiveFitText
 import com.rush.flashcards.ui.components.CompactDeckCounters
 import com.rush.flashcards.ui.components.CramColors
@@ -114,19 +119,18 @@ fun LearningHistoryScreen(
     onLoadHierarchyChildren: (String, Boolean) -> Unit = { _, _ -> },
     onCollapseHierarchyChildren: (String) -> Unit = {},
     onTogglePinDeck: (String, Boolean) -> Unit = { _, _ -> },
-    onTogglePinCategory: (String, Boolean) -> Unit = { _, _ -> }
+    onTogglePinCategory: (String, Boolean) -> Unit = { _, _ -> },
+    onCreateCategoryWithLevel: ((String, String?, CategoryLevel) -> Unit)? = null,
+    onUpdateDeckCategoryAndHierarchy: ((String, String?, String?, String?, HierarchyLevel?, Map<HierarchyLevel, String>, String?, Boolean) -> Unit)? = null
 ) {
     LaunchedEffect(Unit) {
         onRequestRefreshDashboard()
     }
     var selectedDeckId by remember { mutableStateOf<String?>(null) }
     var editingHierarchyDeckId by remember { mutableStateOf<String?>(null) }
-    var selectedCategoryProgress by remember { mutableStateOf<CategoryLearningProgress?>(null) }
-    var selectedCategoryTab by remember { mutableStateOf(CategoryLevel.PROGRAM) }
     var progressSortOrder by remember { mutableStateOf(ProgressSortOrder.HIGHEST_FIRST) }
-    var organizerProgram by remember { mutableStateOf<CategoryLearningProgress?>(null) }
-    var organizerCourse by remember { mutableStateOf<CategoryLearningProgress?>(null) }
-    var organizerCourseParentProgram by remember { mutableStateOf<CategoryLearningProgress?>(null) }
+    var hierarchySearchQuery by remember { mutableStateOf("") }
+    var showCreateCategoryDialog by remember { mutableStateOf(false) }
     var showRawLog by remember { mutableStateOf(false) }
     var isHierarchySectionExpanded by remember { mutableStateOf(true) }
     var expandedProgramBatches by remember { mutableStateOf(setOf(0)) }
@@ -153,44 +157,6 @@ fun LearningHistoryScreen(
     }
     val allDeckEntities = remember(allDeckSummaries) {
         allDeckSummaries.map { it.deck }
-    }
-    val coursesByProgramId = remember(dashboard.categoryProgress, categories, allDeckEntities) {
-        val map = LinkedHashMap<String, List<CategoryLearningProgress>>()
-        val programIds = buildSet {
-            dashboard.categoryProgress
-                .filter { it.level == CategoryLevel.PROGRAM }
-                .mapNotNullTo(this) { it.categoryId }
-            categories
-                .filter { it.deletedAt == null && it.level == CategoryLevel.PROGRAM }
-                .mapTo(this) { it.id }
-        }
-        if (categories.isNotEmpty()) {
-            programIds.forEach { programId ->
-                val scopedCourses = AnalyticsEngine.resolveCourseEntitiesForProgram(
-                    programId = programId,
-                    categories = categories,
-                    decks = allDeckEntities
-                )
-                if (scopedCourses.isNotEmpty()) {
-                    map[programId] = AnalyticsEngine.buildProgramCourseProgressItems(
-                        programId = programId,
-                        scopedCourses = scopedCourses,
-                        categoryProgress = dashboard.categoryProgress,
-                        decks = allDeckEntities
-                    )
-                }
-            }
-        } else {
-            val fallback = LinkedHashMap<String, MutableList<CategoryLearningProgress>>()
-            dashboard.categoryProgress
-                .filter { it.level == CategoryLevel.COURSE }
-                .forEach { course ->
-                    val parentId = course.parentCategoryId?.takeIf { it in programIds } ?: return@forEach
-                    fallback.getOrPut(parentId) { ArrayList() }.add(course)
-                }
-            fallback.forEach { (programId, list) -> map[programId] = list }
-        }
-        map
     }
 
     LazyColumn(
@@ -345,210 +311,231 @@ fun LearningHistoryScreen(
             }
         }
 
-        // Categorical Learning Progress (Programs -> Courses -> Direct Decks)
-        item {
-            val sortedCategoriesForTab = remember(dashboard.categoryProgress, selectedCategoryTab, progressSortOrder) {
-                val filtered = dashboard.categoryProgress.filter { it.level == selectedCategoryTab }
-                AnalyticsEngine.sortCategoryProgress(filtered, progressSortOrder)
-            }
-            val categoryRows = remember(sortedCategoriesForTab) {
-                sortedCategoriesForTab.chunked(2)
-            }
-            RushModernCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .guideTarget(GuideTargets.STATS_CATEGORICAL_SECTION)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.Category, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text(
-                                "Categorical Learning Progress",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        ProgressSortArrowsToggle(
-                            sortOrder = progressSortOrder,
-                            onChangeSortOrder = { progressSortOrder = it }
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .guideTarget(GuideTargets.STATS_CATEGORY_TABS)
-                    ) {
-                        FilterChip(
-                            selected = selectedCategoryTab == CategoryLevel.PROGRAM,
-                            onClick = { selectedCategoryTab = CategoryLevel.PROGRAM },
-                            label = { Text("Programs") }
-                        )
-                        FilterChip(
-                            selected = selectedCategoryTab == CategoryLevel.COURSE,
-                            onClick = { selectedCategoryTab = CategoryLevel.COURSE },
-                            label = { Text("Courses") }
-                        )
-                    }
-                    if (sortedCategoriesForTab.isEmpty()) {
+        // Unified Categorical Learning Progress (Single 5-Level Lazy Hierarchy Analytics System)
+        item(key = "categorical_learning_progress_header") {
+            CategoricalLearningProgressSectionHeader(
+                totalRoots = dashboard.hierarchyTree.size,
+                isExpanded = isHierarchySectionExpanded,
+                sortOrder = progressSortOrder,
+                searchQuery = hierarchySearchQuery,
+                canCreateCategory = onCreateCategoryWithLevel != null,
+                onToggleExpanded = { isHierarchySectionExpanded = !isHierarchySectionExpanded },
+                onChangeSortOrder = { progressSortOrder = it },
+                onSearchQueryChange = { hierarchySearchQuery = it },
+                onCreateCategoryClick = { showCreateCategoryDialog = true }
+            )
+        }
+
+        if (isHierarchySectionExpanded) {
+            val flatRows = buildVisibleHierarchyRows(
+                roots = dashboard.hierarchyTree,
+                expandedProgramBatches = expandedProgramBatches,
+                expandedIds = expandedHierarchyIds,
+                expandedChildBatchKeys = expandedChildBatchKeys,
+                childrenByParent = hierarchyChildrenByParent,
+                sortOrder = progressSortOrder,
+                searchQuery = hierarchySearchQuery
+            )
+
+            if (flatRows.isEmpty()) {
+                item(key = "categorical_learning_progress_empty") {
+                    RushModernCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = if (selectedCategoryTab == CategoryLevel.PROGRAM) {
-                                "No programs with flashcards yet."
+                            text = if (hierarchySearchQuery.isNotBlank()) {
+                                "No categories or decks match \"${hierarchySearchQuery.trim()}\"."
                             } else {
-                                "No courses with flashcards yet."
+                                "No categorized programs or decks yet. Create a category or import decks to track learning progress."
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
                         )
-                    } else {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            categoryRows.forEach { rowItems ->
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    rowItems.forEach { cat ->
-                                        val isProgram = selectedCategoryTab == CategoryLevel.PROGRAM
-                                        val childCourseCount = if (isProgram) {
-                                            cat.categoryId?.let { coursesByProgramId[it]?.size } ?: 0
-                                        } else {
-                                            0
-                                        }
-                                        val deckCount = cat.topLevelDeckCount
-                                        val isSelected = if (isProgram) {
-                                            organizerProgram?.categoryId == cat.categoryId
-                                        } else {
-                                            organizerCourse?.categoryId == cat.categoryId
-                                        }
-                                        val accentColor = coverageHealthColor(cat.learnedPercent)
-                                        val tileShape = RoundedCornerShape(14.dp)
-                                        val interactionSource = remember(cat.categoryId) { MutableInteractionSource() }
-                                        val isPressed by interactionSource.collectIsPressedAsState()
-                                        val pressScale by animateFloatAsState(
-                                            targetValue = if (isPressed) 0.985f else 1f,
-                                            label = "categoryCardPressScale"
-                                        )
-                                        RushGlassSubSurface(
-                                            shape = tileShape,
-                                            highlighted = isPressed || isSelected,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(142.dp)
-                                                .graphicsLayer {
-                                                    scaleX = pressScale
-                                                    scaleY = pressScale
-                                                }
-                                                .clip(tileShape)
-                                                .clickable(
-                                                    interactionSource = interactionSource,
-                                                    indication = LocalIndication.current,
-                                                    onClickLabel = if (isProgram) "Open program courses" else "Open course decks"
-                                                ) {
-                                                    selectedCategoryProgress = null
-                                                    if (isProgram) {
-                                                        organizerCourse = null
-                                                        organizerCourseParentProgram = null
-                                                        organizerProgram = cat
-                                                    } else {
-                                                        organizerProgram = null
-                                                        organizerCourseParentProgram = null
-                                                        organizerCourse = cat
-                                                    }
-                                                }
-                                        ) {
-                                            Column(
-                                                verticalArrangement = Arrangement.SpaceBetween,
-                                                modifier = Modifier.fillMaxSize().padding(12.dp)
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.Top,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    modifier = Modifier.fillMaxWidth()
-                                                ) {
-                                                    AdaptiveFitText(
-                                                        text = cat.categoryName,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        maxFontSize = 13.5.sp,
-                                                        minFontSize = 10.sp,
-                                                        maxLines = 2,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    Text(
-                                                        text = "${cat.learnedPercent}%",
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = accentColor
-                                                    )
-                                                }
-
-                                                SegmentedCategoryProgressBar(
-                                                    learnedPercent = cat.learnedPercent,
-                                                    difficultPercent = cat.difficultPercent,
-                                                    needsReviewPercent = cat.needsReviewPercent
-                                                )
-
-                                                Text(
-                                                    text = "${cat.studiedCards}/${cat.totalCards} studied",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-
-                                                Text(
-                                                    text = "L ${cat.learnedCards} • D ${cat.difficultCards} • R ${cat.needsReviewCards}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    modifier = Modifier.fillMaxWidth()
-                                                ) {
-                                                    Text(
-                                                        text = "$deckCount deck${if (deckCount == 1) "" else "s"}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                    Text(
-                                                        text = if (isProgram) {
-                                                            if (childCourseCount > 0) {
-                                                                "$childCourseCount course${if (childCourseCount == 1) "" else "s"}"
-                                                            } else {
-                                                                "Courses"
-                                                            }
-                                                        } else {
-                                                            "Decks"
-                                                        },
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if (rowItems.size < 2) {
-                                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            } else {
+                items(
+                    items = flatRows,
+                    key = { row -> row.rowKey }
+                ) { row ->
+                    when (row) {
+                        is HierarchyFlatRow.ProgramBatchHeaderRow -> {
+                            HierarchyCollapsibleBatchBar(
+                                title = "Programs ${row.startNum}–${row.endNum}",
+                                subtitle = "${row.count} ${if (row.count == 1) "program" else "programs"}",
+                                isExpanded = row.isExpanded,
+                                depth = 0,
+                                accentColor = hierarchyLevelColor(HierarchyLevel.PROGRAM),
+                                onClick = {
+                                    expandedProgramBatches = if (row.batchIndex in expandedProgramBatches) {
+                                        expandedProgramBatches - row.batchIndex
+                                    } else {
+                                        expandedProgramBatches + row.batchIndex
                                     }
                                 }
+                            )
+                        }
+                        is HierarchyFlatRow.ChildContainerHeaderRow -> {
+                            val indentDp = ((row.depth - 1).coerceIn(0, 3) * 12).dp
+                            val parentAccent = hierarchyLevelColor(row.parentLevel)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = indentDp, top = 4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(16.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(parentAccent)
+                                    )
+                                    Surface(
+                                        color = parentAccent.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(5.dp)
+                                    ) {
+                                        Text(
+                                            text = hierarchyLevelShortLabel(row.parentLevel),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = parentAccent,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "${row.parentName} • ${row.totalCount} ${if (row.totalCount == 1) "subdeck" else "subdecks"}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { expandedHierarchyIds = expandedHierarchyIds - row.parentId },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ExpandLess,
+                                        contentDescription = "Hide ${row.parentName}",
+                                        tint = parentAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Text("Hide", style = MaterialTheme.typography.labelSmall, color = parentAccent)
+                                }
+                            }
+                        }
+                        is HierarchyFlatRow.NodePairRow -> {
+                            val indentDp = (row.depth.coerceIn(0, 3) * 12).dp
+                            val railAccent = row.parentLevel?.let { hierarchyLevelColor(it) }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = indentDp)
+                            ) {
+                                if (railAccent != null && row.depth > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(2.5.dp)
+                                            .height(142.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(railAccent.copy(alpha = 0.55f))
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    val renderTile: @Composable (HierarchyAnalyticsNode, Modifier) -> Unit = { node, mod ->
+                                        val isNodeExpanded = node.id in expandedHierarchyIds
+                                        HierarchicalAnalyticsBoxTile(
+                                            node = node,
+                                            isExpanded = isNodeExpanded,
+                                            onPrimaryClick = {
+                                                if (node.childCount > 0) {
+                                                    if (isNodeExpanded) {
+                                                        expandedHierarchyIds = expandedHierarchyIds - node.id
+                                                    } else {
+                                                        expandedHierarchyIds = expandedHierarchyIds + node.id
+                                                        onLoadHierarchyChildren(node.id, false)
+                                                    }
+                                                } else {
+                                                    node.primaryDeckId?.let(onOpenDeck)
+                                                }
+                                            },
+                                            onOpenDeck = onOpenDeck,
+                                            onEditDeckHierarchy = { editingHierarchyDeckId = it },
+                                            onTogglePin = {
+                                                val did = node.primaryDeckId
+                                                val cid = node.categoryId
+                                                if (did != null) {
+                                                    onTogglePinDeck(did, node.isPinned)
+                                                } else if (cid != null) {
+                                                    onTogglePinCategory(cid, node.isPinned)
+                                                }
+                                            },
+                                            modifier = mod
+                                        )
+                                    }
+                                    renderTile(row.left, Modifier.weight(1f))
+                                    if (row.right != null) {
+                                        renderTile(row.right, Modifier.weight(1f))
+                                    } else {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                        is HierarchyFlatRow.ChildBatchHeaderRow -> {
+                            val batchKey = "${row.parentId}::batch::${row.batchIndex}"
+                            HierarchyCollapsibleBatchBar(
+                                title = "Decks ${row.startNum}–${row.endNum}",
+                                subtitle = if (row.isExpanded) "Collapse" else "Show ${row.count}",
+                                isExpanded = row.isExpanded,
+                                depth = row.depth,
+                                accentColor = hierarchyLevelColor(row.parentLevel),
+                                onClick = {
+                                    if (!row.isLoaded) {
+                                        onLoadHierarchyChildren(row.parentId, true)
+                                        expandedChildBatchKeys = expandedChildBatchKeys + batchKey
+                                    } else {
+                                        expandedChildBatchKeys = if (batchKey in expandedChildBatchKeys) {
+                                            expandedChildBatchKeys - batchKey
+                                        } else {
+                                            expandedChildBatchKeys + batchKey
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        is HierarchyFlatRow.LoadingChildrenRow -> {
+                            val indentDp = (row.depth.coerceIn(0, 3) * 12 + 8).dp
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = indentDp, top = 4.dp, bottom = 4.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Loading subdecks...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -669,170 +656,7 @@ fun LearningHistoryScreen(
             }
         }
 
-        // Collapsible & Lazy-Loaded 5-Level Hierarchical Analytics (5-Program batches; first 10 decks + collapsible 10-deck batches)
-        if (dashboard.hierarchyTree.isNotEmpty()) {
-            item(key = "hierarchy_section_header") {
-                HierarchicalAnalyticsSectionHeader(
-                    totalRoots = dashboard.hierarchyTree.size,
-                    isExpanded = isHierarchySectionExpanded,
-                    onToggleExpanded = { isHierarchySectionExpanded = !isHierarchySectionExpanded },
-                    onRedetectHierarchies = onRedetectHierarchies
-                )
-            }
-
-            if (isHierarchySectionExpanded) {
-                val flatRows = buildVisibleHierarchyRows(
-                    roots = dashboard.hierarchyTree,
-                    expandedProgramBatches = expandedProgramBatches,
-                    expandedIds = expandedHierarchyIds,
-                    expandedChildBatchKeys = expandedChildBatchKeys,
-                    childrenByParent = hierarchyChildrenByParent
-                )
-
-                items(
-                    items = flatRows,
-                    key = { row -> row.rowKey }
-                ) { row ->
-                    when (row) {
-                        is HierarchyFlatRow.ProgramBatchHeaderRow -> {
-                            HierarchyCollapsibleBatchBar(
-                                title = "Programs ${row.startNum}–${row.endNum}",
-                                subtitle = "${row.count} ${if (row.count == 1) "group" else "groups"}",
-                                isExpanded = row.isExpanded,
-                                depth = 0,
-                                onClick = {
-                                    expandedProgramBatches = if (row.batchIndex in expandedProgramBatches) {
-                                        expandedProgramBatches - row.batchIndex
-                                    } else {
-                                        expandedProgramBatches + row.batchIndex
-                                    }
-                                }
-                            )
-                        }
-                        is HierarchyFlatRow.ChildContainerHeaderRow -> {
-                            val indentDp = ((row.depth - 1).coerceIn(0, 3) * 10).dp
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = indentDp, top = 4.dp)
-                            ) {
-                                Text(
-                                    text = "${row.parentName} • ${row.totalCount} ${if (row.totalCount == 1) "deck" else "decks"}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = { expandedHierarchyIds = expandedHierarchyIds - row.parentId },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ExpandLess,
-                                        contentDescription = "Hide ${row.parentName}",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(2.dp))
-                                    Text("Hide", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                        is HierarchyFlatRow.NodePairRow -> {
-                            val indentDp = (row.depth.coerceIn(0, 3) * 10).dp
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = indentDp)
-                            ) {
-                                val renderTile: @Composable (HierarchyAnalyticsNode, Modifier) -> Unit = { node, mod ->
-                                    val isNodeExpanded = node.id in expandedHierarchyIds
-                                    HierarchicalAnalyticsBoxTile(
-                                        node = node,
-                                        isExpanded = isNodeExpanded,
-                                        onPrimaryClick = {
-                                            if (node.childCount > 0) {
-                                                if (isNodeExpanded) {
-                                                    expandedHierarchyIds = expandedHierarchyIds - node.id
-                                                } else {
-                                                    expandedHierarchyIds = expandedHierarchyIds + node.id
-                                                    onLoadHierarchyChildren(node.id, false)
-                                                }
-                                            } else {
-                                                node.primaryDeckId?.let(onOpenDeck)
-                                            }
-                                        },
-                                        onOpenDeck = onOpenDeck,
-                                        onEditDeckHierarchy = { editingHierarchyDeckId = it },
-                                        onTogglePin = {
-                                            val did = node.primaryDeckId
-                                            val cid = node.categoryId
-                                            if (did != null) {
-                                                onTogglePinDeck(did, node.isPinned)
-                                            } else if (cid != null) {
-                                                onTogglePinCategory(cid, node.isPinned)
-                                            }
-                                        },
-                                        modifier = mod
-                                    )
-                                }
-                                renderTile(row.left, Modifier.weight(1f))
-                                if (row.right != null) {
-                                    renderTile(row.right, Modifier.weight(1f))
-                                } else {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-                        is HierarchyFlatRow.ChildBatchHeaderRow -> {
-                            val batchKey = "${row.parentId}::batch::${row.batchIndex}"
-                            HierarchyCollapsibleBatchBar(
-                                title = "Decks ${row.startNum}–${row.endNum}",
-                                subtitle = if (row.isExpanded) "Collapse" else "Show ${row.count}",
-                                isExpanded = row.isExpanded,
-                                depth = row.depth,
-                                onClick = {
-                                    if (!row.isLoaded) {
-                                        onLoadHierarchyChildren(row.parentId, true)
-                                        expandedChildBatchKeys = expandedChildBatchKeys + batchKey
-                                    } else {
-                                        expandedChildBatchKeys = if (batchKey in expandedChildBatchKeys) {
-                                            expandedChildBatchKeys - batchKey
-                                        } else {
-                                            expandedChildBatchKeys + batchKey
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                        is HierarchyFlatRow.LoadingChildrenRow -> {
-                            val indentDp = (row.depth.coerceIn(0, 3) * 10 + 8).dp
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = indentDp, top = 4.dp, bottom = 4.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Loading subdecks...",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // (Consolidated into Categorical Learning Progress above — no duplicate Hierarchical Analytics section)
 
         item {
             TextButton(onClick = { showRawLog = !showRawLog }) {
@@ -871,115 +695,14 @@ fun LearningHistoryScreen(
         }
     }
 
-    organizerProgram?.let { program ->
-        val programCourses = remember(program.categoryId, coursesByProgramId, progressSortOrder) {
-            val raw = program.categoryId?.let { coursesByProgramId[it] }.orEmpty()
-            AnalyticsEngine.sortCategoryProgress(raw, progressSortOrder)
-        }
-        ProgramCoursesOrganizerDialog(
-            program = program,
-            courses = programCourses,
-            sortOrder = progressSortOrder,
-            onChangeSortOrder = { progressSortOrder = it },
-            onSelectCourse = { selectedCourse ->
-                organizerCourseParentProgram = program
-                organizerProgram = null
-                organizerCourse = selectedCourse
-            },
-            onOpenProgramDetails = {
-                organizerProgram = null
-                selectedCategoryProgress = program
-            },
-            onDismiss = { organizerProgram = null }
-        )
-    }
-
-    organizerCourse?.let { course ->
-        val parentProgram = organizerCourseParentProgram
-        CourseDecksOrganizerDialog(
-            course = course,
-            parentProgram = parentProgram,
+    if (showCreateCategoryDialog && onCreateCategoryWithLevel != null) {
+        CreateCategoryHierarchyDialog(
             categories = categories,
-            allDecks = allDeckSummaries,
-            sortOrder = progressSortOrder,
-            onChangeSortOrder = { progressSortOrder = it },
-            onOpenDeck = { deckId ->
-                organizerCourse = null
-                organizerCourseParentProgram = null
-                organizerProgram = null
-                selectedCategoryProgress = null
-                onOpenDeck(deckId)
+            onCreate = { name, parentId, level ->
+                onCreateCategoryWithLevel(name, parentId, level)
+                showCreateCategoryDialog = false
             },
-            onOpenCourseDetails = {
-                organizerCourse = null
-                organizerCourseParentProgram = null
-                selectedCategoryProgress = course
-            },
-            onBackToProgram = parentProgram?.let { prevProgram ->
-                {
-                    organizerCourse = null
-                    organizerCourseParentProgram = null
-                    organizerProgram = prevProgram
-                }
-            },
-            onDismiss = {
-                organizerCourse = null
-                organizerCourseParentProgram = null
-            }
-        )
-    }
-
-    selectedCategoryProgress?.let { cat ->
-        val matchingDecks = remember(cat.categoryId, cat.topLevelDeckIds, allDeckSummaries, progressSortOrder) {
-            AnalyticsEngine.sortDeckSummariesByProgress(
-                matchingDecksForCategory(cat, allDeckSummaries),
-                progressSortOrder
-            )
-        }
-        RushDialog(
-            onDismissRequest = { selectedCategoryProgress = null },
-            title = { Text(cat.categoryName) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Studied: ${cat.studiedCards}/${cat.totalCards} • " +
-                            "Learned: ${cat.learnedCards} (${cat.learnedPercent}%) • " +
-                            "Difficult: ${cat.difficultCards} (${cat.difficultPercent}%) • " +
-                            "Needs review: ${cat.needsReviewCards} (${cat.needsReviewPercent}%)",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    HorizontalDivider()
-                    if (matchingDecks.isEmpty()) {
-                        Text("No top-level decks in this category.", style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        matchingDecks.forEach { d ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    "${d.deck.title} (${d.cardCount})",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = {
-                                        selectedCategoryProgress = null
-                                        organizerCourse = null
-                                        organizerCourseParentProgram = null
-                                        organizerProgram = null
-                                        onOpenDeck(d.deck.id)
-                                    }
-                                ) { Text("Open") }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { selectedCategoryProgress = null }) { Text("Close") }
-            }
+            onDismiss = { showCreateCategoryDialog = false }
         )
     }
 
@@ -1027,15 +750,29 @@ fun LearningHistoryScreen(
         val deckSummary = allDeckSummaries.firstOrNull { it.deck.id == targetId }
         val record = dashboard.categorizationMetadata.records[targetId]
         if (deckSummary != null) {
-            DeckHierarchyEditDialog(
-                deckTitle = deckSummary.deck.title,
+            DeckCategoryUnifiedDialog(
+                deck = deckSummary.deck,
+                allDecks = allDeckEntities,
+                categories = categories,
                 record = record,
-                onConfirmAuto = {
-                    onConfirmDeckHierarchy(targetId)
-                    editingHierarchyDeckId = null
-                },
-                onSaveManual = { level, customNames ->
-                    onSetManualDeckHierarchy(targetId, level, customNames)
+                allRecords = dashboard.categorizationMetadata.records,
+                onSave = { progId, courseId, topicId, manualLevel, customNames, newParentId, updateParent ->
+                    if (onUpdateDeckCategoryAndHierarchy != null) {
+                        onUpdateDeckCategoryAndHierarchy(
+                            targetId,
+                            progId,
+                            courseId,
+                            topicId,
+                            manualLevel,
+                            customNames,
+                            newParentId,
+                            updateParent
+                        )
+                    } else if (manualLevel != null) {
+                        onSetManualDeckHierarchy(targetId, manualLevel, customNames)
+                    } else {
+                        onResetDeckHierarchy(targetId)
+                    }
                     editingHierarchyDeckId = null
                 },
                 onResetToAuto = {
@@ -2171,6 +1908,37 @@ private fun OrganizerDeckTile(
     }
 }
 
+internal fun hierarchyLevelColor(level: HierarchyLevel): Color = when (level) {
+    HierarchyLevel.PROGRAM -> Color(0xFF818CF8)
+    HierarchyLevel.COURSE -> Color(0xFF34D399)
+    HierarchyLevel.MAJOR_TOPIC -> Color(0xFF38BDF8)
+    HierarchyLevel.SUBTOPIC -> Color(0xFFFBBF24)
+    HierarchyLevel.SPECIFIC_LEARNING_AREA -> Color(0xFFFB7185)
+}
+
+internal fun hierarchyLevelShortLabel(level: HierarchyLevel): String = when (level) {
+    HierarchyLevel.PROGRAM -> "Program"
+    HierarchyLevel.COURSE -> "Course"
+    HierarchyLevel.MAJOR_TOPIC -> "Major Topic"
+    HierarchyLevel.SUBTOPIC -> "Subtopic"
+    HierarchyLevel.SPECIFIC_LEARNING_AREA -> "Specific Area"
+}
+
+private fun sortHierarchyNodes(
+    nodes: List<HierarchyAnalyticsNode>,
+    sortOrder: ProgressSortOrder
+): List<HierarchyAnalyticsNode> {
+    val comparator = when (sortOrder) {
+        ProgressSortOrder.HIGHEST_FIRST -> compareByDescending<HierarchyAnalyticsNode> { it.isPinned }
+            .thenByDescending { it.masteryPercent }
+            .thenBy { it.name.lowercase() }
+        ProgressSortOrder.LOWEST_FIRST -> compareByDescending<HierarchyAnalyticsNode> { it.isPinned }
+            .thenBy { it.masteryPercent }
+            .thenBy { it.name.lowercase() }
+    }
+    return nodes.sortedWith(comparator)
+}
+
 private sealed class HierarchyFlatRow(val rowKey: String, val depth: Int) {
     class ProgramBatchHeaderRow(
         val batchIndex: Int,
@@ -2183,6 +1951,7 @@ private sealed class HierarchyFlatRow(val rowKey: String, val depth: Int) {
     class ChildContainerHeaderRow(
         val parentId: String,
         val parentName: String,
+        val parentLevel: HierarchyLevel,
         val totalCount: Int,
         depth: Int
     ) : HierarchyFlatRow("hchead_${parentId}_$depth", depth)
@@ -2190,12 +1959,14 @@ private sealed class HierarchyFlatRow(val rowKey: String, val depth: Int) {
     class NodePairRow(
         val left: HierarchyAnalyticsNode,
         val right: HierarchyAnalyticsNode?,
+        val parentLevel: HierarchyLevel?,
         depth: Int,
         rowSuffix: String
     ) : HierarchyFlatRow("hpair_${left.id}_${right?.id ?: "none"}_${depth}_$rowSuffix", depth)
 
     class ChildBatchHeaderRow(
         val parentId: String,
+        val parentLevel: HierarchyLevel,
         val batchIndex: Int,
         val startNum: Int,
         val endNum: Int,
@@ -2216,17 +1987,37 @@ private fun buildVisibleHierarchyRows(
     expandedProgramBatches: Set<Int>,
     expandedIds: Set<String>,
     expandedChildBatchKeys: Set<String>,
-    childrenByParent: Map<String, HierarchyChildrenBatch>
+    childrenByParent: Map<String, HierarchyChildrenBatch>,
+    sortOrder: ProgressSortOrder = ProgressSortOrder.HIGHEST_FIRST,
+    searchQuery: String = ""
 ): List<HierarchyFlatRow> {
-    val out = ArrayList<HierarchyFlatRow>(roots.size + 16)
+    val q = searchQuery.trim().lowercase()
+    val filteredRoots = if (q.isEmpty()) {
+        roots
+    } else {
+        roots.filter { root ->
+            root.name.lowercase().contains(q) ||
+                root.level.label.lowercase().contains(q) ||
+                childrenByParent[root.id]?.items?.any {
+                    it.name.lowercase().contains(q) || it.level.label.lowercase().contains(q)
+                } == true
+        }
+    }
+    val sortedRoots = sortHierarchyNodes(filteredRoots, sortOrder)
+    val out = ArrayList<HierarchyFlatRow>(sortedRoots.size + 16)
     val visited = HashSet<String>()
 
-    fun appendBoxGrid(nodes: List<HierarchyAnalyticsNode>, depth: Int, prefix: String) {
+    fun appendBoxGrid(
+        nodes: List<HierarchyAnalyticsNode>,
+        depth: Int,
+        parentLevel: HierarchyLevel?,
+        prefix: String
+    ) {
         val pairs = nodes.chunked(2)
         pairs.forEachIndexed { pairIdx, pair ->
             val left = pair[0]
             val right = pair.getOrNull(1)
-            out.add(HierarchyFlatRow.NodePairRow(left, right, depth, "${prefix}_$pairIdx"))
+            out.add(HierarchyFlatRow.NodePairRow(left, right, parentLevel, depth, "${prefix}_$pairIdx"))
             pair.forEach { node ->
                 if (node.childCount > 0 && node.id in expandedIds && visited.add(node.id)) {
                     val childDepth = depth + 1
@@ -2236,6 +2027,7 @@ private fun buildVisibleHierarchyRows(
                         HierarchyFlatRow.ChildContainerHeaderRow(
                             parentId = node.id,
                             parentName = node.name,
+                            parentLevel = node.level,
                             totalCount = totalCount,
                             depth = childDepth
                         )
@@ -2244,13 +2036,14 @@ private fun buildVisibleHierarchyRows(
                         out.add(HierarchyFlatRow.LoadingChildrenRow(node.id, childDepth))
                     } else {
                         val batchSize = AnalyticsEngine.HIERARCHY_BATCH_SIZE
+                        val sortedBatchItems = sortHierarchyNodes(batch.items, sortOrder)
                         // First 10 decks appear automatically
-                        val firstTen = batch.items.take(batchSize)
-                        appendBoxGrid(firstTen, childDepth, "${node.id}_b0")
+                        val firstTen = sortedBatchItems.take(batchSize)
+                        appendBoxGrid(firstTen, childDepth, node.level, "${node.id}_b0")
 
                         // Additional decks beyond 10 appear in collapsible batches of 10 (11-20, 21-30, ...)
                         val totalBatchCount = (batch.totalCount + batchSize - 1) / batchSize
-                        val loadedBatchCount = (batch.items.size + batchSize - 1) / batchSize
+                        val loadedBatchCount = (sortedBatchItems.size + batchSize - 1) / batchSize
                         val visibleExtraBatches = (totalBatchCount - 1)
                             .coerceAtLeast(0)
                             .coerceAtMost(loadedBatchCount.coerceAtLeast(1))
@@ -2258,13 +2051,14 @@ private fun buildVisibleHierarchyRows(
                         for (bIdx in 1..visibleExtraBatches) {
                             val startIdx = bIdx * batchSize
                             val endNum = (startIdx + batchSize).coerceAtMost(batch.totalCount)
-                            val chunk = batch.items.drop(startIdx).take(batchSize)
+                            val chunk = sortedBatchItems.drop(startIdx).take(batchSize)
                             val isLoaded = chunk.isNotEmpty()
                             val batchKey = "${node.id}::batch::$bIdx"
                             val isBatchOpen = isLoaded && batchKey in expandedChildBatchKeys
                             out.add(
                                 HierarchyFlatRow.ChildBatchHeaderRow(
                                     parentId = node.id,
+                                    parentLevel = node.level,
                                     batchIndex = bIdx,
                                     startNum = startIdx + 1,
                                     endNum = endNum,
@@ -2275,7 +2069,7 @@ private fun buildVisibleHierarchyRows(
                                 )
                             )
                             if (isBatchOpen) {
-                                appendBoxGrid(chunk, childDepth, "${node.id}_b$bIdx")
+                                appendBoxGrid(chunk, childDepth, node.level, "${node.id}_b$bIdx")
                             }
                         }
                     }
@@ -2286,22 +2080,24 @@ private fun buildVisibleHierarchyRows(
     }
 
     val programBatchSize = AnalyticsEngine.HIERARCHY_PROGRAM_BATCH_SIZE
-    val programChunks = roots.chunked(programBatchSize)
+    val programChunks = sortedRoots.chunked(programBatchSize)
     programChunks.forEachIndexed { batchIdx, chunk ->
         val startNum = batchIdx * programBatchSize + 1
         val endNum = startNum + chunk.size - 1
-        val isOpen = batchIdx in expandedProgramBatches
-        out.add(
-            HierarchyFlatRow.ProgramBatchHeaderRow(
-                batchIndex = batchIdx,
-                startNum = startNum,
-                endNum = endNum,
-                count = chunk.size,
-                isExpanded = isOpen
+        val isOpen = programChunks.size == 1 || batchIdx in expandedProgramBatches
+        if (programChunks.size > 1) {
+            out.add(
+                HierarchyFlatRow.ProgramBatchHeaderRow(
+                    batchIndex = batchIdx,
+                    startNum = startNum,
+                    endNum = endNum,
+                    count = chunk.size,
+                    isExpanded = isOpen
+                )
             )
-        )
+        }
         if (isOpen) {
-            appendBoxGrid(chunk, 0, "root_b$batchIdx")
+            appendBoxGrid(chunk, 0, null, "root_b$batchIdx")
         }
     }
 
@@ -2314,9 +2110,10 @@ private fun HierarchyCollapsibleBatchBar(
     subtitle: String,
     isExpanded: Boolean,
     depth: Int,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
     onClick: () -> Unit
 ) {
-    val indentDp = (depth.coerceIn(0, 3) * 10).dp
+    val indentDp = (depth.coerceIn(0, 3) * 12).dp
     RushGlassSubSurface(
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
@@ -2340,14 +2137,14 @@ private fun HierarchyCollapsibleBatchBar(
                 Icon(
                     imageVector = if (isExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
                     contentDescription = if (isExpanded) "Collapse $title" else "Expand $title",
-                    tint = if (isExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (isExpanded) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (isExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    color = if (isExpanded) accentColor else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -2362,73 +2159,167 @@ private fun HierarchyCollapsibleBatchBar(
 }
 
 @Composable
-private fun HierarchicalAnalyticsSectionHeader(
+private fun CategoricalLearningProgressSectionHeader(
     totalRoots: Int,
     isExpanded: Boolean,
+    sortOrder: ProgressSortOrder,
+    searchQuery: String,
+    canCreateCategory: Boolean,
     onToggleExpanded: () -> Unit,
-    onRedetectHierarchies: () -> Unit
+    onChangeSortOrder: (ProgressSortOrder) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onCreateCategoryClick: () -> Unit
 ) {
     RushModernCard(
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onToggleExpanded)
+            .guideTarget(GuideTargets.STATS_CATEGORICAL_SECTION)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .padding(14.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AccountTree,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    AdaptiveFitText(
-                        text = "Hierarchical Analytics",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxFontSize = 15.5.sp,
-                        minFontSize = 12.sp,
-                        maxLines = 1,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        text = "$totalRoots top-level ${if (totalRoots == 1) "group" else "groups"} • 5/batch • Tap any box",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                TextButton(
-                    onClick = onRedetectHierarchies,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleExpanded)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = Icons.Rounded.Category,
                         contentDescription = null,
-                        modifier = Modifier.size(14.dp)
+                        tint = MaterialTheme.colorScheme.primary
                     )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Refresh", style = MaterialTheme.typography.labelSmall)
+                    Column(modifier = Modifier.weight(1f)) {
+                        AdaptiveFitText(
+                            text = "Categorical Learning Progress",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxFontSize = 15.5.sp,
+                            minFontSize = 11.5.sp,
+                            maxLines = 1,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "$totalRoots ${if (totalRoots == 1) "program" else "programs"} • Tap any card to expand",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                Icon(
-                    imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = if (isExpanded) "Collapse Hierarchical Analytics" else "Expand Hierarchical Analytics",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ProgressSortArrowsToggle(
+                        sortOrder = sortOrder,
+                        onChangeSortOrder = onChangeSortOrder
+                    )
+                    if (canCreateCategory) {
+                        FilledTonalButton(
+                            onClick = onCreateCategoryClick,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "Create Category",
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text("Create", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    IconButton(
+                        onClick = onToggleExpanded,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (isExpanded) "Collapse Categorical Learning Progress" else "Expand Categorical Learning Progress",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (isExpanded) {
+                // Color-coded hierarchy level legend
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .guideTarget(GuideTargets.STATS_CATEGORY_TABS)
+                ) {
+                    HierarchyLevel.ORDERED.forEach { lvl ->
+                        val accent = hierarchyLevelColor(lvl)
+                        Surface(
+                            color = accent.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, accent.copy(alpha = 0.36f)),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(accent)
+                                )
+                                Text(
+                                    text = hierarchyLevelShortLabel(lvl),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accent
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Search-only filter (never creates categories)
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = { Text("Filter programs or topics...", style = MaterialTheme.typography.bodySmall) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear filter",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -2446,22 +2337,22 @@ private fun HierarchicalAnalyticsBoxTile(
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalRushThemeTokens.current
-    val fontScale = LocalDensity.current.fontScale
-    val tileHeight = (162f * fontScale.coerceIn(1f, 1.35f)).dp
-    val ringSize = (38f * fontScale.coerceIn(1f, 1.35f)).dp
+    val tileHeight = 152.dp
+    val ringSize = 38.dp
     val tileShape = RoundedCornerShape(18.dp)
     val hasChildren = node.childCount > 0
     val canPin = node.primaryDeckId != null || node.categoryId != null
     val progress = node.masteryPercent.coerceIn(0, 100)
+    val levelAccent = hierarchyLevelColor(node.level)
     val trackColor = if (tokens.isGlossy && tokens.isDark) {
         Color.White.copy(alpha = 0.14f)
     } else {
         MaterialTheme.colorScheme.surfaceVariant
     }
     val pillLabel = if (hasChildren) {
-        "${node.childCount} Subdeck${if (node.childCount == 1) "" else "s"}"
+        "${hierarchyLevelShortLabel(node.level)} • ${node.childCount}"
     } else {
-        node.level.label
+        hierarchyLevelShortLabel(node.level)
     }
 
     RushModernCard(
@@ -2472,175 +2363,199 @@ private fun HierarchicalAnalyticsBoxTile(
             .clip(tileShape)
             .clickable(onClick = onPrimaryClick)
     ) {
-        Column(
-            verticalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(11.dp)
-        ) {
-            // Top Row: Subdeck/Level Pill + Pin / Edit / Open actions
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+        Row(modifier = Modifier.fillMaxSize()) {
+            // Color-coded vertical hierarchy accent bar
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .fillMaxHeight()
+                    .background(levelAccent)
+            )
+            Column(
+                verticalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
             ) {
-                Surface(
-                    color = if (isExpanded) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                    } else if (tokens.isGlossy && tokens.isDark) {
-                        Color(0x26FFFFFF)
-                    } else {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    },
-                    shape = RoundedCornerShape(6.dp),
-                    border = if (isExpanded) {
-                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-                    } else if (tokens.isGlossy) {
-                        BorderStroke(0.75.dp, tokens.borderTop.copy(alpha = 0.55f))
-                    } else null,
-                    modifier = Modifier.weight(1f, fill = false)
-                ) {
-                    Text(
-                        text = pillLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isExpanded) {
-                            MaterialTheme.colorScheme.primary
-                        } else if (tokens.isGlossy && tokens.isDark) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-
+                // Top Row: Color-Coded Level Badge + Pin / Edit / Open actions
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(0.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (canPin) {
-                        IconButton(
-                            onClick = onTogglePin,
-                            modifier = Modifier.size(22.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PushPin,
-                                contentDescription = if (node.isPinned) "Unpin ${node.name}" else "Pin ${node.name}",
-                                tint = if (node.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp)
+                    Surface(
+                        color = levelAccent.copy(alpha = if (isExpanded) 0.26f else 0.15f),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(
+                            width = if (isExpanded) 1.dp else 0.75.dp,
+                            color = levelAccent.copy(alpha = if (isExpanded) 0.9f else 0.38f)
+                        ),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        AdaptiveFitText(
+                            text = pillLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxFontSize = 10.sp,
+                            minFontSize = 7.5.sp,
+                            maxLines = 1,
+                            fontWeight = FontWeight.Bold,
+                            color = levelAccent,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        if (canPin) {
+                            IconButton(
+                                onClick = onTogglePin,
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = if (node.isPinned) "Unpin ${node.name}" else "Pin ${node.name}",
+                                    tint = if (node.isPinned) levelAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                        node.primaryDeckId?.let { did ->
+                            IconButton(
+                                onClick = { onEditDeckHierarchy(did) },
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Edit deck category",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onOpenDeck(did) },
+                                modifier = Modifier.size(22.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInNew,
+                                    contentDescription = "Open deck",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Middle Row: Adaptive Title + Card Count + Always-Visible 0/0/0 + Circular % Ring
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        AdaptiveFitText(
+                            text = node.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxFontSize = 13.5.sp,
+                            minFontSize = 7.5.sp,
+                            maxLines = 2,
+                            maxHeight = 34.dp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        AdaptiveFitText(
+                            text = "${node.totalCards} Card${if (node.totalCards == 1) "" else "s"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxFontSize = 11.sp,
+                            minFontSize = 7.5.sp,
+                            maxLines = 1,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        CompactDeckCounters(
+                            newCards = node.newCards,
+                            learningCards = node.learningCards,
+                            reviewCards = node.reviewCards,
+                            maxFontSize = 11.sp,
+                            minFontSize = 7.5.sp,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.size(ringSize)
+                    ) {
+                        CircularProgressIndicator(
+                            progress = { progress / 100f },
+                            strokeWidth = 3.5.dp,
+                            color = levelAccent,
+                            trackColor = trackColor,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        AdaptiveFitText(
+                            text = "$progress%",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxFontSize = 10.sp,
+                            minFontSize = 7.sp,
+                            maxLines = 1,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 3.dp)
+                        )
+                    }
+                }
+
+                // Bottom Progress Bar + Accuracy/Retention + Expand Indicator
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.5.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(trackColor)
+                    ) {
+                        if (progress > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(progress / 100f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(levelAccent)
                             )
                         }
                     }
-                    node.primaryDeckId?.let { did ->
-                        IconButton(
-                            onClick = { onEditDeckHierarchy(did) },
-                            modifier = Modifier.size(22.dp)
-                        ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        AdaptiveFitText(
+                            text = "Acc ${node.accuracyPercent}% • Ret ${node.retentionPercent}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxFontSize = 10.sp,
+                            minFontSize = 7.5.sp,
+                            maxLines = 1,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (hasChildren) {
                             Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Edit category & hierarchy",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { onOpenDeck(did) },
-                            modifier = Modifier.size(22.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.OpenInNew,
-                                contentDescription = "Open deck",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(13.dp)
+                                imageVector = if (isExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                                contentDescription = if (isExpanded) "Expanded" else "Expand",
+                                tint = if (isExpanded) levelAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
-                }
-            }
-
-            // Middle Row: Adaptive Title + Card Count + Always-Visible 0/0/0 + Circular % Ring
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    AdaptiveFitText(
-                        text = node.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxFontSize = 13.5.sp,
-                        minFontSize = 8.5.sp,
-                        maxLines = 2,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    AdaptiveFitText(
-                        text = "${node.totalCards} Card${if (node.totalCards == 1) "" else "s"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        maxFontSize = 11.5.sp,
-                        minFontSize = 8.5.sp,
-                        maxLines = 1,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    CompactDeckCounters(
-                        newCards = node.newCards,
-                        learningCards = node.learningCards,
-                        reviewCards = node.reviewCards,
-                        maxFontSize = 11.sp,
-                        minFontSize = 8.sp,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(ringSize)
-                ) {
-                    CircularProgressIndicator(
-                        progress = { progress / 100f },
-                        strokeWidth = 3.5.dp,
-                        trackColor = trackColor,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Text(
-                        text = "$progress%",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            // Bottom Compact Strip: Accuracy/Retention + Expand Indicator
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                AdaptiveFitText(
-                    text = "Acc ${node.accuracyPercent}% • Ret ${node.retentionPercent}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    maxFontSize = 10.sp,
-                    minFontSize = 8.sp,
-                    maxLines = 1,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                if (hasChildren) {
-                    Icon(
-                        imageVector = if (isExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
-                        contentDescription = if (isExpanded) "Expanded" else "Expand",
-                        tint = if (isExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp)
-                    )
                 }
             }
         }
@@ -2648,171 +2563,526 @@ private fun HierarchicalAnalyticsBoxTile(
 }
 
 @Composable
-internal fun DeckHierarchyEditDialog(
-    deckTitle: String,
-    record: DeckCategorizationRecordDto?,
-    onConfirmAuto: () -> Unit,
-    onSaveManual: (HierarchyLevel, Map<HierarchyLevel, String>) -> Unit,
-    onResetToAuto: () -> Unit,
+internal fun CreateCategoryHierarchyDialog(
+    categories: List<CategoryEntity>,
+    onCreate: (name: String, parentId: String?, level: CategoryLevel) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val initialLevel = HierarchyCategorizer.getAssignedLevel(record) ?: HierarchyLevel.MAJOR_TOPIC
-    var selectedLevel by remember(record) { mutableStateOf(initialLevel) }
-    var programName by remember(record) { mutableStateOf(record?.hierarchy?.get(HierarchyLevel.PROGRAM.key)?.name ?: "") }
-    var courseName by remember(record) { mutableStateOf(record?.hierarchy?.get(HierarchyLevel.COURSE.key)?.name ?: "") }
-    var majorTopicName by remember(record) { mutableStateOf(record?.hierarchy?.get(HierarchyLevel.MAJOR_TOPIC.key)?.name ?: "") }
-    var subtopicName by remember(record) { mutableStateOf(record?.hierarchy?.get(HierarchyLevel.SUBTOPIC.key)?.name ?: "") }
-    var areaName by remember(record) { mutableStateOf(record?.hierarchy?.get(HierarchyLevel.SPECIFIC_LEARNING_AREA.key)?.name ?: "") }
+    val activeCategories = remember(categories) {
+        categories.filter { it.deletedAt == null }.sortedBy { it.name.lowercase() }
+    }
+    val categoriesById = remember(activeCategories) {
+        activeCategories.associateBy { it.id }
+    }
 
-    val sourceLabel = when (record?.source) {
-        HierarchyCategorizer.SOURCE_MANUAL -> "Manual override"
-        HierarchyCategorizer.SOURCE_CONFIRMED -> "Confirmed"
-        else -> "Auto-detected (${((record?.confidence ?: 0.75) * 100).toInt()}%)"
+    var name by remember { mutableStateOf("") }
+    var selectedParentId by remember { mutableStateOf<String?>(null) }
+
+    val selectedParent = selectedParentId?.let { categoriesById[it] }
+
+    // Automatically determine the resulting hierarchy level from the selected parent category
+    val resolvedHierarchyLevel = remember(selectedParent, categoriesById) {
+        if (selectedParent == null) {
+            HierarchyLevel.PROGRAM
+        } else {
+            var depth = 1
+            var cur = selectedParent.parentCategoryId
+            val visited = HashSet<String>().apply { add(selectedParent.id) }
+            while (cur != null && visited.add(cur)) {
+                val p = categoriesById[cur] ?: break
+                depth += 1
+                cur = p.parentCategoryId
+            }
+            when {
+                selectedParent.level == CategoryLevel.PROGRAM -> HierarchyLevel.COURSE
+                selectedParent.level == CategoryLevel.COURSE -> HierarchyLevel.MAJOR_TOPIC
+                depth == 1 -> HierarchyLevel.COURSE
+                depth == 2 -> HierarchyLevel.MAJOR_TOPIC
+                depth == 3 -> HierarchyLevel.SUBTOPIC
+                else -> HierarchyLevel.SPECIFIC_LEARNING_AREA
+            }
+        }
+    }
+
+    val resolvedCategoryLevel = when (resolvedHierarchyLevel) {
+        HierarchyLevel.PROGRAM -> CategoryLevel.PROGRAM
+        HierarchyLevel.COURSE -> CategoryLevel.COURSE
+        else -> CategoryLevel.TOPIC
+    }
+
+    val levelAccent = hierarchyLevelColor(resolvedHierarchyLevel)
+    val cleanName = name.trim()
+    val isDuplicate = cleanName.isNotEmpty() && activeCategories.any {
+        it.parentCategoryId == selectedParentId &&
+            it.name.trim().equals(cleanName, ignoreCase = true)
+    }
+
+    fun buildCategoryPath(cat: CategoryEntity): String {
+        val parts = ArrayList<String>()
+        var cur: CategoryEntity? = cat
+        val seen = HashSet<String>()
+        while (cur != null && seen.add(cur.id)) {
+            parts.add(cur.name.trim())
+            cur = cur.parentCategoryId?.let { categoriesById[it] }
+        }
+        return parts.asReversed().joinToString(" › ")
     }
 
     RushDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Hierarchy Role", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    text = "$deckTitle • $sourceLabel",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Text("Create Category", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
-                if (!record?.reason.isNullOrBlank()) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Category Name") },
+                    placeholder = {
+                        Text(
+                            when (resolvedHierarchyLevel) {
+                                HierarchyLevel.PROGRAM -> "e.g., BS Nursing"
+                                HierarchyLevel.COURSE -> "e.g., Medical-Surgical Nursing"
+                                else -> "e.g., Respiratory System"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    isError = isDuplicate,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (isDuplicate) {
                     Text(
-                        text = record?.reason.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "\"$cleanName\" already exists under the selected parent.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
                     )
                 }
 
                 Text(
-                    text = "Assigned Hierarchy Level",
+                    text = "Parent Category (optional)",
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HierarchyLevel.ORDERED.forEach { lvl ->
-                        val isSelected = selectedLevel == lvl
-                        Surface(
-                            onClick = { selectedLevel = lvl },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            },
-                            border = BorderStroke(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .heightIn(max = 170.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedParentId = null }
+                            .padding(vertical = 2.dp)
+                    ) {
+                        RadioButton(selected = selectedParentId == null, onClick = { selectedParentId = null })
+                        Text("None (Top-level Program)", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    activeCategories.forEach { cat ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedParentId = cat.id }
+                                .padding(vertical = 2.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp)
-                            ) {
-                                Text(
-                                    text = lvl.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                )
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
+                            RadioButton(selected = selectedParentId == cat.id, onClick = { selectedParentId = cat.id })
+                            Text(
+                                text = buildCategoryPath(cat),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
 
-                HorizontalDivider()
-                Text(
-                    text = "Optional Path Labels (blank skips level)",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                if (selectedLevel.depthOrder >= HierarchyLevel.PROGRAM.depthOrder) {
-                    OutlinedTextField(
-                        value = programName,
-                        onValueChange = { programName = it },
-                        label = { Text("Program (e.g. BSN, PNLE Review)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (selectedLevel.depthOrder >= HierarchyLevel.COURSE.depthOrder) {
-                    OutlinedTextField(
-                        value = courseName,
-                        onValueChange = { courseName = it },
-                        label = { Text("Course (e.g. Medical-Surgical Nursing)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (selectedLevel.depthOrder >= HierarchyLevel.MAJOR_TOPIC.depthOrder) {
-                    OutlinedTextField(
-                        value = majorTopicName,
-                        onValueChange = { majorTopicName = it },
-                        label = { Text("Major Topic (e.g. Respiratory)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (selectedLevel.depthOrder >= HierarchyLevel.SUBTOPIC.depthOrder) {
-                    OutlinedTextField(
-                        value = subtopicName,
-                        onValueChange = { subtopicName = it },
-                        label = { Text("Subtopic (e.g. Asthma, COPD)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (selectedLevel.depthOrder >= HierarchyLevel.SPECIFIC_LEARNING_AREA.depthOrder) {
-                    OutlinedTextField(
-                        value = areaName,
-                        onValueChange = { areaName = it },
-                        label = { Text("Specific Learning Area (e.g. Medications)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Surface(
+                    color = levelAccent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, levelAccent.copy(alpha = 0.36f)),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (record?.source == HierarchyCategorizer.SOURCE_AUTO) {
-                        OutlinedButton(
-                            onClick = onConfirmAuto,
-                            modifier = Modifier.weight(1f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = "Automatic Level",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = resolvedHierarchyLevel.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = levelAccent
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = cleanName.isNotEmpty() && !isDuplicate,
+                onClick = {
+                    onCreate(cleanName, selectedParentId, resolvedCategoryLevel)
+                }
+            ) {
+                Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+internal fun DeckCategoryUnifiedDialog(
+    deck: DeckEntity,
+    allDecks: List<DeckEntity>,
+    categories: List<CategoryEntity>,
+    record: DeckCategorizationRecordDto?,
+    allRecords: Map<String, DeckCategorizationRecordDto> = emptyMap(),
+    onSave: (
+        programCategoryId: String?,
+        courseCategoryId: String?,
+        topicCategoryId: String?,
+        manualLevel: HierarchyLevel?,
+        customNodeNames: Map<HierarchyLevel, String>,
+        newParentDeckId: String?,
+        updateParentDeck: Boolean
+    ) -> Unit,
+    onResetToAuto: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val activeDecks = remember(allDecks) { allDecks.filter { it.deletedAt == null } }
+    val activeCategories = remember(categories) {
+        categories.filter { it.deletedAt == null }.sortedBy { it.name.lowercase() }
+    }
+    val categoriesById = remember(activeCategories) { activeCategories.associateBy { it.id } }
+
+    // Strictly exclude self and descendants to prevent circular parent-child references
+    val validParentDecks = remember(activeDecks, deck.id) {
+        activeDecks
+            .filter { candidate ->
+                candidate.id != deck.id && !DeckOrganizer.wouldCreateCycle(deck.id, candidate.id, activeDecks)
+            }
+            .sortedBy { it.title.lowercase() }
+    }
+
+    var selectedParentDeckId by remember(deck.id, deck.parentDeckId) { mutableStateOf(deck.parentDeckId) }
+    val parentChanged = selectedParentDeckId != deck.parentDeckId
+
+    val autoStructuralLevel = remember(selectedParentDeckId, allRecords, activeDecks, deck.id) {
+        val pid = selectedParentDeckId
+        if (pid == null) {
+            HierarchyLevel.PROGRAM
+        } else {
+            val parentRec = allRecords[pid]
+            val parentLvl = HierarchyCategorizer.getAssignedLevel(parentRec)
+            if (parentLvl != null) {
+                HierarchyCategorizer.nextLevelDown(parentLvl)
+            } else {
+                val byId = activeDecks.associateBy { it.id }
+                var depth = 1
+                var cur = byId[pid]?.parentDeckId
+                val seen = HashSet<String>().apply { add(deck.id); add(pid) }
+                while (cur != null && cur in byId && seen.add(cur)) {
+                    depth += 1
+                    cur = byId[cur]?.parentDeckId
+                }
+                when (depth) {
+                    1 -> HierarchyLevel.COURSE
+                    2 -> HierarchyLevel.MAJOR_TOPIC
+                    3 -> HierarchyLevel.SUBTOPIC
+                    else -> HierarchyLevel.SPECIFIC_LEARNING_AREA
+                }
+            }
+        }
+    }
+
+    val isCurrentlyManual = record?.isManualOverride == true || record?.source == HierarchyCategorizer.SOURCE_MANUAL
+    var manualLevelOverride by remember(deck.id, record) {
+        mutableStateOf(
+            if (isCurrentlyManual) HierarchyCategorizer.getAssignedLevel(record) else null
+        )
+    }
+    val effectiveLevel = manualLevelOverride ?: autoStructuralLevel
+    val effectiveAccent = hierarchyLevelColor(effectiveLevel)
+
+    var selectedCategoryId by remember(deck.id, deck.topicCategoryId, deck.courseCategoryId, deck.programCategoryId, deck.categoryId) {
+        mutableStateOf(
+            deck.topicCategoryId ?: deck.courseCategoryId ?: deck.programCategoryId ?: deck.categoryId
+        )
+    }
+
+    val currentPath = remember(record, deck.title) {
+        HierarchyCategorizer.formatHierarchyPath(record).ifBlank { deck.title }
+    }
+
+    RushDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Deck Category", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = deck.title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                // Current Position + Automatic vs Manual Badge
+                Surface(
+                    color = effectiveAccent.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, effectiveAccent.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Confirm Auto")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    color = if (isCurrentlyManual) Color(0x2EF59E0B) else effectiveAccent.copy(alpha = 0.22f),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = if (isCurrentlyManual) "MANUAL OVERRIDE" else "AUTOMATIC",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isCurrentlyManual) Color(0xFFF59E0B) else effectiveAccent,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    text = effectiveLevel.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = effectiveAccent
+                                )
+                            }
+                            if (isCurrentlyManual) {
+                                TextButton(
+                                    onClick = onResetToAuto,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(26.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("Reset", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
-                    } else {
-                        OutlinedButton(
-                            onClick = onResetToAuto,
-                            modifier = Modifier.weight(1f)
+                        Text(
+                            text = currentPath,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // 1. Parent Deck (Move Deck in Hierarchy — cycle-safe)
+                if (activeDecks.size > 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Parent Deck (Position in Hierarchy)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .heightIn(max = 136.dp)
+                                .verticalScroll(rememberScrollState())
                         ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Reset Auto")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedParentDeckId = null
+                                        if (deck.parentDeckId != null) manualLevelOverride = null
+                                    }
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                RadioButton(
+                                    selected = selectedParentDeckId == null,
+                                    onClick = {
+                                        selectedParentDeckId = null
+                                        if (deck.parentDeckId != null) manualLevelOverride = null
+                                    }
+                                )
+                                Text("Top Level (Program)", style = MaterialTheme.typography.bodySmall)
+                            }
+                            validParentDecks.forEach { candidate ->
+                                val path = DeckOrganizer.buildBreadcrumbs(candidate.id, activeDecks)
+                                    .joinToString(" › ") { it.title }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            selectedParentDeckId = candidate.id
+                                            if (candidate.id != deck.parentDeckId) manualLevelOverride = null
+                                        }
+                                        .padding(vertical = 2.dp)
+                                ) {
+                                    RadioButton(
+                                        selected = selectedParentDeckId == candidate.id,
+                                        onClick = {
+                                            selectedParentDeckId = candidate.id
+                                            if (candidate.id != deck.parentDeckId) manualLevelOverride = null
+                                        }
+                                    )
+                                    Text(
+                                        text = path,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (parentChanged) {
+                            Text(
+                                text = "Moving updates this deck to ${autoStructuralLevel.label} and cascades to subdecks.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                // 2. Unified Category Level (Automatic or Manual Override)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Category Level",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        FilterChip(
+                            selected = manualLevelOverride == null,
+                            onClick = { manualLevelOverride = null },
+                            label = {
+                                Text(
+                                    "Auto (${hierarchyLevelShortLabel(autoStructuralLevel)})",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        )
+                        HierarchyLevel.ORDERED.forEach { lvl ->
+                            FilterChip(
+                                selected = manualLevelOverride == lvl,
+                                onClick = { manualLevelOverride = lvl },
+                                label = {
+                                    Text(
+                                        hierarchyLevelShortLabel(lvl),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Manual overrides persist across restarts and backups. Subdecks cascade beneath this level.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                // 3. Optional Category Group (Single unified list — no search-or-create)
+                if (activeCategories.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Category Group (optional)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier
+                                .heightIn(max = 128.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedCategoryId = null }
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                RadioButton(
+                                    selected = selectedCategoryId == null,
+                                    onClick = { selectedCategoryId = null }
+                                )
+                                Text("Automatic from Deck Hierarchy", style = MaterialTheme.typography.bodySmall)
+                            }
+                            activeCategories.forEach { cat ->
+                                val lvlTag = when (cat.level) {
+                                    CategoryLevel.PROGRAM -> "Program"
+                                    CategoryLevel.COURSE -> "Course"
+                                    else -> "Topic"
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { selectedCategoryId = cat.id }
+                                        .padding(vertical = 2.dp)
+                                ) {
+                                    RadioButton(
+                                        selected = selectedCategoryId == cat.id,
+                                        onClick = { selectedCategoryId = cat.id }
+                                    )
+                                    Text(
+                                        text = "${cat.name} ($lvlTag)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -2821,14 +3091,33 @@ internal fun DeckHierarchyEditDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val customNames = buildMap {
-                        if (selectedLevel.depthOrder >= HierarchyLevel.PROGRAM.depthOrder) put(HierarchyLevel.PROGRAM, programName)
-                        if (selectedLevel.depthOrder >= HierarchyLevel.COURSE.depthOrder) put(HierarchyLevel.COURSE, courseName)
-                        if (selectedLevel.depthOrder >= HierarchyLevel.MAJOR_TOPIC.depthOrder) put(HierarchyLevel.MAJOR_TOPIC, majorTopicName)
-                        if (selectedLevel.depthOrder >= HierarchyLevel.SUBTOPIC.depthOrder) put(HierarchyLevel.SUBTOPIC, subtopicName)
-                        if (selectedLevel.depthOrder >= HierarchyLevel.SPECIFIC_LEARNING_AREA.depthOrder) put(HierarchyLevel.SPECIFIC_LEARNING_AREA, areaName)
+                    val chosen = selectedCategoryId?.let { categoriesById[it] }
+                    var programId: String? = null
+                    var courseId: String? = null
+                    var topicId: String? = null
+                    if (chosen != null) {
+                        when (chosen.level) {
+                            CategoryLevel.PROGRAM -> programId = chosen.id
+                            CategoryLevel.COURSE -> {
+                                courseId = chosen.id
+                                programId = chosen.parentCategoryId
+                            }
+                            CategoryLevel.TOPIC, CategoryLevel.GENERAL -> {
+                                topicId = chosen.id
+                                courseId = chosen.parentCategoryId
+                                programId = courseId?.let { categoriesById[it]?.parentCategoryId }
+                            }
+                        }
                     }
-                    onSaveManual(selectedLevel, customNames)
+                    onSave(
+                        programId,
+                        courseId,
+                        topicId,
+                        manualLevelOverride,
+                        emptyMap(),
+                        selectedParentDeckId,
+                        parentChanged
+                    )
                 }
             ) {
                 Text("Save")

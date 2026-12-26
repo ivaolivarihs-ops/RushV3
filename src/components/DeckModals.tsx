@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Folder, FolderPlus, Layers, Plus, Tags, Trash2, X } from 'lucide-react';
+import { Folder, FolderPlus, Layers, Tags, Trash2, X } from 'lucide-react';
 import {
   HIERARCHY_LEVEL_LABELS,
   HIERARCHY_LEVEL_ORDER,
@@ -17,6 +17,9 @@ import {
 } from '../utils/deckOrganizer';
 import {
   formatHierarchyPath,
+  inferCategoryLevelForParent,
+  inferHierarchyLevelForCategoryParent,
+  inferStructuralLevel,
   type ManualCategorizationInput,
 } from '../utils/hierarchyCategorizer';
 
@@ -190,20 +193,224 @@ export function CreateSubdeckModal({
   );
 }
 
+export function CreateCategoryModal({
+  categories,
+  initialParentId = '',
+  onCreate,
+  onClose,
+}: {
+  categories: readonly CategoryEntity[];
+  initialParentId?: string;
+  onCreate: (name: string, level: CategoryLevel, parentId: string | null) => CategoryEntity;
+  onClose: () => void;
+}) {
+  const activeCategories = useMemo(
+    () =>
+      categories
+        .filter((c) => !c.deletedAt)
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [categories],
+  );
+  const categoriesById = useMemo(
+    () => new Map(activeCategories.map((c) => [c.id, c])),
+    [activeCategories],
+  );
+
+  const [name, setName] = useState('');
+  const [parentId, setParentId] = useState(initialParentId);
+  const [error, setError] = useState<string | null>(null);
+
+  const selectedParent = parentId ? categoriesById.get(parentId) ?? null : null;
+  const resolvedCategoryLevel: CategoryLevel = inferCategoryLevelForParent(selectedParent);
+  const resolvedHierarchyLevel = inferHierarchyLevelForCategoryParent(selectedParent, categoriesById);
+
+  const buildCategoryPath = (cat: CategoryEntity): string => {
+    const parts: string[] = [cat.name.trim()];
+    let cur = cat.parentCategoryId;
+    const seen = new Set<string>([cat.id]);
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const p = categoriesById.get(cur);
+      if (!p) break;
+      parts.unshift(p.name.trim());
+      cur = p.parentCategoryId;
+    }
+    return parts.join(' › ');
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = name.trim();
+    if (!clean) {
+      setError('Enter a category name.');
+      return;
+    }
+    const targetParentId = parentId || null;
+    const duplicate = activeCategories.some(
+      (c) =>
+        (c.parentCategoryId ?? null) === targetParentId &&
+        c.name.trim().toLowerCase() === clean.toLowerCase(),
+    );
+    if (duplicate) {
+      setError('A category with this name already exists under the selected parent.');
+      return;
+    }
+    onCreate(clean, resolvedCategoryLevel, targetParentId);
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="create-category-modal-title"
+    >
+      <form
+        onSubmit={handleSubmit}
+        data-testid="create-category-modal"
+        className="w-full max-w-md rounded-2xl p-6 space-y-4 rush-card"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <FolderPlus className="w-5 h-5 shrink-0" style={{ color: 'var(--rush-primary)' }} />
+            <h2 id="create-category-modal-title" className="text-lg font-bold">
+              Create Category
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close create category dialog"
+            className="p-1.5 rounded-lg hover:opacity-75"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="space-y-1">
+          <label
+            htmlFor="create-category-name-input"
+            className="block text-xs font-semibold"
+            style={{ color: 'var(--rush-on-muted)' }}
+          >
+            Category Name
+          </label>
+          <input
+            id="create-category-name-input"
+            data-testid="create-category-name-input"
+            type="text"
+            required
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (error) setError(null);
+            }}
+            placeholder={
+              resolvedHierarchyLevel === 'PROGRAM'
+                ? 'e.g., BS Nursing'
+                : resolvedHierarchyLevel === 'COURSE'
+                  ? 'e.g., Medical-Surgical Nursing'
+                  : 'e.g., Respiratory System'
+            }
+            autoFocus
+            className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
+            style={{ borderColor: 'var(--rush-border)' }}
+          />
+        </div>
+
+        <div className="space-y-1">
+          <label
+            htmlFor="create-category-parent-select"
+            className="block text-xs font-semibold"
+            style={{ color: 'var(--rush-on-muted)' }}
+          >
+            Parent Category (optional)
+          </label>
+          <select
+            id="create-category-parent-select"
+            data-testid="create-category-parent-select"
+            value={parentId}
+            onChange={(e) => {
+              setParentId(e.target.value);
+              if (error) setError(null);
+            }}
+            className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
+            style={{ borderColor: 'var(--rush-border)' }}
+          >
+            <option value="">None (Top-level Program)</option>
+            {activeCategories.map((cat) => {
+              const lvl = normalizeCategoryLevel(cat.level);
+              const lvlLabel =
+                lvl === 'PROGRAM' ? 'Program' : lvl === 'COURSE' ? 'Course' : 'Topic';
+              return (
+                <option key={cat.id} value={cat.id}>
+                  {buildCategoryPath(cat)} ({lvlLabel})
+                </option>
+              );
+            })}
+          </select>
+        </div>
+
+        <div
+          data-testid="create-category-level-preview"
+          className="rounded-xl px-3.5 py-2.5 border text-xs flex items-center justify-between gap-2"
+          style={{
+            backgroundColor: 'var(--rush-surface-2)',
+            borderColor: 'var(--rush-border)',
+          }}
+        >
+          <span style={{ color: 'var(--rush-on-muted)' }}>Automatic Hierarchy Level</span>
+          <span className="font-bold" style={{ color: 'var(--rush-primary)' }}>
+            {HIERARCHY_LEVEL_LABELS[resolvedHierarchyLevel]}
+          </span>
+        </div>
+
+        {error && (
+          <p className="text-xs font-medium text-rose-500" role="alert">
+            {error}
+          </p>
+        )}
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl text-sm font-medium"
+            style={{ backgroundColor: 'var(--rush-surface-2)' }}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            data-testid="create-category-submit-btn"
+            className="px-4 py-2 rounded-xl text-sm font-semibold"
+            style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
+          >
+            Create Category
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 export function CategorizeDeckModal({
   deck,
+  allDecks = [],
   categories,
   categorizationRecord,
-  onCreateCategory,
+  allCategorizationRecords,
   onApply,
-  onConfirmAuto,
   onResetAuto,
   onClose,
 }: {
   deck: DeckEntity;
+  allDecks?: readonly DeckEntity[];
   categories: readonly CategoryEntity[];
   categorizationRecord?: DeckCategorizationRecord | null;
-  onCreateCategory: (name: string, level: CategoryLevel, parentId: string | null) => CategoryEntity;
+  allCategorizationRecords?: Readonly<Record<string, DeckCategorizationRecord>>;
+  onCreateCategory?: (name: string, level: CategoryLevel, parentId: string | null) => CategoryEntity;
   onApply: (
     assignment: {
       programCategoryId: string | null;
@@ -212,11 +419,16 @@ export function CategorizeDeckModal({
       categoryId: string | null;
     },
     manualHierarchy?: ManualCategorizationInput | null,
+    parentMove?: { newParentDeckId: string | null; updateParentDeck: boolean },
   ) => void;
   onConfirmAuto?: () => void;
   onResetAuto?: () => void;
   onClose: () => void;
 }) {
+  const activeDecks = useMemo(
+    () => allDecks.filter((d) => !d.deletedAt),
+    [allDecks],
+  );
   const activeCategories = useMemo(
     () => categories.filter((c) => !c.deletedAt),
     [categories],
@@ -230,160 +442,135 @@ export function CategorizeDeckModal({
     [deck, categoriesById],
   );
 
-  const [programId, setProgramId] = useState<string>(initial.programCategoryId ?? '');
-  const [courseId, setCourseId] = useState<string>(initial.courseCategoryId ?? '');
-  const [topicId, setTopicId] = useState<string>(initial.topicCategoryId ?? '');
-  const [quickLevel, setQuickLevel] = useState<'PROGRAM' | 'COURSE' | 'TOPIC' | null>(null);
-  const [quickName, setQuickName] = useState('');
-
-  // 5-tier hierarchical level override controls
-  const [assignedLevel, setAssignedLevel] = useState<HierarchyLevel>(
-    categorizationRecord?.assignedLevel ?? 'UNCLASSIFIED',
-  );
-  const [manualHierarchyDirty, setManualHierarchyDirty] = useState(
-    Boolean(categorizationRecord?.isManualOverride),
-  );
-  const [subtopicLabel, setSubtopicLabel] = useState(categorizationRecord?.subtopic?.label ?? '');
-  const [areaLabel, setAreaLabel] = useState(
-    categorizationRecord?.specificLearningArea?.label ?? '',
-  );
-
-  const programs = useMemo(
-    () => activeCategories.filter((c) => normalizeCategoryLevel(c.level) === 'PROGRAM'),
-    [activeCategories],
-  );
-  const courses = useMemo(
+  // Valid parent deck candidates (strictly excludes self and descendants to prevent circular graphs)
+  const validParentDecks = useMemo(
     () =>
-      activeCategories.filter(
-        (c) =>
-          normalizeCategoryLevel(c.level) === 'COURSE' &&
-          (!programId || !c.parentCategoryId || c.parentCategoryId === programId),
-      ),
-    [activeCategories, programId],
-  );
-  const topics = useMemo(
-    () =>
-      activeCategories.filter(
-        (c) =>
-          normalizeCategoryLevel(c.level) === 'TOPIC' &&
-          (!courseId || !c.parentCategoryId || c.parentCategoryId === courseId),
-      ),
-    [activeCategories, courseId],
+      activeDecks
+        .filter(
+          (candidate) =>
+            candidate.id !== deck.id && !wouldCreateDeckCycle(deck.id, candidate.id, activeDecks),
+        )
+        .sort((a, b) => a.title.localeCompare(b.title)),
+    [activeDecks, deck.id],
   );
 
-  const handleProgramChange = (nextProgramId: string) => {
-    setProgramId(nextProgramId);
-    if (courseId) {
-      const currentCourse = categoriesById.get(courseId);
-      if (
-        currentCourse?.parentCategoryId &&
-        nextProgramId &&
-        currentCourse.parentCategoryId !== nextProgramId
-      ) {
-        setCourseId('');
-        setTopicId('');
-      }
-    }
-  };
+  const [selectedParentDeckId, setSelectedParentDeckId] = useState<string>(deck.parentDeckId ?? '');
 
-  const handleCourseChange = (nextCourseId: string) => {
-    setCourseId(nextCourseId);
-    if (nextCourseId) {
-      const course = categoriesById.get(nextCourseId);
-      if (course?.parentCategoryId && !programId) {
-        setProgramId(course.parentCategoryId);
-      }
+  // Compute automatic structural level for the currently selected parent deck
+  const autoStructuralLevel = useMemo<Exclude<HierarchyLevel, 'UNCLASSIFIED'>>(() => {
+    if (!selectedParentDeckId) return 'PROGRAM';
+    const parentRec = allCategorizationRecords?.[selectedParentDeckId];
+    if (parentRec && parentRec.assignedLevel !== 'UNCLASSIFIED') {
+      return inferStructuralLevel(parentRec.assignedLevel);
     }
-    if (topicId) {
-      const currentTopic = categoriesById.get(topicId);
-      if (
-        currentTopic?.parentCategoryId &&
-        nextCourseId &&
-        currentTopic.parentCategoryId !== nextCourseId
-      ) {
-        setTopicId('');
-      }
+    // Fallback depth count from activeDecks if records map wasn't supplied
+    const byId = new Map(activeDecks.map((d) => [d.id, d]));
+    let depth = 1;
+    let cur = byId.get(selectedParentDeckId)?.parentDeckId ?? null;
+    const seen = new Set<string>([deck.id, selectedParentDeckId]);
+    while (cur && byId.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      depth += 1;
+      cur = byId.get(cur)?.parentDeckId ?? null;
     }
-  };
+    if (depth === 1) return 'COURSE';
+    if (depth === 2) return 'MAJOR_TOPIC';
+    if (depth === 3) return 'SUBTOPIC';
+    return 'SPECIFIC_LEARNING_AREA';
+  }, [selectedParentDeckId, allCategorizationRecords, activeDecks, deck.id]);
 
-  const handleTopicChange = (nextTopicId: string) => {
-    setTopicId(nextTopicId);
-    if (nextTopicId) {
-      const topic = categoriesById.get(nextTopicId);
-      if (topic?.parentCategoryId && !courseId) {
-        setCourseId(topic.parentCategoryId);
-        const parentCourse = categoriesById.get(topic.parentCategoryId);
-        if (parentCourse?.parentCategoryId && !programId) {
-          setProgramId(parentCourse.parentCategoryId);
-        }
-      }
-    }
-  };
+  // Unified category-level selector: 'AUTO' (follows parent deck) or explicit manual level override
+  const [levelChoice, setLevelChoice] = useState<'AUTO' | Exclude<HierarchyLevel, 'UNCLASSIFIED'>>(
+    categorizationRecord?.isManualOverride &&
+      categorizationRecord.assignedLevel !== 'UNCLASSIFIED'
+      ? categorizationRecord.assignedLevel
+      : 'AUTO',
+  );
 
-  const handleQuickCreate = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!quickLevel || !quickName.trim()) return;
-    const parentId =
-      quickLevel === 'PROGRAM'
-        ? null
-        : quickLevel === 'COURSE'
-          ? programId || null
-          : courseId || programId || null;
-    const created = onCreateCategory(quickName.trim(), quickLevel, parentId);
-    if (quickLevel === 'PROGRAM') {
-      setProgramId(created.id);
-    } else if (quickLevel === 'COURSE') {
-      setCourseId(created.id);
-    } else {
-      setTopicId(created.id);
+  const effectiveLevel = levelChoice === 'AUTO' ? autoStructuralLevel : levelChoice;
+  const parentChanged = (selectedParentDeckId || null) !== (deck.parentDeckId ?? null);
+
+  // Single optional category tag selector (filtered to active categories, no duplicate Role vs Category split)
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>(
+    initial.topicCategoryId ?? initial.courseCategoryId ?? initial.programCategoryId ?? initial.categoryId ?? '',
+  );
+
+  const handleParentDeckChange = (nextParentId: string) => {
+    setSelectedParentDeckId(nextParentId);
+    // Moving under a new parent resets the level picker to Automatic so the deck + descendants cascade cleanly
+    if ((nextParentId || null) !== (deck.parentDeckId ?? null)) {
+      setLevelChoice('AUTO');
     }
-    setQuickName('');
-    setQuickLevel(null);
   };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    const effectiveCategoryId = topicId || courseId || programId || null;
+    const chosenCat = selectedCategoryId ? categoriesById.get(selectedCategoryId) ?? null : null;
+    let programCategoryId: string | null = null;
+    let courseCategoryId: string | null = null;
+    let topicCategoryId: string | null = null;
+
+    if (chosenCat) {
+      const resolved = resolveDeckCategorizationIds(
+        {
+          categoryId: chosenCat.id,
+          programCategoryId: normalizeCategoryLevel(chosenCat.level) === 'PROGRAM' ? chosenCat.id : null,
+          courseCategoryId: normalizeCategoryLevel(chosenCat.level) === 'COURSE' ? chosenCat.id : null,
+          topicCategoryId: normalizeCategoryLevel(chosenCat.level) === 'TOPIC' ? chosenCat.id : null,
+        },
+        categoriesById,
+      );
+      programCategoryId = resolved.programCategoryId;
+      courseCategoryId = resolved.courseCategoryId;
+      topicCategoryId = resolved.topicCategoryId;
+    }
+
     const manualInput: ManualCategorizationInput | null =
-      manualHierarchyDirty && assignedLevel !== 'UNCLASSIFIED'
+      levelChoice !== 'AUTO'
         ? {
-            assignedLevel,
-            programLabel: programId
-              ? categoriesById.get(programId)?.name ?? null
-              : categorizationRecord?.program?.label ?? null,
-            courseLabel: courseId
-              ? categoriesById.get(courseId)?.name ?? null
-              : categorizationRecord?.course?.label ?? null,
-            majorTopicLabel: topicId
-              ? categoriesById.get(topicId)?.name ?? null
-              : categorizationRecord?.majorTopic?.label ?? null,
-            subtopicLabel: subtopicLabel.trim() || null,
-            specificLearningAreaLabel: areaLabel.trim() || null,
+            assignedLevel: levelChoice,
           }
         : null;
 
     onApply(
       {
-        programCategoryId: programId || null,
-        courseCategoryId: courseId || null,
-        topicCategoryId: topicId || null,
-        categoryId: effectiveCategoryId,
+        programCategoryId,
+        courseCategoryId,
+        topicCategoryId,
+        categoryId: chosenCat?.id ?? null,
       },
       manualInput,
+      {
+        newParentDeckId: selectedParentDeckId || null,
+        updateParentDeck: parentChanged,
+      },
     );
     onClose();
   };
 
-  const detectedPath = formatHierarchyPath(categorizationRecord);
+  const currentPath = formatHierarchyPath(categorizationRecord);
+  const isCurrentlyManual = Boolean(
+    categorizationRecord?.isManualOverride || categorizationRecord?.source === 'MANUAL',
+  );
+  const selectedParentTitle = selectedParentDeckId
+    ? activeDecks.find((d) => d.id === selectedParentDeckId)?.title ?? 'Selected Parent'
+    : 'Top Level';
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
+    <div
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="deck-category-modal-title"
+    >
       <div className="w-full max-w-lg rounded-2xl p-6 space-y-4 rush-card max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Tags className="w-5 h-5 shrink-0" style={{ color: 'var(--rush-primary)' }} />
             <div className="min-w-0">
-              <h2 className="text-lg font-bold">Category &amp; Hierarchy</h2>
+              <h2 id="deck-category-modal-title" className="text-lg font-bold">
+                Deck Category
+              </h2>
               <p className="text-xs truncate" style={{ color: 'var(--rush-on-muted)' }}>
                 {deck.title}
               </p>
@@ -394,304 +581,176 @@ export function CategorizeDeckModal({
           </button>
         </div>
 
-        {/* Unified 5-tier Hierarchy Status Summary */}
-        {categorizationRecord && (
-          <div
-            className="rounded-xl p-3.5 space-y-1.5 border"
-            style={{
-              backgroundColor: 'var(--rush-surface-2)',
-              borderColor: 'var(--rush-border)',
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold">
-                {categorizationRecord.source === 'MANUAL'
-                  ? 'Manual Override'
-                  : categorizationRecord.source === 'CONFIRMED'
-                    ? 'Active Hierarchy'
-                    : 'Auto-detected'}
-                {' · '}
-                <span style={{ color: 'var(--rush-primary)' }}>
-                  {HIERARCHY_LEVEL_LABELS[categorizationRecord.assignedLevel]}
-                </span>
-              </div>
-              {categorizationRecord.isManualOverride && onResetAuto && (
-                <button
-                  type="button"
-                  data-testid="reset-auto-hierarchy-btn"
-                  onClick={() => {
-                    onResetAuto();
-                    onClose();
-                  }}
-                  className="text-[11px] font-medium hover:underline shrink-0"
-                  style={{ color: 'var(--rush-on-muted)' }}
-                >
-                  Reset to Auto
-                </button>
-              )}
+        {/* Current Position in Hierarchy + Auto/Manual Badge */}
+        <div
+          className="rounded-xl p-3.5 space-y-1.5 border"
+          style={{
+            backgroundColor: 'var(--rush-surface-2)',
+            borderColor: 'var(--rush-border)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                data-testid="deck-category-source-badge"
+                className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide shrink-0"
+                style={{
+                  backgroundColor: isCurrentlyManual
+                    ? 'color-mix(in srgb, #f59e0b 18%, transparent)'
+                    : 'var(--rush-primary-container)',
+                  color: isCurrentlyManual ? '#f59e0b' : 'var(--rush-on-primary-container)',
+                }}
+              >
+                {isCurrentlyManual ? 'Manual Override' : 'Automatic'}
+              </span>
+              <span className="text-xs font-bold truncate" style={{ color: 'var(--rush-primary)' }}>
+                {HIERARCHY_LEVEL_LABELS[effectiveLevel]}
+              </span>
             </div>
-            {detectedPath && (
-              <div className="text-xs font-medium" style={{ color: 'var(--rush-on-surface)' }}>
-                {detectedPath}
-              </div>
+            {isCurrentlyManual && onResetAuto && (
+              <button
+                type="button"
+                data-testid="reset-auto-hierarchy-btn"
+                onClick={() => {
+                  onResetAuto();
+                  onClose();
+                }}
+                className="text-[11px] font-semibold hover:underline shrink-0"
+                style={{ color: 'var(--rush-primary)' }}
+              >
+                Reset to Auto
+              </button>
             )}
           </div>
-        )}
+          <div className="text-xs font-medium truncate" style={{ color: 'var(--rush-on-surface)' }}>
+            {currentPath || deck.title}
+          </div>
+        </div>
 
-        <form onSubmit={handleSave} className="space-y-3.5">
-          {/* Manual 5-Tier Hierarchy Level Selector */}
+        <form onSubmit={handleSave} className="space-y-4">
+          {/* 1. Parent Deck (Move Deck in Hierarchy — cycle-safe) */}
+          {activeDecks.length > 0 && (
+            <div className="space-y-1">
+              <label
+                htmlFor="cat-parent-deck-select"
+                className="text-xs font-semibold block"
+                style={{ color: 'var(--rush-on-muted)' }}
+              >
+                Parent Deck (Position in Hierarchy)
+              </label>
+              <select
+                id="cat-parent-deck-select"
+                data-testid="deck-parent-select"
+                value={selectedParentDeckId}
+                onChange={(e) => handleParentDeckChange(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
+                style={{ borderColor: 'var(--rush-border)' }}
+              >
+                <option value="">Top Level (Program)</option>
+                {validParentDecks.map((candidate) => {
+                  const path = buildDeckBreadcrumbs(candidate.id, activeDecks)
+                    .map((b) => b.title)
+                    .join(' › ');
+                  return (
+                    <option key={candidate.id} value={candidate.id}>
+                      {path}
+                    </option>
+                  );
+                })}
+              </select>
+              <p className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+                {parentChanged
+                  ? `Moving under ${selectedParentTitle} will automatically set this deck to ${HIERARCHY_LEVEL_LABELS[autoStructuralLevel]} and update its subdecks.`
+                  : 'Changing parent automatically recalculates this deck and its subdecks.'}
+              </p>
+            </div>
+          )}
+
+          {/* 2. Unified Category Level (Auto or Manual Override) */}
           <div className="space-y-1">
             <label
               htmlFor="cat-hierarchy-level-select"
               className="text-xs font-semibold block"
               style={{ color: 'var(--rush-on-muted)' }}
             >
-              Hierarchy Role (saved inside .rush metadata)
+              Category Level
             </label>
             <select
               id="cat-hierarchy-level-select"
               data-testid="hierarchy-level-select"
-              value={assignedLevel}
-              onChange={(e) => {
-                setAssignedLevel(e.target.value as HierarchyLevel);
-                setManualHierarchyDirty(true);
-              }}
+              value={levelChoice}
+              onChange={(e) =>
+                setLevelChoice(
+                  e.target.value as 'AUTO' | Exclude<HierarchyLevel, 'UNCLASSIFIED'>,
+                )
+              }
               className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
               style={{ borderColor: 'var(--rush-border)' }}
             >
+              <option value="AUTO">
+                Automatic ({HIERARCHY_LEVEL_LABELS[autoStructuralLevel]})
+              </option>
               {HIERARCHY_LEVEL_ORDER.map((lvl) => (
                 <option key={lvl} value={lvl}>
-                  {HIERARCHY_LEVEL_LABELS[lvl]}
+                  Manual: {HIERARCHY_LEVEL_LABELS[lvl]}
                 </option>
               ))}
             </select>
+            <p className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+              Manual overrides stay locked across restarts and backups. Subdecks automatically cascade beneath this level.
+            </p>
           </div>
 
-          {/* Program selector */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <label htmlFor="cat-program-select" className="text-xs font-semibold" style={{ color: 'var(--rush-on-muted)' }}>
-                Program
-              </label>
-              <button
-                type="button"
-                onClick={() => setQuickLevel('PROGRAM')}
-                className="text-[11px] font-semibold inline-flex items-center gap-1 hover:opacity-80"
-                style={{ color: 'var(--rush-primary)' }}
+          {/* 3. Optional Category Assignment (Unified single dropdown — no separate Program/Course/Topic boxes) */}
+          {activeCategories.length > 0 && (
+            <div className="space-y-1">
+              <label
+                htmlFor="cat-unified-category-select"
+                className="text-xs font-semibold block"
+                style={{ color: 'var(--rush-on-muted)' }}
               >
-                <Plus className="w-3 h-3" />
-                <span>New Program</span>
-              </button>
-            </div>
-            <select
-              id="cat-program-select"
-              value={programId}
-              onChange={(e) => handleProgramChange(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
-              style={{ borderColor: 'var(--rush-border)' }}
-            >
-              <option value="">None</option>
-              {programs.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Course selector */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <label htmlFor="cat-course-select" className="text-xs font-semibold" style={{ color: 'var(--rush-on-muted)' }}>
-                Course
+                Category Group (optional)
               </label>
-              <button
-                type="button"
-                onClick={() => setQuickLevel('COURSE')}
-                className="text-[11px] font-semibold inline-flex items-center gap-1 hover:opacity-80"
-                style={{ color: 'var(--rush-primary)' }}
+              <select
+                id="cat-unified-category-select"
+                value={selectedCategoryId}
+                onChange={(e) => setSelectedCategoryId(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
+                style={{ borderColor: 'var(--rush-border)' }}
               >
-                <Plus className="w-3 h-3" />
-                <span>New Course</span>
-              </button>
-            </div>
-            <select
-              id="cat-course-select"
-              value={courseId}
-              onChange={(e) => handleCourseChange(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
-              style={{ borderColor: 'var(--rush-border)' }}
-            >
-              <option value="">None</option>
-              {courses.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Major Topic selector */}
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <label htmlFor="cat-topic-select" className="text-xs font-semibold" style={{ color: 'var(--rush-on-muted)' }}>
-                Major Topic (optional)
-              </label>
-              <button
-                type="button"
-                onClick={() => setQuickLevel('TOPIC')}
-                className="text-[11px] font-semibold inline-flex items-center gap-1 hover:opacity-80"
-                style={{ color: 'var(--rush-primary)' }}
-              >
-                <Plus className="w-3 h-3" />
-                <span>New Topic</span>
-              </button>
-            </div>
-            <select
-              id="cat-topic-select"
-              value={topicId}
-              onChange={(e) => handleTopicChange(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
-              style={{ borderColor: 'var(--rush-border)' }}
-            >
-              <option value="">None</option>
-              {topics.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Optional Subtopic & Specific Learning Area overrides */}
-          {(assignedLevel === 'SUBTOPIC' || assignedLevel === 'SPECIFIC_LEARNING_AREA') && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label
-                  htmlFor="cat-subtopic-input"
-                  className="text-xs font-semibold block"
-                  style={{ color: 'var(--rush-on-muted)' }}
-                >
-                  Subtopic (optional)
-                </label>
-                <input
-                  id="cat-subtopic-input"
-                  type="text"
-                  value={subtopicLabel}
-                  onChange={(e) => {
-                    setSubtopicLabel(e.target.value);
-                    setManualHierarchyDirty(true);
-                  }}
-                  placeholder="e.g., Asthma, Hypertension"
-                  className="w-full px-3 py-2 rounded-xl border bg-transparent text-sm outline-none"
-                  style={{ borderColor: 'var(--rush-border)' }}
-                />
-              </div>
-              {assignedLevel === 'SPECIFIC_LEARNING_AREA' && (
-                <div className="space-y-1">
-                  <label
-                    htmlFor="cat-area-input"
-                    className="text-xs font-semibold block"
-                    style={{ color: 'var(--rush-on-muted)' }}
-                  >
-                    Learning Area (optional)
-                  </label>
-                  <input
-                    id="cat-area-input"
-                    type="text"
-                    value={areaLabel}
-                    onChange={(e) => {
-                      setAreaLabel(e.target.value);
-                      setManualHierarchyDirty(true);
-                    }}
-                    placeholder="e.g., Medications, Nursing Management"
-                    className="w-full px-3 py-2 rounded-xl border bg-transparent text-sm outline-none"
-                    style={{ borderColor: 'var(--rush-border)' }}
-                  />
-                </div>
-              )}
+                <option value="">Automatic from Deck Hierarchy</option>
+                {activeCategories.map((c) => {
+                  const lvl = normalizeCategoryLevel(c.level);
+                  const badge = lvl === 'PROGRAM' ? 'Program' : lvl === 'COURSE' ? 'Course' : 'Topic';
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({badge})
+                    </option>
+                  );
+                })}
+              </select>
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2 pt-2">
+          <div className="flex items-center justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => {
-                setProgramId('');
-                setCourseId('');
-                setTopicId('');
-              }}
-              className="text-xs font-medium hover:opacity-80"
-              style={{ color: 'var(--rush-on-muted)' }}
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-sm font-medium"
+              style={{ backgroundColor: 'var(--rush-surface-2)' }}
             >
-              Clear Categories
+              Cancel
             </button>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 rounded-xl text-sm font-medium"
-                style={{ backgroundColor: 'var(--rush-surface-2)' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                data-testid="apply-categorization-btn"
-                className="px-4 py-2 rounded-xl text-sm font-semibold"
-                style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
-              >
-                Apply
-              </button>
-            </div>
+            <button
+              type="submit"
+              data-testid="apply-categorization-btn"
+              className="px-4 py-2 rounded-xl text-sm font-semibold"
+              style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
+            >
+              Save Changes
+            </button>
           </div>
         </form>
-
-        {/* Inline quick category creator */}
-        {quickLevel && (
-          <form
-            onSubmit={handleQuickCreate}
-            className="rounded-xl p-3.5 rush-subsurface space-y-2.5"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold flex items-center gap-1.5">
-                <FolderPlus className="w-3.5 h-3.5" style={{ color: 'var(--rush-primary)' }} />
-                <span>
-                  Create {quickLevel === 'PROGRAM' ? 'Program' : quickLevel === 'COURSE' ? 'Course' : 'Topic'}
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setQuickLevel(null);
-                  setQuickName('');
-                }}
-                className="text-xs opacity-70 hover:opacity-100"
-              >
-                Dismiss
-              </button>
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                required
-                value={quickName}
-                onChange={(e) => setQuickName(e.target.value)}
-                placeholder={`New ${quickLevel.toLowerCase()} name...`}
-                autoFocus
-                className="flex-1 px-3 py-1.5 rounded-lg border bg-transparent text-sm outline-none"
-                style={{ borderColor: 'var(--rush-border)' }}
-              />
-              <button
-                type="submit"
-                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold"
-                style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
-              >
-                Add
-              </button>
-            </div>
-          </form>
-        )}
       </div>
     </div>
   );

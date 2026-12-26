@@ -34,7 +34,7 @@ export type HierarchyLevel =
 
 export type CategorizationSource = 'AUTO' | 'MANUAL' | 'CONFIRMED';
 
-export const HIERARCHY_METADATA_SCHEMA_VERSION = 1;
+export const HIERARCHY_METADATA_SCHEMA_VERSION = 2;
 
 export const HIERARCHY_LEVEL_ORDER: readonly Exclude<HierarchyLevel, 'UNCLASSIFIED'>[] = [
   'PROGRAM',

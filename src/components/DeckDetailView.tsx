@@ -1,18 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
   CheckSquare,
   ChevronRight,
   Download,
+  Folder,
   FolderInput,
   FolderPlus,
   Layers,
   ListChecks,
+  MoreVertical,
   Pencil,
   Pin,
-  Play,
   Plus,
+  RotateCcw,
   Star,
   Tags,
   Trash2,
@@ -50,7 +52,6 @@ import {
   EditDeckModal,
   MoveDecksModal,
 } from './DeckModals';
-import { RushExportIconBadge } from './RushSurface';
 
 interface DeckDetailViewProps {
   deck: DeckEntity;
@@ -80,6 +81,7 @@ interface DeckDetailViewProps {
       categoryId: string | null;
     },
     manualHierarchy?: ManualCategorizationInput | null,
+    parentMove?: { newParentDeckId: string | null; updateParentDeck: boolean },
   ) => void;
   onConfirmDeckHierarchy?: (deckId: string) => void;
   onResetDeckHierarchy?: (deckId: string) => void;
@@ -126,6 +128,19 @@ export function DeckDetailView({
 
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [selectedSubdeckIds, setSelectedSubdeckIds] = useState<Set<string>>(() => new Set());
+  const [deckMenuOpen, setDeckMenuOpen] = useState(false);
+  const deckMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!deckMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (deckMenuRef.current && !deckMenuRef.current.contains(event.target as Node)) {
+        setDeckMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    return () => window.removeEventListener('mousedown', handlePointerDown);
+  }, [deckMenuOpen]);
 
   const activeDecks = useMemo(
     () => allDecks.filter((d) => !d.deletedAt),
@@ -234,8 +249,23 @@ export function DeckDetailView({
 
   return (
     <div className="px-4 sm:px-6 py-6 max-w-5xl mx-auto space-y-5 pb-24">
-      {/* Breadcrumb bar */}
+      {/* Breadcrumb bar with Back arrow (keeps Deck Card header full-width like Android Screenshot #1) */}
       <nav aria-label="Deck breadcrumbs" className="flex flex-wrap items-center gap-1 text-xs">
+        <button
+          type="button"
+          onClick={() => {
+            const parentId = deck.parentDeckId;
+            if (parentId && activeDecks.some((d) => d.id === parentId)) {
+              onOpenDeck(parentId);
+            } else {
+              onBack();
+            }
+          }}
+          aria-label="Back"
+          className="w-7 h-7 rounded-lg inline-flex items-center justify-center hover:opacity-80 shrink-0 -ml-1 mr-0.5"
+        >
+          <ArrowLeft className="w-4 h-4" />
+        </button>
         <button
           type="button"
           onClick={onBack}
@@ -250,12 +280,12 @@ export function DeckDetailView({
             <React.Fragment key={crumb.id}>
               <ChevronRight className="w-3.5 h-3.5 opacity-50" />
               {isCurrent ? (
-                <span className="font-semibold truncate max-w-[260px]">{crumb.title}</span>
+                <span className="font-semibold truncate max-w-[240px]">{crumb.title}</span>
               ) : (
                 <button
                   type="button"
                   onClick={() => onOpenDeck(crumb.id)}
-                  className="font-medium hover:underline truncate max-w-[200px]"
+                  className="font-medium hover:underline truncate max-w-[180px]"
                   style={{ color: 'var(--rush-on-muted)' }}
                 >
                   {crumb.title}
@@ -266,141 +296,296 @@ export function DeckDetailView({
         })}
       </nav>
 
-      {/* Deck Header */}
-      <div className="rounded-2xl p-5 rush-card space-y-4">
-        <div className="flex items-start gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              const parentId = deck.parentDeckId;
-              if (parentId && activeDecks.some((d) => d.id === parentId)) {
-                onOpenDeck(parentId);
-              } else {
-                onBack();
-              }
-            }}
-            aria-label="Back"
-            className="min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center hover:opacity-80 shrink-0"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
-
-          <div className="min-w-0 flex-1 space-y-1.5">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight break-words">{deck.title}</h1>
-            {deck.description && (
-              <p className="text-sm leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
-                {deck.description}
+      {/* Unified Glossy Deck Card — exact match to Android DeckDetailScreen (Screenshot #1) */}
+      <section className="rounded-[22px] p-4 sm:p-5 rush-card space-y-3.5">
+        {/* Top Row: Folder + Title + Subtitle on left; Star + ⋮ + Notes icon below on right */}
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <Folder
+              className="w-6 h-6 shrink-0 mt-0.5 fill-current"
+              style={{ color: 'var(--rush-primary)' }}
+              aria-hidden="true"
+            />
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight break-words leading-tight">
+                {deck.isPinned && (
+                  <Pin
+                    className="inline-block w-3.5 h-3.5 mr-1.5 -mt-0.5 fill-current align-middle"
+                    style={{ color: 'var(--rush-primary)' }}
+                    aria-label="Pinned deck"
+                  />
+                )}
+                {deck.title}
+              </h1>
+              <p className="text-xs sm:text-sm tabular-nums leading-snug" style={{ color: 'var(--rush-on-muted)' }}>
+                {childSubdecks.length} subdeck{childSubdecks.length === 1 ? '' : 's'} · {stats.flashcardCount} flashcards · {stats.mcqCount} MCQ
               </p>
-            )}
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <span className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-                {stats.total} cards · {childSubdecks.length} subdecks · {directNoteCount} notes
-              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {onTogglePinDeck && (
+          {/* Right icon cluster matching Android Screenshot #1: Star + ⋮ on top, Book (Notes) below */}
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            <div className="flex items-center gap-0.5">
               <button
                 type="button"
-                data-testid="deck-detail-pin-btn"
-                onClick={() => onTogglePinDeck(deck.id)}
-                aria-label={deck.isPinned ? 'Unpin deck' : 'Pin deck'}
-                title={deck.isPinned ? 'Unpin deck' : 'Pin deck to top'}
-                className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center hover:opacity-80"
+                onClick={() => onToggleFavoriteDeck(deck.id)}
+                aria-label={deck.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                className="w-9 h-9 rounded-xl flex items-center justify-center hover:opacity-80"
               >
-                <Pin
-                  className="w-4 h-4"
-                  fill={deck.isPinned ? 'currentColor' : 'none'}
-                  style={{ color: deck.isPinned ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
+                <Star
+                  className="w-5 h-5"
+                  fill={deck.isFavorite ? 'currentColor' : 'none'}
+                  style={{ color: deck.isFavorite ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
                 />
               </button>
-            )}
+
+              <div ref={deckMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setDeckMenuOpen((prev) => !prev)}
+                  aria-label="Deck options"
+                  className="w-9 h-9 rounded-xl flex items-center justify-center hover:opacity-80"
+                  style={{ color: 'var(--rush-on-surface)' }}
+                >
+                  <MoreVertical className="w-5 h-5" />
+                </button>
+
+                {deckMenuOpen && (
+                  <div className="absolute right-0 top-10 z-30 w-44 rounded-xl p-1.5 shadow-xl rush-card space-y-0.5">
+                    {onTogglePinDeck && (
+                      <button
+                        type="button"
+                        data-testid="deck-detail-pin-btn"
+                        onClick={() => {
+                          setDeckMenuOpen(false);
+                          onTogglePinDeck(deck.id);
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium flex items-center gap-2 hover:opacity-80"
+                      >
+                        <Pin className="w-3.5 h-3.5" />
+                        <span>{deck.isPinned ? 'Unpin' : 'Pin to top'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeckMenuOpen(false);
+                        setEditingDeckTarget(deck);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium flex items-center gap-2 hover:opacity-80"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Edit Deck</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="new-subdeck-button"
+                      onClick={() => {
+                        setDeckMenuOpen(false);
+                        setShowCreateSubdeck(true);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium flex items-center gap-2 hover:opacity-80"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      <span>Add Subdeck</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeckMenuOpen(false);
+                        onExportDeck(deck.id);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium flex items-center gap-2 hover:opacity-80"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeckMenuOpen(false);
+                        setMovingIds([deck.id]);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium flex items-center gap-2 hover:opacity-80"
+                    >
+                      <FolderInput className="w-3.5 h-3.5" />
+                      <span>Move</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeckMenuOpen(false);
+                        setDeletingIds([deck.id]);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-red-400 flex items-center gap-2 hover:bg-red-500/10"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
             <button
               type="button"
-              onClick={() => onToggleFavoriteDeck(deck.id)}
-              aria-label={deck.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
-              className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center hover:opacity-80"
+              onClick={() => onOpenDeckNotes(deck.id)}
+              data-testid="open-deck-notes-button"
+              aria-label={`Deck Notes (${directNoteCount})`}
+              title={`Deck Notes (${directNoteCount})`}
+              className="relative w-9 h-9 rounded-xl flex items-center justify-center hover:opacity-80"
+              style={{ color: 'var(--rush-primary)' }}
             >
-              <Star
-                className="w-5 h-5"
-                fill={deck.isFavorite ? 'currentColor' : 'none'}
-                style={{ color: deck.isFavorite ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
-              />
-            </button>
-            <button
-              type="button"
-              onClick={() => setEditingDeckTarget(deck)}
-              aria-label="Edit deck details"
-              className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center hover:opacity-80"
-              style={{ color: 'var(--rush-on-muted)' }}
-            >
-              <Pencil className="w-4 h-4" />
+              <BookOpen className="w-5 h-5" />
+              {directNoteCount > 0 && (
+                <span
+                  className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums"
+                  style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
+                >
+                  {directNoteCount}
+                </span>
+              )}
             </button>
           </div>
         </div>
 
-        {/* Quick actions row */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t" style={{ borderColor: 'var(--rush-border)' }}>
-          <button
-            type="button"
-            onClick={() => onOpenDeckNotes(deck.id)}
-            data-testid="open-deck-notes-button"
-            className="min-h-[38px] inline-flex items-center gap-2 px-3.5 rounded-xl text-sm font-medium whitespace-nowrap"
-            style={{ backgroundColor: 'var(--rush-surface-2)' }}
-          >
-            <BookOpen className="w-4 h-4" style={{ color: 'var(--rush-primary)' }} />
-            <span>Deck Notes ({directNoteCount})</span>
-          </button>
+        {/* Optional description */}
+        {deck.description && (
+          <p className="text-sm leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
+            {deck.description}
+          </p>
+        )}
 
-          <button
-            type="button"
-            onClick={() => setShowCreateSubdeck(true)}
-            data-testid="new-subdeck-button"
-            className="min-h-[38px] inline-flex items-center gap-2 px-3.5 rounded-xl text-sm font-medium whitespace-nowrap"
-            style={{ backgroundColor: 'var(--rush-surface-2)' }}
-          >
-            <FolderPlus className="w-4 h-4" style={{ color: 'var(--rush-primary)' }} />
-            <span>Add Subdeck</span>
-          </button>
+        {/* Choose Study Format */}
+        <div className="space-y-2.5 pt-0.5">
+          <div className="text-xs sm:text-sm font-semibold" style={{ color: 'var(--rush-on-surface)' }}>
+            Choose Study Format
+          </div>
 
-          <button
-            type="button"
-            onClick={() => onExportDeck(deck.id)}
-            className="min-h-[38px] inline-flex items-center gap-2 px-3.5 rounded-xl text-sm font-medium whitespace-nowrap"
-            style={{ backgroundColor: 'var(--rush-surface-2)' }}
-          >
-            <RushExportIconBadge size={18} label="Export icon" />
-            <span>Export</span>
-            <Download className="w-3.5 h-3.5 opacity-70" />
-          </button>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setFormat('FLASHCARDS')}
+              className={`px-3.5 py-3 rounded-[16px] text-left transition-all flex items-center gap-2.5 min-w-0 ${
+                format === 'FLASHCARDS' ? 'rush-gloss-btn-active' : 'rush-gloss-btn'
+              }`}
+            >
+              <Layers className="w-4 h-4 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <AdaptiveFitText text="Flashcards" maxFontSize={14} minFontSize={10} maxLines={1} className="font-bold" />
+                <AdaptiveFitText
+                  text={`${stats.flashcardCount} cards`}
+                  maxFontSize={12}
+                  minFontSize={9.5}
+                  maxLines={1}
+                  className="tabular-nums opacity-75"
+                />
+              </div>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setMovingIds([deck.id])}
-            className="min-h-[38px] inline-flex items-center gap-2 px-3.5 rounded-xl text-sm font-medium whitespace-nowrap"
-            style={{ backgroundColor: 'var(--rush-surface-2)' }}
-          >
-            <FolderInput className="w-4 h-4 opacity-80" />
-            <span>Move</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setFormat('MCQ')}
+              className={`px-3.5 py-3 rounded-[16px] text-left transition-all flex items-center gap-2.5 min-w-0 ${
+                format === 'MCQ' ? 'rush-gloss-btn-active' : 'rush-gloss-btn'
+              }`}
+            >
+              <ListChecks className="w-4 h-4 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <AdaptiveFitText text="Multiple Choice" maxFontSize={14} minFontSize={10} maxLines={1} className="font-bold" />
+                <AdaptiveFitText
+                  text={`${stats.mcqCount} cards`}
+                  maxFontSize={12}
+                  minFontSize={9.5}
+                  maxLines={1}
+                  className="tabular-nums opacity-75"
+                />
+              </div>
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setDeletingIds([deck.id])}
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-xl text-sm font-medium text-red-500 hover:bg-red-500/10 ml-auto whitespace-nowrap"
-          >
-            <Trash2 className="w-4 h-4" />
-            <span>Delete</span>
-          </button>
+          {/* RECALL & CRAM buttons */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={activeCount === 0}
+              onClick={() => onStartStudy('RECALL', format)}
+              className="min-h-[48px] inline-flex items-center justify-center gap-2 px-4 rounded-[16px] text-sm font-bold tracking-wide disabled:opacity-40 transition-opacity hover:opacity-90 rush-gloss-btn"
+            >
+              <RotateCcw className="w-4 h-4 shrink-0" />
+              <span>RECALL</span>
+            </button>
+            <button
+              type="button"
+              disabled={activeCount === 0}
+              onClick={() => onStartStudy('CRAM', format)}
+              className="min-h-[48px] inline-flex items-center justify-center gap-2 px-4 rounded-[16px] text-sm font-bold tracking-wide disabled:opacity-40 transition-opacity hover:opacity-90 rush-gloss-btn"
+            >
+              <Zap className="w-4 h-4 shrink-0" />
+              <span>CRAM</span>
+            </button>
+          </div>
         </div>
-      </div>
+
+        {/* Unified Deck Category summary button directly below Recall/Cram */}
+        {(() => {
+          const rec = categorizationMetadata?.records[deck.id] ?? null;
+          const roleLabel =
+            rec && rec.assignedLevel !== 'UNCLASSIFIED'
+              ? HIERARCHY_LEVEL_LABELS[rec.assignedLevel]
+              : 'Program';
+          const hierarchyPath = formatHierarchyPath(rec);
+          const sourceBadge = rec?.source === 'MANUAL' ? 'Manual' : 'Automatic';
+          const primaryLine = `${roleLabel} · ${sourceBadge}`;
+          const normalizedDeckTitle = deck.title.trim().toLowerCase();
+          const showPath =
+            Boolean(hierarchyPath) &&
+            hierarchyPath.trim().toLowerCase() !== normalizedDeckTitle;
+          const fallbackCategory =
+            !showPath &&
+            categorizationLabel &&
+            categorizationLabel.trim().toLowerCase() !== normalizedDeckTitle
+              ? categorizationLabel
+              : null;
+          const subtitleLine = showPath ? hierarchyPath : fallbackCategory;
+          return (
+            <button
+              type="button"
+              data-testid="deck-detail-categorize-btn"
+              onClick={() => setCategorizingDeckTarget(deck)}
+              aria-label="Edit deck category"
+              className="w-full rounded-[14px] px-3.5 py-2.5 text-left flex items-center justify-between gap-2.5 transition-opacity hover:opacity-90 rush-gloss-btn"
+            >
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <Tags className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-primary)' }} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold truncate" style={{ color: 'var(--rush-on-surface)' }}>
+                    {primaryLine}
+                  </div>
+                  {subtitleLine && (
+                    <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
+                      {subtitleLine}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <span
+                className="inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+                style={{ color: 'var(--rush-primary)' }}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Edit</span>
+              </span>
+            </button>
+          );
+        })()}
+      </section>
 
       {/* Two-Column Subdecks Grid */}
       {(childSubdecks.length > 0 || deck.isMainDeck) && (
         <section className="space-y-3" data-testid="subdecks-section">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-semibold tabular-nums">
+            <h2 className="text-base font-bold tabular-nums">
               Subdecks ({childSubdecks.length})
             </h2>
 
@@ -412,11 +597,9 @@ export function DeckDetailView({
                     if (isSelectionMode) exitSelectionMode();
                     else setIsSelectionMode(true);
                   }}
-                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-xl text-xs font-medium border"
+                  className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 rounded-xl text-xs font-medium transition-opacity hover:opacity-85"
                   style={{
-                    backgroundColor: isSelectionMode ? 'var(--rush-primary-container)' : 'var(--rush-surface)',
-                    color: isSelectionMode ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
-                    borderColor: isSelectionMode ? 'var(--rush-primary)' : 'var(--rush-border)',
+                    color: isSelectionMode ? 'var(--rush-primary)' : 'var(--rush-on-muted)',
                   }}
                 >
                   <CheckSquare className="w-3.5 h-3.5" />
@@ -427,7 +610,7 @@ export function DeckDetailView({
               <button
                 type="button"
                 onClick={() => setShowCreateSubdeck(true)}
-                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-xl text-xs font-semibold"
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-3 rounded-xl text-xs font-semibold"
                 style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -437,7 +620,7 @@ export function DeckDetailView({
           </div>
 
           {isSelectionMode && (
-            <div className="rounded-2xl px-4 py-2.5 rush-card flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-[18px] px-4 py-2.5 rush-card flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold tabular-nums">
                 {selectedSubdeckIds.size} subdeck{selectedSubdeckIds.size === 1 ? '' : 's'} selected
               </span>
@@ -446,8 +629,7 @@ export function DeckDetailView({
                   type="button"
                   disabled={selectedSubdeckIds.size === 0}
                   onClick={() => setMovingIds(Array.from(selectedSubdeckIds))}
-                  className="px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45"
-                  style={{ backgroundColor: 'var(--rush-surface-2)' }}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 rush-gloss-btn"
                 >
                   <FolderInput className="w-3.5 h-3.5" />
                   <span>Move</span>
@@ -456,7 +638,7 @@ export function DeckDetailView({
                   type="button"
                   disabled={selectedSubdeckIds.size === 0}
                   onClick={() => setDeletingIds(Array.from(selectedSubdeckIds))}
-                  className="px-3 py-1.5 rounded-xl text-xs font-semibold text-red-500 inline-flex items-center gap-1.5 bg-red-500/10 disabled:opacity-45"
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold text-red-400 inline-flex items-center gap-1.5 bg-red-500/15 disabled:opacity-45"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Delete</span>
@@ -474,13 +656,13 @@ export function DeckDetailView({
           )}
 
           {childSubdecks.length === 0 ? (
-            <div className="rounded-2xl p-6 text-center rush-card text-xs" style={{ color: 'var(--rush-on-muted)' }}>
+            <div className="rounded-[18px] p-6 text-center rush-card text-xs" style={{ color: 'var(--rush-on-muted)' }}>
               No subdecks yet. Create a subdeck to organize chapters, modules, or lectures inside {deck.title}.
             </div>
           ) : (
             <div
               data-testid="subdecks-two-column-grid"
-              className="grid grid-cols-2 gap-3 sm:gap-4"
+              className="grid grid-cols-2 gap-3"
             >
               {childSubdecks.map((sub) => {
                 const item = statsMap.get(sub.id);
@@ -510,126 +692,6 @@ export function DeckDetailView({
           )}
         </section>
       )}
-
-      {/* Two-Step Study Format Selector — uniform fixed-height boxes with adaptive text */}
-      <section className="rounded-2xl p-5 rush-card space-y-4">
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => setFormat('FLASHCARDS')}
-            className="p-3.5 rounded-xl border text-left transition-colors h-[78px] flex flex-col justify-between min-w-0"
-            style={{
-              backgroundColor: format === 'FLASHCARDS' ? 'var(--rush-primary-container)' : 'var(--rush-surface)',
-              color: format === 'FLASHCARDS' ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
-              borderColor: format === 'FLASHCARDS' ? 'var(--rush-primary)' : 'var(--rush-border)',
-            }}
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <Layers className="w-4 h-4 shrink-0" />
-              <AdaptiveFitText text="Flashcards" maxFontSize={14} minFontSize={11} maxLines={1} className="font-semibold" />
-            </div>
-            <AdaptiveFitText
-              text={`${stats.flashcardCount} cards · ${stats.flashcardDue} due`}
-              maxFontSize={12}
-              minFontSize={10}
-              maxLines={1}
-              className="tabular-nums opacity-80"
-            />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setFormat('MCQ')}
-            className="p-3.5 rounded-xl border text-left transition-colors h-[78px] flex flex-col justify-between min-w-0"
-            style={{
-              backgroundColor: format === 'MCQ' ? 'var(--rush-primary-container)' : 'var(--rush-surface)',
-              color: format === 'MCQ' ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
-              borderColor: format === 'MCQ' ? 'var(--rush-primary)' : 'var(--rush-border)',
-            }}
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <ListChecks className="w-4 h-4 shrink-0" />
-              <AdaptiveFitText text="Multiple Choice" maxFontSize={14} minFontSize={11} maxLines={1} className="font-semibold" />
-            </div>
-            <AdaptiveFitText
-              text={`${stats.mcqCount} cards · ${stats.mcqDue} due`}
-              maxFontSize={12}
-              minFontSize={10}
-              maxLines={1}
-              className="tabular-nums opacity-80"
-            />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            disabled={activeCount === 0}
-            onClick={() => onStartStudy('RECALL', format)}
-            className="min-h-[46px] inline-flex items-center justify-center gap-2 px-4 rounded-xl text-sm font-semibold disabled:opacity-45"
-            style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
-          >
-            <Play className="w-4 h-4" />
-            <span>Recall</span>
-          </button>
-          <button
-            type="button"
-            disabled={activeCount === 0}
-            onClick={() => onStartStudy('CRAM', format)}
-            className="min-h-[46px] inline-flex items-center justify-center gap-2 px-4 rounded-xl text-sm font-semibold disabled:opacity-45"
-            style={{ backgroundColor: 'var(--rush-surface-2)', color: 'var(--rush-on-surface)' }}
-          >
-            <Zap className="w-4 h-4" />
-            <span>Cram</span>
-          </button>
-        </div>
-        {/* Unified directly-editable Category & Hierarchy Box */}
-        {(() => {
-          const rec = categorizationMetadata?.records[deck.id] ?? null;
-          const roleLabel =
-            rec && rec.assignedLevel !== 'UNCLASSIFIED'
-              ? HIERARCHY_LEVEL_LABELS[rec.assignedLevel]
-              : null;
-          const hierarchyPath = formatHierarchyPath(rec);
-          const categoryText = categorizationLabel ?? 'No category';
-          const sourceSuffix = rec?.source === 'MANUAL' ? ' · Manual' : '';
-          return (
-            <button
-              type="button"
-              data-testid="deck-detail-categorize-btn"
-              onClick={() => setCategorizingDeckTarget(deck)}
-              aria-label="Edit category and hierarchy"
-              className="w-full rounded-xl px-3.5 py-2.5 border text-left flex items-center justify-between gap-3 transition-opacity hover:opacity-90"
-              style={{
-                backgroundColor: 'var(--rush-surface-2)',
-                borderColor: 'var(--rush-border)',
-              }}
-            >
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                <Tags className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-primary)' }} />
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold truncate" style={{ color: 'var(--rush-on-surface)' }}>
-                    Category: {categoryText}
-                    {roleLabel ? ` · ${roleLabel}${sourceSuffix}` : ''}
-                  </div>
-                  {hierarchyPath && (
-                    <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
-                      {hierarchyPath}
-                    </div>
-                  )}
-                </div>
-              </div>
-              <span
-                className="inline-flex items-center gap-1 text-xs font-semibold shrink-0"
-                style={{ color: 'var(--rush-primary)' }}
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                <span>Edit</span>
-              </span>
-            </button>
-          );
-        })()}
-      </section>
 
       {/* Cards list */}
       <section className="space-y-3">
@@ -728,13 +790,15 @@ export function DeckDetailView({
       {categorizingDeckTarget && (
         <CategorizeDeckModal
           deck={categorizingDeckTarget}
+          allDecks={allDecks}
           categories={categories}
           categorizationRecord={
             categorizationMetadata?.records[categorizingDeckTarget.id] ?? null
           }
+          allCategorizationRecords={categorizationMetadata?.records}
           onCreateCategory={onCreateCategoryQuick}
-          onApply={(assignment, manualHierarchy) =>
-            onCategorizeDeck(categorizingDeckTarget.id, assignment, manualHierarchy)
+          onApply={(assignment, manualHierarchy, parentMove) =>
+            onCategorizeDeck(categorizingDeckTarget.id, assignment, manualHierarchy, parentMove)
           }
           onConfirmAuto={
             onConfirmDeckHierarchy

@@ -289,12 +289,14 @@ class RushRepository(
                 existing = stored
             )
             val changed = stored == null ||
+                stored.schemaVersion != next.schemaVersion ||
                 stored.records.keys != next.records.keys ||
                 stored.records.any { (id, prevRec) ->
                     val nextRec = next.records[id]
                     nextRec == null ||
                         prevRec.source != nextRec.source ||
                         prevRec.assignedLevel != nextRec.assignedLevel ||
+                        prevRec.parentDeckId != nextRec.parentDeckId ||
                         prevRec.hierarchy != nextRec.hierarchy
                 }
             next to changed
@@ -372,10 +374,20 @@ class RushRepository(
         courseCategoryId: String?,
         topicCategoryId: String?,
         manualAssignedLevel: HierarchyLevel? = null,
-        customNodeNames: Map<HierarchyLevel, String> = emptyMap()
+        customNodeNames: Map<HierarchyLevel, String> = emptyMap(),
+        newParentDeckId: String? = null,
+        updateParentDeck: Boolean = false
     ): HierarchicalCategorizationMetadataDto {
         val legacyCategoryId = topicCategoryId ?: courseCategoryId ?: programCategoryId
         val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+            if (updateParentDeck) {
+                val currentAll = deckDao.getAllOnce()
+                val validMove = !DeckOrganizer.wouldCreateCycle(deckId, newParentDeckId, currentAll) &&
+                    (newParentDeckId == null || currentAll.any { it.id == newParentDeckId && it.deletedAt == null })
+                if (validMove) {
+                    deckDao.setParentDeck(deckId, newParentDeckId, System.currentTimeMillis())
+                }
+            }
             deckDao.assignAcademicCategorization(
                 id = deckId,
                 categoryId = legacyCategoryId,
@@ -402,13 +414,12 @@ class RushRepository(
                     customNodeNames = customNodeNames
                 )
             } else {
-                // Re-evaluate this deck so newly assigned valid categories are automatically confirmed
-                val cleared = stored?.copy(records = stored.records - deckId)
-                HierarchyCategorizer.reconcileMetadata(
+                HierarchyCategorizer.resetDeckCategorizationToAuto(
+                    existing = stored,
                     decks = decks,
                     cards = emptyList(),
                     categories = categories,
-                    existing = cleared
+                    deckId = deckId
                 )
             }
             next to HierarchyCategorizer.encodeMetadata(next)
@@ -418,7 +429,7 @@ class RushRepository(
         }
         syncDetectedCategoriesToDatabase()
         notifyMutated()
-        return updated
+        return loadReconciledCategorizationMetadata()
     }
 
     suspend fun resetDeckHierarchyToAuto(deckId: String): HierarchicalCategorizationMetadataDto {
@@ -786,6 +797,7 @@ class RushRepository(
             itemName = deck.title,
             deckId = deck.id
         )
+        syncDetectedCategoriesToDatabase()
         notifyMutated()
         return deck
     }
@@ -794,6 +806,7 @@ class RushRepository(
         val allDecks = deckDao.getAllOnce()
         if (DeckOrganizer.wouldCreateCycle(deckId, newParentDeckId, allDecks)) return false
         deckDao.setParentDeck(deckId, newParentDeckId)
+        syncDetectedCategoriesToDatabase()
         notifyMutated()
         return true
     }
@@ -828,6 +841,7 @@ class RushRepository(
                 deckDao.setParentDeck(id, newParentDeckId, now)
             }
         }
+        syncDetectedCategoriesToDatabase()
         val afterDecks = beforeDecks.map { it.copy(parentDeckId = newParentDeckId, updatedAt = now) }
         notifyMutated()
         return UndoableAction.UpdateDecks(

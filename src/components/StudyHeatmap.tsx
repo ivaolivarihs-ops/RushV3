@@ -13,6 +13,7 @@ import {
 interface StudyHeatmapProps {
   reviewHistory: readonly ReviewHistoryEntity[];
   totalCardsInCollection: number;
+  onTitleClick?: () => void;
   className?: string;
 }
 
@@ -45,6 +46,7 @@ function getCellBackground(level: HeatmapCellData['level']): string {
 export function StudyHeatmap({
   reviewHistory,
   totalCardsInCollection,
+  onTitleClick,
   className = '',
 }: StudyHeatmapProps) {
   const today = useMemo(() => new Date(), []);
@@ -88,13 +90,29 @@ export function StudyHeatmap({
 
   useEffect(() => {
     const el = scrollContainerRef.current;
-    if (!el || lastScrolledYearRef.current === selectedYear) return;
-    if (selectedYear === currentYear) {
-      el.scrollLeft = el.scrollWidth;
-    } else {
-      el.scrollLeft = 0;
-    }
+    if (!el) return;
+    const alignScroll = () => {
+      if (selectedYear === currentYear) {
+        el.scrollLeft = el.scrollWidth;
+      } else {
+        el.scrollLeft = 0;
+      }
+    };
+    alignScroll();
     lastScrolledYearRef.current = selectedYear;
+
+    if (typeof ResizeObserver === 'undefined') return;
+    let prevWidth = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth !== prevWidth) {
+        prevWidth = el.clientWidth;
+        if (selectedYear === currentYear) {
+          el.scrollLeft = el.scrollWidth;
+        }
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [selectedYear, currentYear, gridData.weekCount]);
 
   const selectedCount =
@@ -130,9 +148,20 @@ export function StudyHeatmap({
     >
       {/* Title + Year Selector */}
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm sm:text-base font-bold tracking-tight">
-          Study Activity
-        </h2>
+        {onTitleClick ? (
+          <button
+            type="button"
+            onClick={onTitleClick}
+            data-testid="home-quick-statistics"
+            className="text-sm sm:text-base font-bold tracking-tight hover:opacity-80 transition-opacity text-left"
+          >
+            Study Activity
+          </button>
+        ) : (
+          <h2 className="text-sm sm:text-base font-bold tracking-tight">
+            Study Activity
+          </h2>
+        )}
 
         <div className="flex items-center gap-1">
           <button

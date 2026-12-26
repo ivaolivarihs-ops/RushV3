@@ -133,10 +133,11 @@ fun DeckDetailScreen(
     notesCount: Int = 0,
     onOpenNotes: () -> Unit = {},
     categorizationRecord: DeckCategorizationRecordDto? = null,
+    allCategorizationRecords: Map<String, DeckCategorizationRecordDto> = emptyMap(),
     onConfirmDeckHierarchy: (() -> Unit)? = null,
     onSetManualDeckHierarchy: ((HierarchyLevel, Map<HierarchyLevel, String>) -> Unit)? = null,
     onResetDeckHierarchy: (() -> Unit)? = null,
-    onUpdateCategoryAndHierarchy: ((String?, String?, String?, HierarchyLevel?, Map<HierarchyLevel, String>) -> Unit)? = null
+    onUpdateCategoryAndHierarchy: ((String?, String?, String?, HierarchyLevel?, Map<HierarchyLevel, String>, String?, Boolean) -> Unit)? = null
 ) {
     if (deck == null) {
         Box(modifier = Modifier.fillMaxSize().padding(24.dp)) {
@@ -804,15 +805,24 @@ fun DeckDetailScreen(
                             }
                         }
 
-                        // Unified directly-editable Category & Hierarchy box
+                        // Unified directly-editable Deck Category banner (clean, zero duplicate path labels)
                         run {
-                            val assignedLevel = HierarchyCategorizer.getAssignedLevel(categorizationRecord)
+                            val assignedLevel = HierarchyCategorizer.getAssignedLevel(categorizationRecord) ?: HierarchyLevel.PROGRAM
                             val pathStr = HierarchyCategorizer.formatHierarchyPath(categorizationRecord)
-                            val roleLabel = assignedLevel?.label
-                            val sourceSuffix = when (categorizationRecord?.source) {
-                                HierarchyCategorizer.SOURCE_MANUAL -> " • Manual"
-                                else -> ""
+                            val sourceBadge = when (categorizationRecord?.source) {
+                                HierarchyCategorizer.SOURCE_MANUAL -> "Manual"
+                                else -> "Automatic"
                             }
+                            val primaryLine = "${assignedLevel.label} • $sourceBadge"
+                            val showPath = pathStr.isNotBlank() && !pathStr.trim().equals(deck.title.trim(), ignoreCase = true)
+                            val fallbackCat = if (!showPath && currentCategoryName != "No category" && !currentCategoryName.trim().equals(deck.title.trim(), ignoreCase = true)) {
+                                currentCategoryName
+                            } else {
+                                ""
+                            }
+                            val subtitleText = if (showPath) pathStr else fallbackCat
+                            val levelAccent = hierarchyLevelColor(assignedLevel)
+
                             RushGlassSubSurface(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
@@ -830,7 +840,7 @@ fun DeckDetailScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Category,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = levelAccent,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Column(
@@ -838,15 +848,7 @@ fun DeckDetailScreen(
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         AdaptiveFitText(
-                                            text = buildString {
-                                                append("Category: ")
-                                                append(currentCategoryName)
-                                                if (!roleLabel.isNullOrBlank()) {
-                                                    append(" • ")
-                                                    append(roleLabel)
-                                                    append(sourceSuffix)
-                                                }
-                                            },
+                                            text = primaryLine,
                                             style = MaterialTheme.typography.labelLarge,
                                             maxFontSize = 13.sp,
                                             minFontSize = 10.sp,
@@ -855,9 +857,9 @@ fun DeckDetailScreen(
                                             color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.fillMaxWidth()
                                         )
-                                        if (pathStr.isNotBlank()) {
+                                        if (subtitleText.isNotBlank()) {
                                             AdaptiveFitText(
-                                                text = pathStr,
+                                                text = subtitleText,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 maxFontSize = 11.sp,
                                                 minFontSize = 8.5.sp,
@@ -869,8 +871,8 @@ fun DeckDetailScreen(
                                     }
                                     Icon(
                                         imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "Edit category and hierarchy",
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        contentDescription = "Edit deck category",
+                                        tint = levelAccent,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -1658,338 +1660,51 @@ fun DeckDetailScreen(
         )
     }
 
-    // Unified Editable Category & 5-Tier Hierarchy Dialog
+    // Unified Deck Category Dialog (Parent Deck move + Single Category Level + Optional Category Group)
     if (showCategoryDialog || showHierarchyEditDialog) {
-        var catSearch by remember { mutableStateOf("") }
-        var activeTier by remember { mutableStateOf(CategoryLevel.PROGRAM) }
-        var selectedProgramId by remember(deck.id, deck.programCategoryId) { mutableStateOf(deck.programCategoryId) }
-        var selectedCourseId by remember(deck.id, deck.courseCategoryId) { mutableStateOf(deck.courseCategoryId) }
-        var selectedTopicId by remember(deck.id, deck.topicCategoryId) {
-            mutableStateOf(
-                deck.topicCategoryId ?: deck.categoryId?.takeIf { cid ->
-                    cid != deck.programCategoryId && cid != deck.courseCategoryId
-                }
-            )
-        }
-        val detectedLevel = HierarchyCategorizer.getAssignedLevel(categorizationRecord) ?: HierarchyLevel.MAJOR_TOPIC
-        var manualLevelOverride by remember(deck.id, categorizationRecord) {
-            mutableStateOf(
-                if (categorizationRecord?.source == HierarchyCategorizer.SOURCE_MANUAL) {
-                    detectedLevel
-                } else {
-                    null
-                }
-            )
-        }
-        var subtopicCustomLabel by remember(deck.id, categorizationRecord) {
-            mutableStateOf(categorizationRecord?.hierarchy?.get(HierarchyLevel.SUBTOPIC.key)?.name ?: "")
-        }
-        var areaCustomLabel by remember(deck.id, categorizationRecord) {
-            mutableStateOf(categorizationRecord?.hierarchy?.get(HierarchyLevel.SPECIFIC_LEARNING_AREA.key)?.name ?: "")
-        }
-
-        val q = catSearch.trim()
-        val expectedParentId = when (activeTier) {
-            CategoryLevel.PROGRAM -> null
-            CategoryLevel.COURSE -> selectedProgramId
-            CategoryLevel.TOPIC -> selectedCourseId
-            CategoryLevel.GENERAL -> null
-        }
-        val tierCategories = remember(categories, activeTier, selectedProgramId, selectedCourseId, q) {
-            val byTier = when (activeTier) {
-                CategoryLevel.PROGRAM -> categories.filter { it.level == CategoryLevel.PROGRAM }
-                CategoryLevel.COURSE -> categories.filter {
-                    it.level == CategoryLevel.COURSE &&
-                        (selectedProgramId == null || it.parentCategoryId == null || it.parentCategoryId == selectedProgramId)
-                }
-                CategoryLevel.TOPIC -> categories.filter {
-                    (it.level == CategoryLevel.TOPIC || it.level == CategoryLevel.GENERAL) &&
-                        (selectedCourseId == null || it.parentCategoryId == null || it.parentCategoryId == selectedCourseId)
-                }
-                CategoryLevel.GENERAL -> categories.filter { it.level == CategoryLevel.GENERAL }
-            }
-            if (q.isBlank()) byTier else byTier.filter { it.name.contains(q, ignoreCase = true) }
-        }
-        val exactMatch = categories.any {
-            it.level == activeTier &&
-                it.parentCategoryId == expectedParentId &&
-                it.name.trim().equals(q, ignoreCase = true)
-        }
-        val currentSelectionId = when (activeTier) {
-            CategoryLevel.PROGRAM -> selectedProgramId
-            CategoryLevel.COURSE -> selectedCourseId
-            CategoryLevel.TOPIC -> selectedTopicId
-            CategoryLevel.GENERAL -> selectedTopicId
-        }
-        val effectiveLevel = manualLevelOverride ?: detectedLevel
-        val summaryPath = listOfNotNull(
-            selectedProgramId?.let { categoriesById[it]?.name },
-            selectedCourseId?.let { categoriesById[it]?.name },
-            selectedTopicId?.let { categoriesById[it]?.name },
-            subtopicCustomLabel.trim().takeIf { it.isNotEmpty() && effectiveLevel.depthOrder >= HierarchyLevel.SUBTOPIC.depthOrder },
-            areaCustomLabel.trim().takeIf { it.isNotEmpty() && effectiveLevel.depthOrder >= HierarchyLevel.SPECIFIC_LEARNING_AREA.depthOrder }
-        ).distinct().joinToString(" › ").ifBlank {
-            HierarchyCategorizer.formatHierarchyPath(categorizationRecord).ifBlank { "Auto-detected from structure" }
-        }
-
         val closeUnifiedDialog = {
             showCategoryDialog = false
             showHierarchyEditDialog = false
         }
-
-        RushDialog(
-            onDismissRequest = closeUnifiedDialog,
-            title = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Category & Hierarchy", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = "${deck.title} • ${effectiveLevel.label}${if (manualLevelOverride != null) " (Manual)" else " (Auto)"}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
+        DeckCategoryUnifiedDialog(
+            deck = deck,
+            allDecks = allDeckEntities,
+            categories = categories,
+            record = categorizationRecord,
+            allRecords = allCategorizationRecords,
+            onSave = { progId, courseId, topicId, manualLevel, customNames, newParentId, updateParent ->
+                if (onUpdateCategoryAndHierarchy != null) {
+                    onUpdateCategoryAndHierarchy(
+                        progId,
+                        courseId,
+                        topicId,
+                        manualLevel,
+                        customNames,
+                        newParentId,
+                        updateParent
                     )
-                }
-            },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())
-                ) {
-                    Text(
-                        text = summaryPath,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    // Part 1: Hierarchy Level Selector (Auto or explicit 5-tier override)
-                    Text(
-                        text = "Hierarchy Role",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                    ) {
-                        FilterChip(
-                            selected = manualLevelOverride == null,
-                            onClick = { manualLevelOverride = null },
-                            label = { Text("Auto (${detectedLevel.label})", style = MaterialTheme.typography.labelSmall) }
-                        )
-                        HierarchyLevel.ORDERED.forEach { lvl ->
-                            FilterChip(
-                                selected = manualLevelOverride == lvl,
-                                onClick = { manualLevelOverride = lvl },
-                                label = { Text(lvl.label, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
+                } else {
+                    if (updateParent) {
+                        onMoveSubdeck(deck.id, newParentId)
                     }
-
-                    HorizontalDivider()
-
-                    // Part 2: Category Assignment (Program / Course / Topic)
-                    Text(
-                        text = "Assigned Categories",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                    ) {
-                        listOf(
-                            CategoryLevel.PROGRAM to "Program",
-                            CategoryLevel.COURSE to "Course",
-                            CategoryLevel.TOPIC to "Topic"
-                        ).forEach { (lvl, label) ->
-                            FilterChip(
-                                selected = activeTier == lvl,
-                                onClick = { activeTier = lvl },
-                                label = { Text(label) }
-                            )
-                        }
+                    if (onAssignCategorization != null) {
+                        onAssignCategorization(progId, courseId, topicId)
+                    } else {
+                        onAssignCategory(topicId ?: courseId ?: progId)
                     }
-                    OutlinedTextField(
-                        value = catSearch,
-                        onValueChange = { catSearch = it },
-                        label = {
-                            Text(
-                                when (activeTier) {
-                                    CategoryLevel.PROGRAM -> "Search or create Program"
-                                    CategoryLevel.COURSE -> "Search or create Course"
-                                    CategoryLevel.TOPIC, CategoryLevel.GENERAL -> "Search or create Topic"
-                                }
-                            )
-                        },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (q.isNotBlank() && !exactMatch) {
-                        TextButton(
-                            onClick = {
-                                if (onCreateCategoryWithLevel != null) {
-                                    onCreateCategoryWithLevel(q, expectedParentId, activeTier)
-                                } else {
-                                    onCreateCategory(q)
-                                }
-                                catSearch = ""
-                            }
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Create \"$q\"")
-                        }
-                    }
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.heightIn(max = 170.dp).verticalScroll(rememberScrollState())
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    when (activeTier) {
-                                        CategoryLevel.PROGRAM -> selectedProgramId = null
-                                        CategoryLevel.COURSE -> selectedCourseId = null
-                                        CategoryLevel.TOPIC, CategoryLevel.GENERAL -> selectedTopicId = null
-                                    }
-                                }
-                                .padding(vertical = 3.dp)
-                        ) {
-                            RadioButton(
-                                selected = currentSelectionId == null,
-                                onClick = {
-                                    when (activeTier) {
-                                        CategoryLevel.PROGRAM -> selectedProgramId = null
-                                        CategoryLevel.COURSE -> selectedCourseId = null
-                                        CategoryLevel.TOPIC, CategoryLevel.GENERAL -> selectedTopicId = null
-                                    }
-                                }
-                            )
-                            Text("None for ${activeTier.name.lowercase().replaceFirstChar { it.uppercase() }}", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        tierCategories.forEach { cat ->
-                            val parentLabel = cat.parentCategoryId?.let { categoriesById[it]?.name }
-                            val selectCategory = {
-                                when (activeTier) {
-                                    CategoryLevel.PROGRAM -> {
-                                        selectedProgramId = cat.id
-                                        val courseParent = selectedCourseId?.let { categoriesById[it]?.parentCategoryId }
-                                        if (courseParent != null && courseParent != cat.id) {
-                                            selectedCourseId = null
-                                            selectedTopicId = null
-                                        }
-                                    }
-                                    CategoryLevel.COURSE -> {
-                                        selectedCourseId = cat.id
-                                        if (selectedProgramId == null && cat.parentCategoryId != null) {
-                                            selectedProgramId = cat.parentCategoryId
-                                        }
-                                        val topicParent = selectedTopicId?.let { categoriesById[it]?.parentCategoryId }
-                                        if (topicParent != null && topicParent != cat.id) {
-                                            selectedTopicId = null
-                                        }
-                                    }
-                                    CategoryLevel.TOPIC, CategoryLevel.GENERAL -> {
-                                        selectedTopicId = cat.id
-                                        if (selectedCourseId == null && cat.parentCategoryId != null) {
-                                            selectedCourseId = cat.parentCategoryId
-                                            val courseParent = categoriesById[cat.parentCategoryId]?.parentCategoryId
-                                            if (selectedProgramId == null && courseParent != null) {
-                                                selectedProgramId = courseParent
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(onClick = selectCategory)
-                                    .padding(vertical = 3.dp)
-                            ) {
-                                RadioButton(
-                                    selected = currentSelectionId == cat.id,
-                                    onClick = selectCategory
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(cat.name, style = MaterialTheme.typography.bodyMedium)
-                                    if (!parentLabel.isNullOrBlank()) {
-                                        Text(
-                                            text = "Under $parentLabel",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Optional finer labels for Subtopic / Specific Learning Area
-                    if (effectiveLevel.depthOrder >= HierarchyLevel.SUBTOPIC.depthOrder) {
-                        OutlinedTextField(
-                            value = subtopicCustomLabel,
-                            onValueChange = { subtopicCustomLabel = it },
-                            label = { Text("Subtopic label (optional, e.g. Asthma)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (effectiveLevel.depthOrder >= HierarchyLevel.SPECIFIC_LEARNING_AREA.depthOrder) {
-                        OutlinedTextField(
-                            value = areaCustomLabel,
-                            onValueChange = { areaCustomLabel = it },
-                            label = { Text("Specific Learning Area (optional, e.g. Medications)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                    if (manualLevel != null && onSetManualDeckHierarchy != null) {
+                        onSetManualDeckHierarchy(manualLevel, customNames)
+                    } else if (manualLevel == null && categorizationRecord?.source == HierarchyCategorizer.SOURCE_MANUAL) {
+                        onResetDeckHierarchy?.invoke()
                     }
                 }
+                closeUnifiedDialog()
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val customNames = buildMap<HierarchyLevel, String> {
-                            selectedProgramId?.let { categoriesById[it]?.name }?.let { put(HierarchyLevel.PROGRAM, it) }
-                            selectedCourseId?.let { categoriesById[it]?.name }?.let { put(HierarchyLevel.COURSE, it) }
-                            selectedTopicId?.let { categoriesById[it]?.name }?.let { put(HierarchyLevel.MAJOR_TOPIC, it) }
-                            subtopicCustomLabel.trim().takeIf { it.isNotEmpty() }?.let { put(HierarchyLevel.SUBTOPIC, it) }
-                            areaCustomLabel.trim().takeIf { it.isNotEmpty() }?.let { put(HierarchyLevel.SPECIFIC_LEARNING_AREA, it) }
-                        }
-                        val hasCustomSubLabels = subtopicCustomLabel.trim().isNotEmpty() || areaCustomLabel.trim().isNotEmpty()
-                        val effectiveOverride = manualLevelOverride ?: if (hasCustomSubLabels) effectiveLevel else null
-                        if (onUpdateCategoryAndHierarchy != null) {
-                            onUpdateCategoryAndHierarchy(
-                                selectedProgramId,
-                                selectedCourseId,
-                                selectedTopicId,
-                                effectiveOverride,
-                                customNames
-                            )
-                        } else {
-                            if (onAssignCategorization != null) {
-                                onAssignCategorization(selectedProgramId, selectedCourseId, selectedTopicId)
-                            } else {
-                                onAssignCategory(selectedTopicId ?: selectedCourseId ?: selectedProgramId)
-                            }
-                            if (effectiveOverride != null && onSetManualDeckHierarchy != null) {
-                                onSetManualDeckHierarchy(effectiveOverride, customNames)
-                            } else if (manualLevelOverride == null && categorizationRecord?.source == HierarchyCategorizer.SOURCE_MANUAL) {
-                                onResetDeckHierarchy?.invoke()
-                            }
-                        }
-                        closeUnifiedDialog()
-                    }
-                ) { Text("Save") }
+            onResetToAuto = {
+                onResetDeckHierarchy?.invoke()
+                closeUnifiedDialog()
             },
-            dismissButton = {
-                TextButton(onClick = closeUnifiedDialog) { Text("Cancel") }
-            }
+            onDismiss = closeUnifiedDialog
         )
     }
 

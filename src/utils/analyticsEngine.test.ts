@@ -102,34 +102,22 @@ function makeHistory(
 }
 
 function buildTestCollection(): RushCollection {
-  const bsnCat: CategoryEntity = {
-    id: 'cat-bsn',
-    name: 'BSN',
-    parentCategoryId: null,
-    level: 'PROGRAM',
-    description: '',
-    colorHex: '#A53860',
-    sortOrder: 0,
-    createdAt: NOW - 20 * DAY,
-    updatedAt: NOW - 20 * DAY,
-    deletedAt: null,
-  };
-
+  // Exact 5-level hierarchy: BSN (Program) -> Medical-Surgical Nursing (Course) -> Respiratory (Major Topic) -> Asthma/COPD/Pneumonia (Subtopics)
   const decks: DeckEntity[] = [
-    makeDeck({ id: 'd-ms', title: 'Medical-Surgical Nursing', programCategoryId: 'cat-bsn' }),
-    makeDeck({ id: 'd-resp', title: 'Respiratory', parentDeckId: 'd-ms', programCategoryId: 'cat-bsn' }),
-    // Asthma: moderate reviews (4), HIGH mastery (high stability, 100% accuracy, 0 lapses)
-    makeDeck({ id: 'd-asthma', title: 'Asthma', parentDeckId: 'd-resp', programCategoryId: 'cat-bsn' }),
-    // COPD: VERY HIGH reviews (10), LOW mastery (lots of lapses, low stability, declining accuracy)
-    makeDeck({ id: 'd-copd', title: 'COPD', parentDeckId: 'd-resp', programCategoryId: 'cat-bsn' }),
-    // Pneumonia: improving sharply over time (AGAIN, AGAIN -> GOOD, EASY)
-    makeDeck({ id: 'd-pna', title: 'Pneumonia', parentDeckId: 'd-resp', programCategoryId: 'cat-bsn' }),
-    // Unstudied deck
-    makeDeck({ id: 'd-htn', title: 'Hypertension', parentDeckId: 'd-ms', programCategoryId: 'cat-bsn' }),
+    makeDeck({ id: 'd-bsn', title: 'BSN' }),
+    makeDeck({ id: 'd-ms', title: 'Medical-Surgical Nursing', parentDeckId: 'd-bsn' }),
+    makeDeck({ id: 'd-resp', title: 'Respiratory', parentDeckId: 'd-ms' }),
+    // Asthma: moderate reviews (4), HIGH mastery
+    makeDeck({ id: 'd-asthma', title: 'Asthma', parentDeckId: 'd-resp' }),
+    // COPD: VERY HIGH reviews (10), LOW mastery
+    makeDeck({ id: 'd-copd', title: 'COPD', parentDeckId: 'd-resp' }),
+    // Pneumonia: improving sharply over time
+    makeDeck({ id: 'd-pna', title: 'Pneumonia', parentDeckId: 'd-resp' }),
+    // Hypertension: directly under Course -> Major Topic, unstudied
+    makeDeck({ id: 'd-htn', title: 'Hypertension', parentDeckId: 'd-ms' }),
   ];
 
   const cards: CardEntity[] = [
-    // Asthma: mastered
     makeCard({
       id: 'c-a1',
       deckId: 'd-asthma',
@@ -143,7 +131,6 @@ function buildTestCollection(): RushCollection {
       lastReviewedAt: NOW - 2 * DAY,
       dueAt: NOW + 10 * DAY,
     }),
-    // COPD: heavily reviewed (10) yet LOW mastery (many lapses, low stability, RELEARNING)
     makeCard({
       id: 'c-c1',
       deckId: 'd-copd',
@@ -157,7 +144,6 @@ function buildTestCollection(): RushCollection {
       lastReviewedAt: NOW - 1 * DAY,
       dueAt: NOW - 1000,
     }),
-    // Pneumonia: strong upward improvement
     makeCard({
       id: 'c-p1',
       deckId: 'd-pna',
@@ -171,7 +157,6 @@ function buildTestCollection(): RushCollection {
       lastReviewedAt: NOW - 1 * DAY,
       dueAt: NOW + 5 * DAY,
     }),
-    // Hypertension: untouched
     makeCard({
       id: 'c-h1',
       deckId: 'd-htn',
@@ -182,12 +167,10 @@ function buildTestCollection(): RushCollection {
   ];
 
   const reviewHistory: ReviewHistoryEntity[] = [
-    // Asthma: consistent GOOD/EASY (4 reviews)
     makeHistory('h-a1', 'c-a1', 'd-asthma', 'GOOD', 12, 1),
     makeHistory('h-a2', 'c-a1', 'd-asthma', 'GOOD', 9, 4),
     makeHistory('h-a3', 'c-a1', 'd-asthma', 'EASY', 5, 10),
     makeHistory('h-a4', 'c-a1', 'd-asthma', 'EASY', 2, 18),
-    // COPD: started GOOD, then repeatedly failed (10 reviews -> negative improvement)
     makeHistory('h-c1', 'c-c1', 'd-copd', 'GOOD', 14, 1),
     makeHistory('h-c2', 'c-c1', 'd-copd', 'GOOD', 12, 2),
     makeHistory('h-c3', 'c-c1', 'd-copd', 'GOOD', 10, 3),
@@ -198,7 +181,6 @@ function buildTestCollection(): RushCollection {
     makeHistory('h-c8', 'c-c1', 'd-copd', 'AGAIN', 3, 1),
     makeHistory('h-c9', 'c-c1', 'd-copd', 'AGAIN', 2, 1),
     makeHistory('h-c10', 'c-c1', 'd-copd', 'AGAIN', 1, 1),
-    // Pneumonia: failed early, then excelled recently (6 reviews -> strong positive improvement)
     makeHistory('h-p1', 'c-p1', 'd-pna', 'AGAIN', 11, 0),
     makeHistory('h-p2', 'c-p1', 'd-pna', 'AGAIN', 9, 0),
     makeHistory('h-p3', 'c-p1', 'd-pna', 'HARD', 7, 1),
@@ -208,7 +190,7 @@ function buildTestCollection(): RushCollection {
   ];
 
   return {
-    categories: [bsnCat],
+    categories: [],
     decks,
     cards,
     cardImages: [],
@@ -227,10 +209,9 @@ function buildTestCollection(): RushCollection {
 test('separates review frequency from mastery and supports all 8 Deck Mastery Overview sort modes', () => {
   const report = buildCollectionAnalyticsReport(buildTestCollection(), NOW);
 
-  // Courses tab contains Medical-Surgical Nursing; Topics tab contains Respiratory, Asthma, COPD, Pneumonia, Hypertension
   assert.equal(report.coursesOverview.length, 1);
   assert.equal(report.coursesOverview[0].title, 'Medical-Surgical Nursing');
-  assert.equal(report.coursesOverview[0].metrics.totalCards, 4); // No double-counting across descendants
+  assert.equal(report.coursesOverview[0].metrics.totalCards, 4);
 
   const topicItems = report.topicsOverview.filter((item) =>
     ['Asthma', 'COPD', 'Pneumonia', 'Hypertension'].includes(item.title),
@@ -242,14 +223,12 @@ test('separates review frequency from mastery and supports all 8 Deck Mastery Ov
   const pna = topicItems.find((i) => i.title === 'Pneumonia')!;
   const htn = topicItems.find((i) => i.title === 'Hypertension')!;
 
-  // COPD has far MORE reviews than Asthma, yet far LOWER mastery!
   assert.ok(copd.metrics.totalReviews > asthma.metrics.totalReviews);
   assert.ok(asthma.metrics.masteryPercent > copd.metrics.masteryPercent + 40);
   assert.equal(asthma.metrics.strengthStatus, 'STRENGTH');
   assert.equal(copd.metrics.strengthStatus, 'NEEDS_REVIEW');
   assert.equal(htn.metrics.strengthStatus, 'INSUFFICIENT_DATA');
 
-  // All 8 sort orders
   assert.equal(sortDeckMasteryItems(topicItems, 'MOST_REVIEWED')[0].title, 'COPD');
   assert.equal(sortDeckMasteryItems(topicItems, 'LEAST_REVIEWED')[0].title, 'Hypertension');
   assert.equal(sortDeckMasteryItems(topicItems, 'HIGHEST_MASTERY')[0].title, 'Asthma');
@@ -265,7 +244,7 @@ test('separates review frequency from mastery and supports all 8 Deck Mastery Ov
   assert.equal(toggleSortDirection('LOWEST_MASTERY'), 'HIGHEST_MASTERY');
 });
 
-test('builds lazy collapsible hierarchical tree with deduplicated metrics at every level', () => {
+test('Validation 7 & 8: Categorical Learning Progress renders nested Program -> Course -> Major Topic -> Subtopic tree with accurate card counts & review stats', () => {
   const report = buildCollectionAnalyticsReport(buildTestCollection(), NOW);
 
   assert.equal(report.hierarchyRoots.length, 1);
@@ -275,7 +254,6 @@ test('builds lazy collapsible hierarchical tree with deduplicated metrics at eve
   assert.equal(bsn.metrics.totalCards, 4);
   assert.equal(bsn.metrics.totalReviews, 20);
   assert.equal(bsn.childCount, 1);
-  // Children are NOT eagerly materialized until expanded
   assert.equal(bsn.children.length, 0);
 
   const bsnChildren = computeHierarchyChildrenBatch(
@@ -309,8 +287,8 @@ test('builds lazy collapsible hierarchical tree with deduplicated metrics at eve
     HIERARCHY_BATCH_SIZE,
   );
   assert.equal(respChildren.items.length, 3);
+  assert.equal(respChildren.items[0].level, 'SUBTOPIC');
 
-  // Hypertension is directly under Medical-Surgical Nursing (COURSE), so top-down cascade places it as MAJOR_TOPIC
   const htnNode = msChildren.items.find((c) => c.label === 'Hypertension')!;
   assert.equal(htnNode.level, 'MAJOR_TOPIC');
   assert.equal(htnNode.metrics.totalCards, 1);
@@ -320,17 +298,17 @@ test('builds lazy collapsible hierarchical tree with deduplicated metrics at eve
   assert.equal(htnNode.metrics.coveragePercent, 0);
 });
 
-test('lazily paginates large hierarchy levels in batches of 10 (5 for Programs) and sorts pinned items first', () => {
+test('lazily paginates large hierarchy levels in batches of 10 (5 for Programs), sorts pinned first, and surfaces user-created categories immediately', () => {
   assert.equal(HIERARCHY_PROGRAM_BATCH_SIZE, 5);
   assert.equal(HIERARCHY_BATCH_SIZE, 10);
-  const course = makeDeck({ id: 'd-course', title: 'Medical-Surgical Nursing' });
+  const program = makeDeck({ id: 'd-prog', title: 'Nursing Program' });
   const subdecks: DeckEntity[] = Array.from({ length: 25 }, (_, i) =>
     makeDeck({
       id: `d-sub-${i + 1}`,
-      title: `Cardiovascular Topic ${i + 1}`,
-      parentDeckId: 'd-course',
+      title: `Course ${i + 1}`,
+      parentDeckId: 'd-prog',
       sortOrder: i + 1,
-      isPinned: i === 24, // Last item pinned — should float to the very first slot!
+      isPinned: i === 24,
     }),
   );
   const cards: CardEntity[] = subdecks.map((d, i) =>
@@ -343,25 +321,42 @@ test('lazily paginates large hierarchy levels in batches of 10 (5 for Programs) 
       correctCount: i % 2 === 0 ? 3 : 0,
     }),
   );
+  const standaloneCat: CategoryEntity = {
+    id: 'cat-custom-med',
+    name: 'Doctor of Medicine',
+    parentCategoryId: null,
+    level: 'PROGRAM',
+    description: '',
+    colorHex: '#7C4DFF',
+    sortOrder: 0,
+    createdAt: NOW,
+    updatedAt: NOW,
+    deletedAt: null,
+  };
   const col: RushCollection = {
     ...buildTestCollection(),
-    categories: [],
-    decks: [course, ...subdecks],
+    categories: [standaloneCat],
+    decks: [program, ...subdecks],
     cards,
     reviewHistory: [],
   };
 
   const report = buildCollectionAnalyticsReport(col, NOW);
-  assert.equal(report.hierarchyRoots.length, 1);
-  const root = report.hierarchyRoots[0];
+  assert.equal(report.hierarchyRoots.length, 2);
+  const root = report.hierarchyRoots.find((r) => r.label === 'Nursing Program')!;
+  const customRoot = report.hierarchyRoots.find((r) => r.label === 'Doctor of Medicine')!;
+  assert.equal(root.level, 'PROGRAM');
   assert.equal(root.childCount, 25);
   assert.equal(root.children.length, 0);
+  assert.equal(customRoot.level, 'PROGRAM');
+  assert.equal(customRoot.categoryId, 'cat-custom-med');
 
   const batch1 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 0, HIERARCHY_BATCH_SIZE);
   assert.equal(batch1.items.length, 10);
   assert.equal(batch1.totalCount, 25);
   assert.equal(batch1.hasMore, true);
-  assert.equal(batch1.items[0].label, 'Cardiovascular Topic 25');
+  assert.equal(batch1.items[0].label, 'Course 25');
+  assert.equal(batch1.items[0].level, 'COURSE');
   assert.equal(batch1.items[0].isPinned, true);
 
   const batch2 = computeHierarchyChildrenBatch(report.hierarchyIndex, root.id, 10, HIERARCHY_BATCH_SIZE);

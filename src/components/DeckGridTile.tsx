@@ -12,13 +12,16 @@ import {
   Tags,
   Trash2,
 } from 'lucide-react';
-import { HIERARCHY_LEVEL_LABELS, type DeckCategorizationRecord } from '../types/rush';
+import {
+  HIERARCHY_LEVEL_LABELS,
+  type DeckCategorizationRecord,
+} from '../types/rush';
 import { completionPercent, type DeckWithStats } from '../utils/deckOrganizer';
 import { AdaptiveDeckCounters, AdaptiveFitText } from './AdaptiveFitText';
 
 export interface DeckGridTileProps {
   item: DeckWithStats;
-  noteCount: number;
+  noteCount?: number;
   categorizationRecord?: DeckCategorizationRecord | null;
   onOpenDeck: () => void;
   onOpenNotes?: () => void;
@@ -35,13 +38,19 @@ export interface DeckGridTileProps {
 }
 
 const RING_SIZE = 44;
-const RING_STROKE = 4;
+const RING_STROKE = 3.5;
 const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
+/**
+ * Matches Android MainDeckGridTile pixel-for-pixel:
+ * - Sleek fixed-height glossy obsidian card (rounded-[18px])
+ * - Top row: Subdeck pill (or folder icon) + Pin badge when pinned, Star & ⋮ menu on right
+ * - Bottom row: Adaptive title + X Cards + always-visible colored 0 / 0 / 0 beside circular % ring
+ */
 export function DeckGridTile({
   item,
-  noteCount,
+  noteCount = 0,
   categorizationRecord,
   onOpenDeck,
   onOpenNotes,
@@ -61,13 +70,13 @@ export function DeckGridTile({
 
   useEffect(() => {
     if (!menuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+    const handleOutside = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
         setMenuOpen(false);
       }
     };
-    document.addEventListener('mousedown', onPointerDown);
-    return () => document.removeEventListener('mousedown', onPointerDown);
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
   }, [menuOpen]);
 
   const progress = completionPercent(item.totalCards, item.knownCards);
@@ -75,14 +84,14 @@ export function DeckGridTile({
   const showSubdeckCount = item.deck.isMainDeck || item.subdeckCount > 0;
   const hasMenuActions = Boolean(
     onTogglePin ||
-      onToggleSelect ||
       onEditDeck ||
       onCategorizeDeck ||
+      onOpenNotes ||
       onMoveDeck ||
       onExportDeck ||
-      onDeleteDeck,
+      onDeleteDeck ||
+      onToggleSelect,
   );
-
   const hierarchyLabel =
     categorizationRecord && categorizationRecord.assignedLevel !== 'UNCLASSIFIED'
       ? HIERARCHY_LEVEL_LABELS[categorizationRecord.assignedLevel]
@@ -107,20 +116,20 @@ export function DeckGridTile({
   return (
     <div
       data-testid={`deck-tile-${item.deck.id}`}
-      className="relative rounded-2xl p-3 sm:p-4 rush-card h-[172px] w-full min-w-0 flex flex-col justify-between select-none transition-transform hover:-translate-y-[1px]"
+      className="relative rounded-[18px] p-3 rush-card h-[142px] sm:h-[148px] w-full min-w-0 flex flex-col justify-between select-none transition-transform hover:-translate-y-[1px]"
       style={
         isSelected
           ? {
               borderColor: 'var(--rush-primary)',
-              boxShadow: 'inset 0 0 0 1px var(--rush-primary), var(--rush-shadow)',
-              backgroundColor: 'color-mix(in srgb, var(--rush-primary) 7%, var(--rush-surface))',
+              boxShadow: 'inset 0 0 0 1.5px var(--rush-primary), var(--rush-shadow)',
+              backgroundColor: 'color-mix(in srgb, var(--rush-primary) 8%, var(--rush-surface))',
             }
           : undefined
       }
     >
-      {/* Top row: fixed height so every box aligns identically */}
-      <div className="flex items-center justify-between gap-1.5 sm:gap-2 h-7 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+      {/* Top row: Subdeck badge (or folder) + Star & ⋮ menu (exact match to Android phone) */}
+      <div className="flex items-center justify-between gap-1 h-7 shrink-0">
+        <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
           {isSelectionMode && (
             <button
               type="button"
@@ -140,74 +149,43 @@ export function DeckGridTile({
             </button>
           )}
 
+          {item.deck.isPinned && (
+            <Pin
+              className="w-3 h-3 shrink-0 fill-current"
+              style={{ color: 'var(--rush-primary)' }}
+              aria-label="Pinned deck"
+            />
+          )}
+
           {showSubdeckCount ? (
-            <span
-              className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium whitespace-nowrap truncate max-w-full border"
+            <div
+              className="inline-flex items-center px-1.5 py-0.5 rounded-[6px] max-w-full min-w-0 border overflow-hidden"
               style={{
-                backgroundColor: 'var(--rush-surface-2)',
-                borderColor: 'var(--rush-border)',
+                backgroundColor: 'color-mix(in srgb, var(--rush-on-surface) 11%, transparent)',
+                borderColor: 'color-mix(in srgb, var(--rush-on-surface) 24%, transparent)',
                 color: 'var(--rush-on-surface)',
               }}
               title={topMetaText || undefined}
             >
-              {item.subdeckCount} Subdeck{item.subdeckCount === 1 ? '' : 's'}
-            </span>
-          ) : (
-            <>
-              <Folder
-                className="w-3.5 h-3.5 shrink-0"
-                style={{ color: 'var(--rush-primary)' }}
-                aria-hidden="true"
+              <AdaptiveFitText
+                as="span"
+                text={`${item.subdeckCount} Subdeck${item.subdeckCount === 1 ? '' : 's'}`}
+                maxFontSize={11}
+                minFontSize={7.5}
+                maxLines={1}
+                className="font-medium tabular-nums"
               />
-              <div className="min-w-0 flex-1">
-                <AdaptiveFitText
-                  text={hierarchyLabel || item.categoryName || 'Deck'}
-                  maxFontSize={11}
-                  minFontSize={9}
-                  maxLines={1}
-                  className="font-medium tabular-nums"
-                  style={{ color: 'var(--rush-on-muted)' }}
-                />
-              </div>
-            </>
-          )}
+            </div>
+          ) : !item.deck.isPinned ? (
+            <Folder
+              className="w-4 h-4 shrink-0"
+              style={{ color: 'var(--rush-primary)' }}
+              aria-hidden="true"
+            />
+          ) : null}
         </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
-          {onTogglePin ? (
-            <button
-              type="button"
-              data-testid={`deck-pin-${item.deck.id}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onTogglePin();
-              }}
-              aria-label={item.deck.isPinned ? `Unpin ${item.deck.title}` : `Pin ${item.deck.title}`}
-              title={item.deck.isPinned ? 'Unpin deck' : 'Pin deck to top'}
-              className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-80"
-            >
-              <Pin
-                className="w-3.5 h-3.5"
-                fill={item.deck.isPinned ? 'currentColor' : 'none'}
-                style={{
-                  color: item.deck.isPinned ? 'var(--rush-primary)' : 'var(--rush-on-muted)',
-                }}
-              />
-            </button>
-          ) : item.deck.isPinned ? (
-            <span
-              className="w-6 h-6 rounded-lg flex items-center justify-center"
-              title="Pinned"
-              aria-label="Pinned"
-            >
-              <Pin
-                className="w-3.5 h-3.5"
-                fill="currentColor"
-                style={{ color: 'var(--rush-primary)' }}
-              />
-            </span>
-          ) : null}
-
+        <div className="flex items-center shrink-0 -mr-1">
           <button
             type="button"
             onClick={(e) => {
@@ -215,7 +193,7 @@ export function DeckGridTile({
               onToggleFavorite();
             }}
             aria-label={item.deck.isFavorite ? `Unfavorite ${item.deck.title}` : `Favorite ${item.deck.title}`}
-            className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-80"
+            className="w-6 h-6 rounded-lg flex items-center justify-center hover:opacity-80"
           >
             <Star
               className="w-4 h-4"
@@ -235,7 +213,7 @@ export function DeckGridTile({
                   setMenuOpen((prev) => !prev);
                 }}
                 aria-label={`Deck options for ${item.deck.title}`}
-                className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-80"
+                className="w-6 h-6 rounded-lg flex items-center justify-center hover:opacity-80"
                 style={{ color: 'var(--rush-on-muted)' }}
               >
                 <MoreVertical className="w-4 h-4" />
@@ -243,12 +221,13 @@ export function DeckGridTile({
 
               {menuOpen && (
                 <div
-                  className="absolute right-0 top-8 z-30 w-40 rounded-xl p-1.5 shadow-xl rush-card space-y-0.5"
+                  className="absolute right-0 top-8 z-30 w-44 rounded-xl p-1.5 shadow-xl rush-card space-y-0.5"
                   onClick={(e) => e.stopPropagation()}
                 >
                   {onTogglePin && (
                     <button
                       type="button"
+                      data-testid={`deck-pin-${item.deck.id}`}
                       onClick={() => {
                         setMenuOpen(false);
                         onTogglePin();
@@ -257,6 +236,19 @@ export function DeckGridTile({
                     >
                       <Pin className="w-3.5 h-3.5" />
                       <span>{item.deck.isPinned ? 'Unpin' : 'Pin to top'}</span>
+                    </button>
+                  )}
+                  {onOpenNotes && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenNotes();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium flex items-center gap-2 hover:opacity-80"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>Deck Notes{noteCount > 0 ? ` (${noteCount})` : ''}</span>
                     </button>
                   )}
                   {onToggleSelect && (
@@ -331,7 +323,7 @@ export function DeckGridTile({
                         setMenuOpen(false);
                         onDeleteDeck();
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-red-500 flex items-center gap-2 hover:bg-red-500/10"
+                      className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-red-400 flex items-center gap-2 hover:bg-red-500/10"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Delete</span>
@@ -344,28 +336,29 @@ export function DeckGridTile({
         </div>
       </div>
 
-      {/* Middle row: adaptive title + card count + always-visible 0 / 0 / 0 alongside circular ring */}
+      {/* Bottom content row: adaptive title + card count + always-visible 0 / 0 / 0 beside circular ring */}
       <button
         type="button"
         onClick={handleTileClick}
-        className="w-full flex-1 min-h-0 flex items-center justify-between gap-2.5 text-left overflow-hidden focus:outline-none py-1"
+        className="w-full flex-1 min-h-0 flex items-end justify-between gap-2.5 text-left overflow-hidden focus:outline-none pt-1"
       >
-        <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5 overflow-hidden">
+        <div className="min-w-0 flex-1 flex flex-col justify-end gap-0.5 overflow-hidden">
           <div className="w-full min-w-0">
             <AdaptiveFitText
               as="h3"
               text={item.deck.title}
               maxFontSize={15}
-              minFontSize={10}
+              minFontSize={8}
               lineHeight={1.18}
               maxLines={2}
+              maxHeight={38}
               className="font-bold tracking-tight"
             />
           </div>
           <AdaptiveFitText
             text={`${item.totalCards} Card${item.totalCards === 1 ? '' : 's'}`}
             maxFontSize={12}
-            minFontSize={9.5}
+            minFontSize={8}
             maxLines={1}
             className="font-medium tabular-nums"
             style={{ color: 'var(--rush-on-muted)' }}
@@ -374,14 +367,14 @@ export function DeckGridTile({
             newCards={item.newCards}
             learningCards={item.learningCards}
             reviewCards={item.reviewCards}
-            maxFontSize={12}
-            minFontSize={8.5}
+            maxFontSize={11.5}
+            minFontSize={7.5}
           />
         </div>
 
         {/* Circular Progress Ring */}
         <div
-          className="relative shrink-0 flex items-center justify-center"
+          className="relative shrink-0 flex items-center justify-center mb-0.5"
           style={{ width: `${RING_SIZE}px`, height: `${RING_SIZE}px` }}
           aria-label={`${progress}% completed`}
         >
@@ -412,52 +405,13 @@ export function DeckGridTile({
             />
           </svg>
           <span
-            className="absolute text-xs font-bold tabular-nums"
+            className="absolute text-[11px] font-bold tabular-nums"
             style={{ color: 'var(--rush-primary)' }}
           >
             {progress}%
           </span>
         </div>
       </button>
-
-      {/* Bottom row: hierarchy/category label + optional notes button */}
-      {(onOpenNotes || hierarchyLabel || item.categoryName) && (
-        <div
-          className="pt-1.5 border-t flex items-center justify-between gap-1.5 h-7 shrink-0 overflow-hidden"
-          style={{ borderColor: 'var(--rush-border)' }}
-        >
-          <div className="min-w-0 flex-1">
-            <AdaptiveFitText
-              text={[hierarchyLabel, item.categoryName].filter(Boolean).join(' · ') || 'Deck'}
-              maxFontSize={11}
-              minFontSize={9}
-              maxLines={1}
-              className="font-medium"
-              style={{ color: 'var(--rush-on-muted)' }}
-            />
-          </div>
-
-          {onOpenNotes && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenNotes();
-              }}
-              aria-label={`Open notes for ${item.deck.title}`}
-              className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 hover:opacity-85"
-              style={{
-                backgroundColor: 'var(--rush-surface-2)',
-                color: 'var(--rush-primary)',
-              }}
-            >
-              <BookOpen className="w-3 h-3" />
-              <span className="hidden min-[440px]:inline">Notes</span>
-              {noteCount > 0 && <span>({noteCount})</span>}
-            </button>
-          )}
-        </div>
-      )}
     </div>
   );
 }

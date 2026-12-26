@@ -538,104 +538,17 @@ fun CategoriesScreen(
     }
 
     if (showCreate) {
-        var name by remember { mutableStateOf("") }
-        var selectedLevel by remember(selectedSection) { mutableStateOf(selectedSection.level) }
-        var selectedParentId by remember { mutableStateOf<String?>(null) }
-        val eligibleParents = remember(categories, selectedLevel) {
-            when (selectedLevel) {
-                CategoryLevel.COURSE -> categories.filter { it.level == CategoryLevel.PROGRAM }.sortedWith(categoryComparator)
-                CategoryLevel.TOPIC -> categories.filter { it.level == CategoryLevel.COURSE }.sortedWith(categoryComparator)
-                else -> emptyList()
-            }
-        }
-        val cleanName = name.trim()
-        val isDuplicate = cleanName.isNotEmpty() && categories.any {
-            it.level == selectedLevel &&
-                it.parentCategoryId == selectedParentId &&
-                it.name.trim().equals(cleanName, ignoreCase = true)
-        }
-        RushDialog(
-            onDismissRequest = { showCreate = false },
-            title = { Text("Create Study Category") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                    ) {
-                        listOf(
-                            CategoryLevel.PROGRAM to "Program",
-                            CategoryLevel.COURSE to "Course",
-                            CategoryLevel.TOPIC to "Topic"
-                        ).forEach { (lvl, lbl) ->
-                            FilterChip(
-                                selected = selectedLevel == lvl,
-                                onClick = {
-                                    selectedLevel = lvl
-                                    selectedParentId = null
-                                },
-                                label = { Text(lbl) }
-                            )
-                        }
-                    }
-                    if (eligibleParents.isNotEmpty()) {
-                        Text(
-                            text = if (selectedLevel == CategoryLevel.COURSE) "Parent Program (optional)" else "Parent Course (optional)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Column(
-                            modifier = Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState())
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth().clickable { selectedParentId = null }
-                            ) {
-                                RadioButton(selected = selectedParentId == null, onClick = { selectedParentId = null })
-                                Text("None")
-                            }
-                            eligibleParents.forEach { p ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().clickable { selectedParentId = p.id }
-                                ) {
-                                    RadioButton(selected = selectedParentId == p.id, onClick = { selectedParentId = p.id })
-                                    Text(p.name)
-                                }
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("Category Name") },
-                        singleLine = true,
-                        isError = isDuplicate,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (isDuplicate) {
-                        Text(
-                            text = "'$cleanName' already exists in this scope.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
+        CreateCategoryHierarchyDialog(
+            categories = categories,
+            onCreate = { cleanName, selectedParentId, resolvedLevel ->
+                if (onCreateCategoryWithLevel != null) {
+                    onCreateCategoryWithLevel(cleanName, selectedParentId, resolvedLevel)
+                } else {
+                    onCreateCategory(cleanName)
                 }
+                showCreate = false
             },
-            confirmButton = {
-                TextButton(
-                    enabled = cleanName.isNotEmpty() && !isDuplicate,
-                    onClick = {
-                        if (onCreateCategoryWithLevel != null) {
-                            onCreateCategoryWithLevel(cleanName, selectedParentId, selectedLevel)
-                        } else {
-                            onCreateCategory(cleanName)
-                        }
-                        showCreate = false
-                    }
-                ) { Text("Create") }
-            },
-            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } }
+            onDismiss = { showCreate = false }
         )
     }
 

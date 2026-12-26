@@ -3,13 +3,17 @@ package com.rush.flashcards
 import com.rush.flashcards.data.backup.ApkjBackupManager
 import com.rush.flashcards.data.backup.ApkjPayload
 import com.rush.flashcards.data.backup.ExportScope
+import com.rush.flashcards.data.backup.HierarchicalCategorizationMetadataDto
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardStatus
+import com.rush.flashcards.data.local.entity.CategoryEntity
+import com.rush.flashcards.data.local.entity.CategoryLevel
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.data.local.entity.ReviewRating
 import com.rush.flashcards.domain.AnalyticsEngine
 import com.rush.flashcards.domain.DeckMasterySortMode
+import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.domain.HierarchyCategorizer
 import com.rush.flashcards.domain.HierarchyLevel
 import org.junit.Assert.assertEquals
@@ -24,8 +28,10 @@ import java.time.ZoneId
 class HierarchyCategorizerTest {
 
     @Test
-    fun `automatically detects nursing Course, Major Topic, Subtopic, and Specific Learning Area and skips missing Program`() {
-        val ms = DeckEntity(id = "d_ms", title = "Medical-Surgical Nursing", isMainDeck = true)
+    fun `top-level deck is PROGRAM, immediate subdecks are COURSE, and deeper descendants cascade strictly`() {
+        val nursing = DeckEntity(id = "d_nursing", title = "NURSING", isMainDeck = true)
+        val chn = DeckEntity(id = "d_chn", title = "Community Health Nursing", parentDeckId = "d_nursing", isMainDeck = true)
+        val ms = DeckEntity(id = "d_ms", title = "Medical-Surgical Nursing", parentDeckId = "d_nursing", isMainDeck = true)
         val resp = DeckEntity(id = "d_resp", title = "Respiratory", parentDeckId = "d_ms", isMainDeck = true)
         val asthma = DeckEntity(id = "d_asthma", title = "Asthma", parentDeckId = "d_resp", isMainDeck = true)
         val asthmaMeds = DeckEntity(id = "d_asthma_meds", title = "Medications", parentDeckId = "d_asthma")
@@ -33,9 +39,12 @@ class HierarchyCategorizerTest {
         val cardio = DeckEntity(id = "d_cardio", title = "Cardiovascular", parentDeckId = "d_ms", isMainDeck = true)
         val htn = DeckEntity(id = "d_htn", title = "Hypertension", parentDeckId = "d_cardio")
 
-        val decks = listOf(ms, resp, asthma, asthmaMeds, copd, cardio, htn)
+        val decks = listOf(nursing, chn, ms, resp, asthma, asthmaMeds, copd, cardio, htn)
         val meta = HierarchyCategorizer.reconcileMetadata(decks, emptyList(), emptyList(), existing = null)
 
+        assertEquals(HierarchyCategorizer.CURRENT_SCHEMA_VERSION, meta.schemaVersion)
+        assertEquals(HierarchyLevel.PROGRAM, HierarchyCategorizer.getAssignedLevel(meta.records["d_nursing"]))
+        assertEquals(HierarchyLevel.COURSE, HierarchyCategorizer.getAssignedLevel(meta.records["d_chn"]))
         assertEquals(HierarchyLevel.COURSE, HierarchyCategorizer.getAssignedLevel(meta.records["d_ms"]))
         assertEquals(HierarchyLevel.MAJOR_TOPIC, HierarchyCategorizer.getAssignedLevel(meta.records["d_resp"]))
         assertEquals(HierarchyLevel.MAJOR_TOPIC, HierarchyCategorizer.getAssignedLevel(meta.records["d_cardio"]))
@@ -44,54 +53,107 @@ class HierarchyCategorizerTest {
         assertEquals(HierarchyLevel.SUBTOPIC, HierarchyCategorizer.getAssignedLevel(meta.records["d_htn"]))
         assertEquals(HierarchyLevel.SPECIFIC_LEARNING_AREA, HierarchyCategorizer.getAssignedLevel(meta.records["d_asthma_meds"]))
 
-        // Program level should be skipped cleanly when not present
-        assertNull(meta.records["d_ms"]?.hierarchy?.get(HierarchyLevel.PROGRAM.key))
+        assertEquals("NURSING", HierarchyCategorizer.formatHierarchyPath(meta.records["d_nursing"]))
         assertEquals(
-            "Medical-Surgical Nursing › Respiratory › Asthma › Medications",
+            "NURSING › Medical-Surgical Nursing › Respiratory › Asthma › Medications",
             HierarchyCategorizer.formatHierarchyPath(meta.records["d_asthma_meds"])
         )
+        assertNull(meta.records["d_resp"]?.hierarchy?.get(HierarchyLevel.SUBTOPIC.key))
     }
 
     @Test
-    fun `prevents misclassifying standalone disease as Course and supports manual override and reset`() {
-        val asthmaOnly = DeckEntity(id = "d_asthma", title = "Asthma")
-        val medsOnly = DeckEntity(id = "d_meds", title = "Nursing Management")
-        val decks = listOf(asthmaOnly, medsOnly)
+    fun `moving a deck under another parent updates the deck and descendants while preventing circular references`() {
+        val progA = DeckEntity(id = "d_prog_a", title = "BS Nursing", isMainDeck = true)
+        val progB = DeckEntity(id = "d_prog_b", title = "Medical-Surgical Nursing", isMainDeck = true)
+        val resp = DeckEntity(id = "d_resp", title = "Respiratory", parentDeckId = "d_prog_b")
+        val asthma = DeckEntity(id = "d_asthma", title = "Asthma", parentDeckId = "d_resp")
+        val initialDecks = listOf(progA, progB, resp, asthma)
+
+        val initialMeta = HierarchyCategorizer.reconcileMetadata(initialDecks, emptyList(), emptyList(), null)
+        assertEquals(HierarchyLevel.PROGRAM, HierarchyCategorizer.getAssignedLevel(initialMeta.records["d_prog_b"]))
+        assertEquals(HierarchyLevel.COURSE, HierarchyCategorizer.getAssignedLevel(initialMeta.records["d_resp"]))
+        assertEquals(HierarchyLevel.MAJOR_TOPIC, HierarchyCategorizer.getAssignedLevel(initialMeta.records["d_asthma"]))
+
+        // Cycle protection
+        assertTrue(DeckOrganizer.wouldCreateCycle("d_prog_a", "d_prog_a", initialDecks))
+        assertTrue(DeckOrganizer.wouldCreateCycle("d_prog_b", "d_asthma", initialDecks))
+        assertFalse(DeckOrganizer.wouldCreateCycle("d_prog_b", "d_prog_a", initialDecks))
+
+        // Move Medical-Surgical Nursing under BS Nursing
+        val movedDecks = initialDecks.map {
+            if (it.id == "d_prog_b") it.copy(parentDeckId = "d_prog_a", isMainDeck = false) else it
+        }
+        val afterMove = HierarchyCategorizer.reconcileMetadata(movedDecks, emptyList(), emptyList(), initialMeta)
+        assertEquals(HierarchyLevel.PROGRAM, HierarchyCategorizer.getAssignedLevel(afterMove.records["d_prog_a"]))
+        assertEquals(HierarchyLevel.COURSE, HierarchyCategorizer.getAssignedLevel(afterMove.records["d_prog_b"]))
+        assertEquals(HierarchyLevel.MAJOR_TOPIC, HierarchyCategorizer.getAssignedLevel(afterMove.records["d_resp"]))
+        assertEquals(HierarchyLevel.SUBTOPIC, HierarchyCategorizer.getAssignedLevel(afterMove.records["d_asthma"]))
+    }
+
+    @Test
+    fun `manual overrides persist across reconciliation and legacy v1 migration, and reset cascades cleanly`() {
+        val nursing = DeckEntity(id = "d_nursing", title = "NURSING", isMainDeck = true)
+        val course = DeckEntity(id = "d_course", title = "Asthma", parentDeckId = "d_nursing")
+        val topic = DeckEntity(id = "d_topic", title = "Medications", parentDeckId = "d_course")
+        val decks = listOf(nursing, course, topic)
 
         val initial = HierarchyCategorizer.reconcileMetadata(decks, emptyList(), emptyList(), null)
-        assertEquals(HierarchyLevel.SUBTOPIC, HierarchyCategorizer.getAssignedLevel(initial.records["d_asthma"]))
-        assertEquals(HierarchyLevel.SPECIFIC_LEARNING_AREA, HierarchyCategorizer.getAssignedLevel(initial.records["d_meds"]))
+        assertEquals(HierarchyLevel.PROGRAM, HierarchyCategorizer.getAssignedLevel(initial.records["d_nursing"]))
+        assertEquals(HierarchyLevel.COURSE, HierarchyCategorizer.getAssignedLevel(initial.records["d_course"]))
+        assertEquals(HierarchyLevel.MAJOR_TOPIC, HierarchyCategorizer.getAssignedLevel(initial.records["d_topic"]))
 
         val overridden = HierarchyCategorizer.setManualDeckCategorization(
             existing = initial,
             decks = decks,
             cards = emptyList(),
             categories = emptyList(),
-            deckId = "d_asthma",
-            assignedLevel = HierarchyLevel.MAJOR_TOPIC
+            deckId = "d_course",
+            assignedLevel = HierarchyLevel.SUBTOPIC
         )
-        assertEquals(HierarchyLevel.MAJOR_TOPIC, HierarchyCategorizer.getAssignedLevel(overridden.records["d_asthma"]))
-        assertEquals(HierarchyCategorizer.SOURCE_MANUAL, overridden.records["d_asthma"]?.source)
+        assertEquals(HierarchyLevel.SUBTOPIC, HierarchyCategorizer.getAssignedLevel(overridden.records["d_course"]))
+        assertEquals(HierarchyCategorizer.SOURCE_MANUAL, overridden.records["d_course"]?.source)
+        // Non-manual child cascades beneath the manual override
+        assertEquals(HierarchyLevel.SPECIFIC_LEARNING_AREA, HierarchyCategorizer.getAssignedLevel(overridden.records["d_topic"]))
 
+        // Legacy v1 metadata migration fixes auto records without overwriting manual override
+        val legacyMeta = HierarchicalCategorizationMetadataDto(
+            schemaVersion = 1,
+            updatedAt = 1000L,
+            records = overridden.records + (
+                "d_nursing" to overridden.records["d_nursing"]!!.copy(
+                    assignedLevel = HierarchyLevel.COURSE.key,
+                    source = HierarchyCategorizer.SOURCE_AUTO
+                )
+            )
+        )
+        val migrated = HierarchyCategorizer.reconcileMetadata(decks, emptyList(), emptyList(), legacyMeta)
+        assertEquals(HierarchyCategorizer.CURRENT_SCHEMA_VERSION, migrated.schemaVersion)
+        assertEquals(HierarchyLevel.PROGRAM, HierarchyCategorizer.getAssignedLevel(migrated.records["d_nursing"]))
+        assertEquals(HierarchyLevel.SUBTOPIC, HierarchyCategorizer.getAssignedLevel(migrated.records["d_course"]))
+        assertEquals(HierarchyCategorizer.SOURCE_MANUAL, migrated.records["d_course"]?.source)
+
+        // Resetting manual override reverts both deck and non-manual descendant back to structural auto levels
         val reset = HierarchyCategorizer.resetDeckCategorizationToAuto(
-            existing = overridden,
+            existing = migrated,
             decks = decks,
             cards = emptyList(),
             categories = emptyList(),
-            deckId = "d_asthma"
+            deckId = "d_course"
         )
-        assertEquals(HierarchyLevel.SUBTOPIC, HierarchyCategorizer.getAssignedLevel(reset.records["d_asthma"]))
-        assertEquals(HierarchyCategorizer.SOURCE_AUTO, reset.records["d_asthma"]?.source)
+        assertEquals(HierarchyLevel.COURSE, HierarchyCategorizer.getAssignedLevel(reset.records["d_course"]))
+        assertEquals(HierarchyCategorizer.SOURCE_AUTO, reset.records["d_course"]?.source)
+        assertEquals(HierarchyLevel.MAJOR_TOPIC, HierarchyCategorizer.getAssignedLevel(reset.records["d_topic"]))
     }
 
     @Test
-    fun `persists categorization metadata inside rush archive and builds unified mastery and hierarchy tree`() {
+    fun `persists categorization metadata inside rush archive and builds unified mastery and nested Categorical Learning Progress tree`() {
         val now = 1_750_000_000_000L
-        val ms = DeckEntity(id = "d_ms", title = "Medical-Surgical Nursing", isMainDeck = true)
+        val bsn = DeckEntity(id = "d_bsn", title = "BS Nursing", isMainDeck = true)
+        val ms = DeckEntity(id = "d_ms", title = "Medical-Surgical Nursing", parentDeckId = "d_bsn", isMainDeck = true)
         val resp = DeckEntity(id = "d_resp", title = "Respiratory", parentDeckId = "d_ms", isMainDeck = true)
         val asthma = DeckEntity(id = "d_asthma", title = "Asthma", parentDeckId = "d_resp")
         val copd = DeckEntity(id = "d_copd", title = "COPD", parentDeckId = "d_resp")
-        val decks = listOf(ms, resp, asthma, copd)
+        val decks = listOf(bsn, ms, resp, asthma, copd)
 
         val cards = listOf(
             CardEntity(
@@ -154,23 +216,31 @@ class HierarchyCategorizerTest {
         )
 
         val initialMeta = HierarchyCategorizer.reconcileMetadata(decks, cards, emptyList(), null, now)
-        val confirmedMeta = HierarchyCategorizer.confirmDeckCategorization(initialMeta, decks, cards, emptyList(), "d_ms", now)
+        val manualMeta = HierarchyCategorizer.setManualDeckCategorization(
+            existing = initialMeta,
+            decks = decks,
+            cards = cards,
+            categories = emptyList(),
+            deckId = "d_ms",
+            assignedLevel = HierarchyLevel.COURSE,
+            nowMs = now
+        )
 
         val backupManager = ApkjBackupManager()
         val payload = ApkjPayload(
             decks = decks,
             cards = cards,
             reviewHistory = history,
-            categorizationMetadata = confirmedMeta
+            categorizationMetadata = manualMeta
         )
         val bytes = backupManager.writeToByteArray(payload, ExportScope.FULL)
         val restored = backupManager.readFromByteArray(bytes)
 
-        assertEquals(4, restored.manifest.classifiedDeckCount)
+        assertEquals(5, restored.manifest.classifiedDeckCount)
         assertEquals(1, restored.manifest.manualOverrideCount)
         assertNotNull(restored.payload.categorizationMetadata)
         assertEquals(
-            HierarchyCategorizer.SOURCE_CONFIRMED,
+            HierarchyCategorizer.SOURCE_MANUAL,
             restored.payload.categorizationMetadata?.records?.get("d_ms")?.source
         )
 
@@ -186,20 +256,31 @@ class HierarchyCategorizerTest {
         assertEquals(listOf("d_ms"), dashboard.courseMasteryDecks.map { it.deck.id })
         assertTrue(dashboard.topicMasteryDecks.map { it.deck.id }.containsAll(listOf("d_resp", "d_asthma", "d_copd")))
         assertFalse(dashboard.hierarchyTree.isEmpty())
-        assertEquals("Medical-Surgical Nursing", dashboard.hierarchyTree.first().name)
-        assertEquals(HierarchyLevel.COURSE, dashboard.hierarchyTree.first().level)
+        assertEquals("BS Nursing", dashboard.hierarchyTree.first().name)
+        assertEquals(HierarchyLevel.PROGRAM, dashboard.hierarchyTree.first().level)
+        assertEquals(2, dashboard.hierarchyTree.first().totalCards)
         assertEquals(1, dashboard.hierarchyTree.first().childCount)
 
-        // Lazy children are loaded on demand via computeHierarchyChildren
-        val msChildren = AnalyticsEngine.computeHierarchyChildren(
+        // Lazy children load on demand via computeHierarchyChildren
+        val bsnChildren = AnalyticsEngine.computeHierarchyChildren(
             index = dashboard.hierarchyIndex,
             parentId = dashboard.hierarchyTree.first().id,
             offset = 0,
             limit = AnalyticsEngine.HIERARCHY_BATCH_SIZE
         )
+        assertEquals(1, bsnChildren.items.size)
+        assertEquals("Medical-Surgical Nursing", bsnChildren.items.first().name)
+        assertEquals(HierarchyLevel.COURSE, bsnChildren.items.first().level)
+
+        val msChildren = AnalyticsEngine.computeHierarchyChildren(
+            index = dashboard.hierarchyIndex,
+            parentId = bsnChildren.items.first().id,
+            offset = 0,
+            limit = AnalyticsEngine.HIERARCHY_BATCH_SIZE
+        )
         assertEquals(1, msChildren.items.size)
         assertEquals("Respiratory", msChildren.items.first().name)
-        assertFalse(msChildren.hasMore)
+        assertEquals(HierarchyLevel.MAJOR_TOPIC, msChildren.items.first().level)
 
         val respChildren = AnalyticsEngine.computeHierarchyChildren(
             index = dashboard.hierarchyIndex,
@@ -220,53 +301,46 @@ class HierarchyCategorizerTest {
     }
 
     @Test
-    fun `auto-confirms valid existing categories, paginates in batches of 10 (5 for Programs), sorts pinned first, and syncs persistent categories without duplicates`() {
+    fun `paginates in batches of 10 (5 for Programs), sorts pinned first, surfaces user-created categories, and syncs persistent categories idempotently`() {
         assertEquals(5, AnalyticsEngine.HIERARCHY_PROGRAM_BATCH_SIZE)
         assertEquals(10, AnalyticsEngine.HIERARCHY_BATCH_SIZE)
-        val catBsn = com.rush.flashcards.data.local.entity.CategoryEntity(
-            id = "cat_bsn",
-            name = "BSN",
-            level = com.rush.flashcards.data.local.entity.CategoryLevel.PROGRAM,
-            isPinned = true
-        )
-        val course = DeckEntity(
-            id = "d_course",
-            title = "Medical-Surgical Nursing",
-            programCategoryId = "cat_bsn",
-            categoryId = "cat_bsn",
+        val bsnDeck = DeckEntity(
+            id = "d_bsn",
+            title = "BSN",
+            isPinned = true,
             isMainDeck = true
         )
-        val topics = (1..25).map { idx ->
+        val courses = (1..25).map { idx ->
             DeckEntity(
-                id = "d_topic_$idx",
-                title = "Respiratory Unit $idx",
-                parentDeckId = "d_course",
-                programCategoryId = "cat_bsn",
-                categoryId = "cat_bsn",
+                id = "d_course_$idx",
+                title = "Nursing Course $idx",
+                parentDeckId = "d_bsn",
                 sortOrder = idx,
                 isPinned = idx == 25
             )
         }
-        val decks = listOf(course) + topics
-        val meta = HierarchyCategorizer.reconcileMetadata(decks, emptyList(), listOf(catBsn), null)
+        val standaloneCat = CategoryEntity(
+            id = "cat_custom_med",
+            name = "Doctor of Medicine",
+            level = CategoryLevel.PROGRAM
+        )
+        val decks = listOf(bsnDeck) + courses
+        val meta = HierarchyCategorizer.reconcileMetadata(decks, emptyList(), listOf(standaloneCat), null)
 
-        // Valid existing category automatically confirms hierarchy without prompting
-        assertEquals(HierarchyCategorizer.SOURCE_CONFIRMED, meta.records["d_course"]?.source)
-        assertNotNull(meta.records["d_course"]?.confirmedAt)
-
-        // Persistent auto-category sync creates Course/Topics cleanly and is idempotent
+        // Persistent auto-category sync creates Program/Course cleanly and is idempotent
         val syncPlan1 = HierarchyCategorizer.computeAutoCategorySyncPlan(
             decks = decks,
             cards = emptyList(),
-            categories = listOf(catBsn),
+            categories = listOf(standaloneCat),
             existingMetadata = meta
         )
         assertTrue(syncPlan1.categoriesToInsert.any {
-            it.level == com.rush.flashcards.data.local.entity.CategoryLevel.COURSE &&
-                it.name == "Medical-Surgical Nursing" &&
-                it.parentCategoryId == "cat_bsn"
+            it.level == CategoryLevel.PROGRAM && it.name == "BSN"
         })
-        val mergedCats = listOf(catBsn) + syncPlan1.categoriesToInsert
+        assertTrue(syncPlan1.categoriesToInsert.any {
+            it.level == CategoryLevel.COURSE && it.name == "Nursing Course 1"
+        })
+        val mergedCats = listOf(standaloneCat) + syncPlan1.categoriesToInsert
         val updatedById = syncPlan1.decksToUpdate.associateBy { it.id }
         val mergedDecks = decks.map { updatedById[it.id] ?: it }
         val syncPlan2 = HierarchyCategorizer.computeAutoCategorySyncPlan(
@@ -282,45 +356,34 @@ class HierarchyCategorizerTest {
             decks = decks,
             cards = emptyList(),
             history = emptyList(),
-            categories = listOf(catBsn),
+            categories = listOf(standaloneCat),
             today = LocalDate.of(2025, 6, 15),
             zoneId = ZoneId.of("UTC"),
             categorizationMetadata = meta
         )
-        assertEquals(1, dashboard.hierarchyTree.size) // BSN root
-        val bsnNode = dashboard.hierarchyTree.first()
+        // Both BSN deck root and standalone user-created Program category appear
+        assertEquals(2, dashboard.hierarchyTree.size)
+        val bsnNode = dashboard.hierarchyTree.first { it.name == "BSN" }
         assertTrue(bsnNode.isPinned)
-        assertEquals(0, bsnNode.newCards)
-        assertEquals(0, bsnNode.learningCards)
-        assertEquals(0, bsnNode.reviewCards)
-        assertTrue(bsnNode.children.isEmpty()) // Eager tree stays lightweight
-
-        val coursesBatch = AnalyticsEngine.computeHierarchyChildren(
-            dashboard.hierarchyIndex,
-            bsnNode.id,
-            0,
-            AnalyticsEngine.HIERARCHY_BATCH_SIZE
-        )
-        assertEquals(1, coursesBatch.items.size)
-        val courseNode = coursesBatch.items.first()
-        assertEquals(25, courseNode.childCount)
+        assertEquals(25, bsnNode.childCount)
+        assertTrue(bsnNode.children.isEmpty())
 
         val batch1 = AnalyticsEngine.computeHierarchyChildren(
             dashboard.hierarchyIndex,
-            courseNode.id,
+            bsnNode.id,
             0,
             AnalyticsEngine.HIERARCHY_BATCH_SIZE
         )
         assertEquals(10, batch1.items.size)
         assertEquals(25, batch1.totalCount)
         assertTrue(batch1.hasMore)
-        // Pinned 25th deck sorts first
-        assertEquals("Respiratory Unit 25", batch1.items.first().name)
+        assertEquals("Nursing Course 25", batch1.items.first().name)
+        assertEquals(HierarchyLevel.COURSE, batch1.items.first().level)
         assertTrue(batch1.items.first().isPinned)
 
         val batch2 = AnalyticsEngine.computeHierarchyChildren(
             dashboard.hierarchyIndex,
-            courseNode.id,
+            bsnNode.id,
             10,
             AnalyticsEngine.HIERARCHY_BATCH_SIZE
         )
@@ -329,40 +392,11 @@ class HierarchyCategorizerTest {
 
         val batch3 = AnalyticsEngine.computeHierarchyChildren(
             dashboard.hierarchyIndex,
-            courseNode.id,
+            bsnNode.id,
             20,
             AnalyticsEngine.HIERARCHY_BATCH_SIZE
         )
         assertEquals(5, batch3.items.size)
         assertFalse(batch3.hasMore)
-    }
-
-    @Test
-    fun `setting root deck to Program strictly cascades Course, Major Topic, Subtopic, and Specific Learning Area to all subdecks`() {
-        val root = DeckEntity(id = "d_root", title = "Nursing Board Prep", isMainDeck = true)
-        val childCourse1 = DeckEntity(id = "d_c1", title = "Asthma", parentDeckId = "d_root", isMainDeck = true)
-        val childCourse2 = DeckEntity(id = "d_c2", title = "Medications", parentDeckId = "d_root")
-        val majorTopic = DeckEntity(id = "d_mt", title = "Unit 1", parentDeckId = "d_c1", isMainDeck = true)
-        val subtopic = DeckEntity(id = "d_st", title = "Pathophysiology", parentDeckId = "d_mt", isMainDeck = true)
-        val learningArea = DeckEntity(id = "d_sla", title = "Clinical Drills", parentDeckId = "d_st")
-        val decks = listOf(root, childCourse1, childCourse2, majorTopic, subtopic, learningArea)
-
-        val initial = HierarchyCategorizer.reconcileMetadata(decks, emptyList(), emptyList(), null)
-        val updated = HierarchyCategorizer.setManualDeckCategorization(
-            existing = initial,
-            decks = decks,
-            cards = emptyList(),
-            categories = emptyList(),
-            deckId = "d_root",
-            assignedLevel = HierarchyLevel.PROGRAM,
-            customNodeNames = mapOf(HierarchyLevel.PROGRAM to "Nursing Board Prep")
-        )
-
-        assertEquals(HierarchyLevel.PROGRAM, HierarchyCategorizer.getAssignedLevel(updated.records["d_root"]))
-        assertEquals(HierarchyLevel.COURSE, HierarchyCategorizer.getAssignedLevel(updated.records["d_c1"]))
-        assertEquals(HierarchyLevel.COURSE, HierarchyCategorizer.getAssignedLevel(updated.records["d_c2"]))
-        assertEquals(HierarchyLevel.MAJOR_TOPIC, HierarchyCategorizer.getAssignedLevel(updated.records["d_mt"]))
-        assertEquals(HierarchyLevel.SUBTOPIC, HierarchyCategorizer.getAssignedLevel(updated.records["d_st"]))
-        assertEquals(HierarchyLevel.SPECIFIC_LEARNING_AREA, HierarchyCategorizer.getAssignedLevel(updated.records["d_sla"]))
     }
 }

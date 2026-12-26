@@ -1,14 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import {
-  BarChart3,
   Check,
   CheckSquare,
   Download,
+  Folder,
   FolderInput,
   FolderPlus,
   Pin,
   Plus,
   Search,
+  Star,
   Trash2,
   Upload,
   X,
@@ -36,11 +37,12 @@ import { AdaptiveFitText } from './AdaptiveFitText';
 import { DeckGridTile } from './DeckGridTile';
 import {
   CategorizeDeckModal,
+  CreateCategoryModal,
   DeleteDecksConfirmModal,
   EditDeckModal,
   MoveDecksModal,
 } from './DeckModals';
-import { RushBrandIcon, RushExportIconBadge } from './RushSurface';
+import { RushBrandIcon } from './RushSurface';
 import { StudyHeatmap } from './StudyHeatmap';
 
 function ChangesZipDownloadBanner() {
@@ -191,6 +193,7 @@ export function HomeView({
       categoryId: string | null;
     },
     manualHierarchy?: ManualCategorizationInput | null,
+    parentMove?: { newParentDeckId: string | null; updateParentDeck: boolean },
   ) => void;
   onConfirmDeckHierarchy?: (deckId: string) => void;
   onResetDeckHierarchy?: (deckId: string) => void;
@@ -224,10 +227,6 @@ export function HomeView({
   );
   const activeCards = useMemo(() => collection.cards.filter((c) => !c.deletedAt), [collection.cards]);
   const activeNotes = useMemo(() => collection.deckNotes.filter((n) => !n.deletedAt), [collection.deckNotes]);
-  const dueCount = useMemo(
-    () => activeCards.filter((c) => !c.dueAt || c.dueAt <= Date.now()).length,
-    [activeCards],
-  );
 
   const statsMap = useMemo(
     () => computeHierarchicalDeckStats(activeDecks, activeCards, collection.categories),
@@ -258,126 +257,99 @@ export function HomeView({
     setSelectedIds(new Set());
   };
 
+  const favoriteDecks = useMemo(
+    () =>
+      activeDecks
+        .filter((d) => d.isFavorite)
+        .sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)) || a.title.localeCompare(b.title)),
+    [activeDecks],
+  );
+
   return (
-    <div className="px-4 sm:px-6 py-6 max-w-5xl mx-auto space-y-5 pb-24">
-      {/* Header row */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <RushBrandIcon themeKey={collection.settings.themeKey} size={42} />
-          <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight leading-tight">RUSH</h1>
-            <p className="text-xs sm:text-sm tabular-nums truncate" style={{ color: 'var(--rush-on-muted)' }}>
-              {activeDecks.length} decks · {activeCards.length} cards · {activeNotes.length} notes · {dueCount} due
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {topLevelDecks.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                if (isSelectionMode) exitSelectionMode();
-                else setIsSelectionMode(true);
-              }}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-xl text-xs sm:text-sm font-medium border whitespace-nowrap transition-colors"
-              style={{
-                backgroundColor: isSelectionMode ? 'var(--rush-primary-container)' : 'var(--rush-surface)',
-                color: isSelectionMode ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
-                borderColor: isSelectionMode ? 'var(--rush-primary)' : 'var(--rush-border)',
-              }}
-            >
-              <CheckSquare className="w-4 h-4" />
-              <span>{isSelectionMode ? 'Done' : 'Select'}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onCreateDeck}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 sm:px-4 rounded-xl text-sm font-semibold whitespace-nowrap shrink-0 transition-opacity hover:opacity-90"
-            style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
-          >
-            <Plus className="w-4 h-4" />
-            <span className="hidden sm:inline">New Deck</span>
-            <span className="sm:hidden">New</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 1. Study Activity Heatmap positioned cleanly above quick actions and deck grid */}
+    <div className="px-4 py-4 sm:px-6 sm:py-5 max-w-5xl mx-auto space-y-4 pb-16">
+      {/* 1. Study Activity Heatmap (tap title to open Stats, matching Android HomeScreen) */}
       <StudyHeatmap
         reviewHistory={collection.reviewHistory}
         totalCardsInCollection={activeCards.length}
+        onTitleClick={() => onNavigate('statistics')}
       />
 
-      {/* Quick actions — uniform fixed-height boxes with adaptive text */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      {/* 2. Favorites horizontal strip (only shown when favorites exist, matching Android HomeScreen) */}
+      {favoriteDecks.length > 0 && (
+        <section className="rounded-[18px] p-3.5 rush-card space-y-2.5">
+          <div className="flex items-center gap-1.5">
+            <Star className="w-4 h-4 fill-current" style={{ color: 'var(--rush-primary)' }} />
+            <h2 className="text-sm font-bold tracking-tight">Favorites</h2>
+          </div>
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            {favoriteDecks.map((fav) => {
+              const stat = statsMap.get(fav.id);
+              const suffix =
+                fav.isMainDeck || (stat?.subdeckCount ?? 0) > 0
+                  ? `${stat?.subdeckCount ?? 0} subdecks`
+                  : `${stat?.totalCards ?? 0} cards`;
+              return (
+                <button
+                  key={fav.id}
+                  type="button"
+                  onClick={() => onOpenDeck(fav.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 rush-gloss-btn hover:opacity-90 transition-opacity"
+                >
+                  {fav.isMainDeck ? (
+                    <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--rush-primary)' }} />
+                  ) : (
+                    <Star className="w-3.5 h-3.5 shrink-0 fill-current" style={{ color: 'var(--rush-primary)' }} />
+                  )}
+                  <span>
+                    {fav.title} ({suffix})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 3. Android 3-Button Action Row: Import | Create | Export */}
+      <div className="grid grid-cols-3 gap-2.5">
         <button
           type="button"
-          onClick={() => onNavigate('statistics')}
-          data-testid="home-quick-statistics"
-          className="rounded-xl px-3.5 py-2.5 h-[64px] rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform min-w-0"
+          onClick={() => onNavigate('import')}
+          className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-[14px] text-xs sm:text-sm font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+          style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
         >
-          <div
-            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-            style={{ backgroundColor: 'var(--rush-primary-container)', color: 'var(--rush-on-primary-container)' }}
-          >
-            <BarChart3 className="w-3.5 h-3.5" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <AdaptiveFitText text="Statistics & Mastery" maxFontSize={13} minFontSize={10.5} maxLines={1} className="font-semibold" />
-            <AdaptiveFitText text="Overview & drill-down" maxFontSize={11} minFontSize={9.5} maxLines={1} style={{ color: 'var(--rush-on-muted)' }} />
-          </div>
+          <Download className="w-4 h-4 shrink-0" />
+          <span>Import</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onCreateDeck}
+          data-testid="home-create-deck-btn"
+          className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-[14px] text-xs sm:text-sm font-semibold whitespace-nowrap transition-opacity hover:opacity-90 rush-gloss-btn"
+        >
+          <Plus className="w-4 h-4 shrink-0" />
+          <span>Create</span>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('export')}
-          className="rounded-xl px-3.5 py-2.5 h-[64px] rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform min-w-0"
+          className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-[14px] text-xs sm:text-sm font-semibold whitespace-nowrap border transition-opacity hover:opacity-85"
+          style={{
+            borderColor: 'var(--rush-border-strong)',
+            color: 'var(--rush-on-bg)',
+            backgroundColor: 'transparent',
+          }}
         >
-          <RushExportIconBadge size={28} label="Export icon" />
-          <div className="min-w-0 flex-1">
-            <AdaptiveFitText text="Export Backup" maxFontSize={13} minFontSize={10.5} maxLines={1} className="font-semibold" />
-            <AdaptiveFitText text=".rush & .apkg formats" maxFontSize={11} minFontSize={9.5} maxLines={1} style={{ color: 'var(--rush-on-muted)' }} />
-          </div>
-          <Download className="w-4 h-4 shrink-0 opacity-60 hidden sm:block" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('import')}
-          className="rounded-xl px-3.5 py-2.5 h-[64px] rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform min-w-0"
-        >
-          <RushExportIconBadge size={28} label="Import icon" />
-          <div className="min-w-0 flex-1">
-            <AdaptiveFitText text="Import Archive" maxFontSize={13} minFontSize={10.5} maxLines={1} className="font-semibold" />
-            <AdaptiveFitText text="Restore & validate backups" maxFontSize={11} minFontSize={9.5} maxLines={1} style={{ color: 'var(--rush-on-muted)' }} />
-          </div>
-          <Upload className="w-4 h-4 shrink-0 opacity-60 hidden sm:block" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('search')}
-          className="rounded-xl px-3.5 py-2.5 h-[64px] rush-card text-left flex items-center gap-3 hover:-translate-y-[1px] transition-transform min-w-0"
-        >
-          <div
-            className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0"
-            style={{ backgroundColor: 'var(--rush-surface-2)', color: 'var(--rush-primary)' }}
-          >
-            <Search className="w-3.5 h-3.5" />
-          </div>
-          <div className="min-w-0 flex-1">
-            <AdaptiveFitText text="Search Library" maxFontSize={13} minFontSize={10.5} maxLines={1} className="font-semibold" />
-            <AdaptiveFitText text="Decks, cards & notes" maxFontSize={11} minFontSize={9.5} maxLines={1} style={{ color: 'var(--rush-on-muted)' }} />
-          </div>
+          <Upload className="w-4 h-4 shrink-0" />
+          <span>Export</span>
         </button>
       </div>
 
       {/* Multi-selection action bar */}
       {isSelectionMode && (
-        <div className="rounded-2xl px-4 py-2.5 rush-card flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-[18px] px-4 py-2.5 rush-card flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs sm:text-sm font-semibold tabular-nums">
             {selectedIds.size} deck{selectedIds.size === 1 ? '' : 's'} selected
           </span>
@@ -386,8 +358,7 @@ export function HomeView({
               type="button"
               disabled={selectedIds.size === 0}
               onClick={() => setMovingIds(Array.from(selectedIds))}
-              className="px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45"
-              style={{ backgroundColor: 'var(--rush-surface-2)' }}
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 rush-gloss-btn"
             >
               <FolderInput className="w-3.5 h-3.5" />
               <span>Move</span>
@@ -396,7 +367,7 @@ export function HomeView({
               type="button"
               disabled={selectedIds.size === 0}
               onClick={() => setDeletingIds(Array.from(selectedIds))}
-              className="px-3 py-1.5 rounded-xl text-xs font-semibold text-red-500 inline-flex items-center gap-1.5 bg-red-500/10 disabled:opacity-45"
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold text-red-400 inline-flex items-center gap-1.5 bg-red-500/15 disabled:opacity-45"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Delete</span>
@@ -413,19 +384,33 @@ export function HomeView({
         </div>
       )}
 
-      {/* 2. Standardized Uniform Deck Grid */}
+      {/* 4. Decks Section — exact 2-column glossy grid matching Android phone */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold tracking-tight">Your Decks</h2>
-          <span className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-            {topLevelDecks.length} top-level
-          </span>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-base font-bold tracking-tight">Decks</h2>
+          {topLevelDecks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isSelectionMode) exitSelectionMode();
+                else setIsSelectionMode(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-opacity hover:opacity-85"
+              style={{
+                color: isSelectionMode ? 'var(--rush-primary)' : 'var(--rush-on-muted)',
+              }}
+            >
+              <CheckSquare className="w-3.5 h-3.5" />
+              <span>{isSelectionMode ? 'Done' : 'Select'}</span>
+            </button>
+          )}
         </div>
 
         {topLevelDecks.length === 0 ? (
-          <div className="rounded-2xl p-10 text-center rush-card space-y-3">
-            <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }}>
-              No decks yet. Create your first deck or import a .rush / .apkg backup.
+          <div className="rounded-[18px] p-8 text-center rush-card space-y-3">
+            <p className="text-sm font-semibold">No decks yet</p>
+            <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
+              Create your first deck or import a .rush / .apkg archive.
             </p>
             <button
               type="button"
@@ -439,7 +424,7 @@ export function HomeView({
         ) : (
           <div
             data-testid="home-decks-grid"
-            className="grid grid-cols-2 gap-3 sm:gap-4"
+            className="grid grid-cols-2 gap-3"
           >
             {topLevelDecks.map((deck) => {
               const item = statsMap.get(deck.id);
@@ -469,9 +454,6 @@ export function HomeView({
         )}
       </section>
 
-      {/* Update package download banner kept below main study workspace */}
-      <ChangesZipDownloadBanner />
-
       {editingDeck && (
         <EditDeckModal
           deck={editingDeck}
@@ -483,13 +465,15 @@ export function HomeView({
       {categorizingDeck && (
         <CategorizeDeckModal
           deck={categorizingDeck}
+          allDecks={collection.decks}
           categories={collection.categories}
           categorizationRecord={
             collection.categorizationMetadata?.records[categorizingDeck.id] ?? null
           }
+          allCategorizationRecords={collection.categorizationMetadata?.records}
           onCreateCategory={onCreateCategoryQuick}
-          onApply={(assignment, manualHierarchy) =>
-            onCategorizeDeck(categorizingDeck.id, assignment, manualHierarchy)
+          onApply={(assignment, manualHierarchy, parentMove) =>
+            onCategorizeDeck(categorizingDeck.id, assignment, manualHierarchy, parentMove)
           }
           onConfirmAuto={
             onConfirmDeckHierarchy
@@ -562,12 +546,10 @@ export function CategoriesView({
   onToggleFavoriteDeck: (deckId: string) => void;
   onTogglePinDeck?: (deckId: string) => void;
 }) {
-  const [name, setName] = useState('');
   const [activeSection, setActiveSection] = useState<PrimaryCategorySection>('PROGRAM');
-  const [level, setLevel] = useState<PrimaryCategorySection>('PROGRAM');
-  const [parentId, setParentId] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [showCreateCategory, setShowCreateCategory] = useState(false);
 
   const hierarchyMetadata = useMemo(
     () => collection.categorizationMetadata ?? reconcileCategorizationMetadata(collection),
@@ -625,14 +607,6 @@ export function CategoriesView({
     }
     return { PROGRAM: programs, COURSE: courses, TOPIC: topics };
   }, [active]);
-
-  const parentOptions = useMemo(() => {
-    if (level === 'PROGRAM') return [];
-    if (level === 'COURSE') {
-      return active.filter((c) => normalizeCategoryLevel(c.level) === 'PROGRAM');
-    }
-    return active.filter((c) => normalizeCategoryLevel(c.level) === 'COURSE');
-  }, [active, level]);
 
   const sectionCategories = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -704,34 +678,35 @@ export function CategoriesView({
     );
   }, [selectedCategory, activeDecks]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = name.trim();
-    if (!clean) return;
-    const duplicate = active.some(
-      (c) =>
-        normalizeCategoryLevel(c.level) === level &&
-        (c.parentCategoryId ?? null) === (level === 'PROGRAM' ? null : parentId || null) &&
-        c.name.trim().toLowerCase() === clean.toLowerCase(),
-    );
-    if (duplicate) return;
+  const handleCreateCategory = (
+    cleanName: string,
+    resolvedLevel: CategoryLevel,
+    resolvedParentId: string | null,
+  ): CategoryEntity => {
     const now = Date.now();
-    onAddCategory({
+    const cat: CategoryEntity = {
       id: createUuid(),
-      name: clean,
-      parentCategoryId: level === 'PROGRAM' ? null : parentId || null,
-      level,
+      name: cleanName,
+      parentCategoryId: resolvedLevel === 'PROGRAM' ? null : resolvedParentId,
+      level: resolvedLevel,
       description: '',
-      colorHex: level === 'PROGRAM' ? '#7C4DFF' : level === 'COURSE' ? '#A53860' : '#0F766E',
+      colorHex:
+        resolvedLevel === 'PROGRAM'
+          ? '#818cf8'
+          : resolvedLevel === 'COURSE'
+            ? '#34d399'
+            : '#38bdf8',
       sortOrder: active.length,
       isPinned: false,
       createdAt: now,
       updatedAt: now,
       deletedAt: null,
-    });
-    setName('');
-    setParentId('');
-    setActiveSection(level);
+    };
+    onAddCategory(cat);
+    if (resolvedLevel === 'PROGRAM' || resolvedLevel === 'COURSE' || resolvedLevel === 'TOPIC') {
+      setActiveSection(resolvedLevel);
+    }
+    return cat;
   };
 
   const renderCategoryRow = (cat: CategoryEntity) => {
@@ -821,14 +796,27 @@ export function CategoriesView({
 
   return (
     <div className="px-4 sm:px-6 py-6 max-w-5xl mx-auto space-y-5 pb-24">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-bold tracking-tight">Categories</h1>
-        <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }}>
-          Browse Programs, Courses, and Topics. Automatically detected categories sync directly here and persist in .rush exports.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <h1 className="text-2xl font-bold tracking-tight">Categories</h1>
+          <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }}>
+            Browse Programs, Courses, and Topics. Hierarchy levels are assigned automatically from parent-child relationships.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          data-testid="categories-create-btn"
+          onClick={() => setShowCreateCategory(true)}
+          className="min-h-[40px] inline-flex items-center gap-1.5 px-4 rounded-xl text-sm font-semibold shrink-0 hover:opacity-90 transition-opacity"
+          style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
+        >
+          <FolderPlus className="w-4 h-4" />
+          <span>Create Category</span>
+        </button>
       </div>
 
-      {/* Primary 3-Section Tabs: Programs (default), Courses, Topics */}
+      {/* Primary 3-Section Tabs: Programs (default), Courses, Topics + Search-Only Filter */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div
           className="inline-flex items-center gap-1.5 p-1 rounded-2xl border"
@@ -853,8 +841,6 @@ export function CategoriesView({
                 data-testid={`categories-tab-${tab.id.toLowerCase()}`}
                 onClick={() => {
                   setActiveSection(tab.id);
-                  setLevel(tab.id);
-                  setParentId('');
                   setSelectedCategoryId(null);
                 }}
                 className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors inline-flex items-center gap-1.5"
@@ -880,62 +866,6 @@ export function CategoriesView({
           style={{ borderColor: 'var(--rush-border)' }}
         />
       </div>
-
-      {/* Quick Create Form */}
-      <form onSubmit={handleSubmit} className="rounded-2xl p-4 rush-card flex flex-wrap gap-2.5">
-        <select
-          value={level}
-          onChange={(e) => {
-            setLevel(e.target.value as PrimaryCategorySection);
-            setParentId('');
-          }}
-          aria-label="Category level"
-          className="px-3 py-2 rounded-xl border bg-transparent text-sm outline-none"
-          style={{ borderColor: 'var(--rush-border)' }}
-        >
-          <option value="PROGRAM">Program</option>
-          <option value="COURSE">Course</option>
-          <option value="TOPIC">Topic</option>
-        </select>
-
-        <input
-          type="text"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={`New ${LEVEL_BADGE_LABEL[level].toLowerCase()} name...`}
-          aria-label="New category name"
-          className="flex-1 min-w-[180px] px-3.5 py-2 rounded-xl border bg-transparent text-sm outline-none"
-          style={{ borderColor: 'var(--rush-border)' }}
-        />
-
-        {parentOptions.length > 0 && (
-          <select
-            value={parentId}
-            onChange={(e) => setParentId(e.target.value)}
-            aria-label="Parent category"
-            className="px-3 py-2 rounded-xl border bg-transparent text-sm outline-none"
-            style={{ borderColor: 'var(--rush-border)' }}
-          >
-            <option value="">
-              {level === 'COURSE' ? 'No parent program' : 'No parent course'}
-            </option>
-            {parentOptions.map((c) => (
-              <option key={c.id} value={c.id}>
-                Under {c.name}
-              </option>
-            ))}
-          </select>
-        )}
-
-        <button
-          type="submit"
-          className="min-h-[40px] inline-flex items-center gap-1.5 px-4 rounded-xl text-sm font-semibold"
-          style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
-        >
-          <FolderPlus className="w-4 h-4" />
-          <span>Add</span>
-        </button>
-      </form>
 
       {/* Active Section List */}
       {activeSection === 'TOPIC' ? (
@@ -1021,6 +951,13 @@ export function CategoriesView({
             </div>
           )}
         </section>
+      )}
+      {showCreateCategory && (
+        <CreateCategoryModal
+          categories={collection.categories}
+          onCreate={handleCreateCategory}
+          onClose={() => setShowCreateCategory(false)}
+        />
       )}
     </div>
   );
@@ -1230,6 +1167,9 @@ export function SettingsView({
           })}
         </div>
       </section>
+
+      {/* Android build/update ZIP packages live cleanly inside Settings */}
+      <ChangesZipDownloadBanner />
     </div>
   );
 }

@@ -783,7 +783,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         courseCategoryId: String?,
         topicCategoryId: String?,
         manualAssignedLevel: HierarchyLevel? = null,
-        customNodeNames: Map<HierarchyLevel, String> = emptyMap()
+        customNodeNames: Map<HierarchyLevel, String> = emptyMap(),
+        newParentDeckId: String? = null,
+        updateParentDeck: Boolean = false
     ) {
         viewModelScope.launch {
             val before = repo.getDeckById(deckId)
@@ -793,7 +795,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 courseCategoryId = courseCategoryId,
                 topicCategoryId = topicCategoryId,
                 manualAssignedLevel = manualAssignedLevel,
-                customNodeNames = customNodeNames
+                customNodeNames = customNodeNames,
+                newParentDeckId = newParentDeckId,
+                updateParentDeck = updateParentDeck
             )
             _categorizationMetadata.value = updated
             analyticsDirty = true
@@ -813,7 +817,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             if (_analyticsDashboard.value != null) {
                 refreshAnalyticsDashboardIfNeeded(force = true)
             }
-            _statusMessage.value = "Category & hierarchy updated"
+            _statusMessage.value = "Category updated"
         }
     }
 
