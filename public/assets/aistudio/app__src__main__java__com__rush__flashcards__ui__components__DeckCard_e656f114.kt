@@ -30,8 +30,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,9 +42,9 @@ import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 
 /**
- * Automatically reduces font size in fine steps when text overflows its container
- * or [maxLines] budget, keeping shorter text at [maxFontSize] and preventing
- * clipping, ellipsis truncation, or uneven box heights across grid tiles and metric cards.
+ * Automatically reduces font size in a single layout pass via [rememberTextMeasurer] binary search
+ * when text overflows its container or [maxLines] budget. Avoids multi-frame onTextLayout
+ * recomposition loops so large screens and 10k+ card libraries never stall the UI thread.
  */
 @Composable
 fun AdaptiveFitText(
@@ -57,20 +59,13 @@ fun AdaptiveFitText(
     modifier: Modifier = Modifier
 ) {
     val safeMin = minFontSize.value.coerceAtMost(maxFontSize.value)
-    BoxWithConstraints(modifier = modifier) {
-        val widthKey = maxWidth
-        var currentSizeSp by remember(text, widthKey, maxFontSize, safeMin, maxLines) {
-            mutableFloatStateOf(maxFontSize.value)
-        }
-        var readyToDraw by remember(text, widthKey, maxFontSize, safeMin, maxLines) {
-            mutableStateOf(false)
-        }
-
+    // Fast path: very short strings or fixed-size labels skip BoxWithConstraints subcomposition completely
+    if (text.isEmpty() || maxFontSize.value <= safeMin + 0.1f || (text.length <= 10 && maxLines == 1)) {
         Text(
             text = text,
             style = style.copy(
-                fontSize = currentSizeSp.sp,
-                lineHeight = (currentSizeSp * 1.22f).sp
+                fontSize = maxFontSize,
+                lineHeight = (maxFontSize.value * 1.22f).sp
             ),
             fontWeight = fontWeight,
             color = color,
@@ -78,26 +73,76 @@ fun AdaptiveFitText(
             maxLines = maxLines,
             softWrap = maxLines > 1,
             overflow = TextOverflow.Ellipsis,
-            onTextLayout = { result ->
-                val lastLineEllipsized = result.lineCount > 0 && result.isLineEllipsized(result.lineCount - 1)
-                val overflows = result.hasVisualOverflow ||
-                    result.didOverflowHeight ||
-                    result.didOverflowWidth ||
-                    lastLineEllipsized
-                if (overflows && currentSizeSp > safeMin + 0.05f) {
-                    val step = if (currentSizeSp - safeMin > 4f) 0.75f else 0.5f
-                    currentSizeSp = (currentSizeSp - step).coerceAtLeast(safeMin)
+            modifier = modifier
+        )
+        return
+    }
+
+    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
+    val baseStyle = remember(style, fontWeight, textAlign) {
+        style.copy(
+            fontWeight = fontWeight ?: style.fontWeight,
+            textAlign = textAlign ?: style.textAlign
+        )
+    }
+
+    BoxWithConstraints(modifier = modifier) {
+        val maxWidthPx = constraints.maxWidth
+        val fittedSizeSp = remember(text, maxWidthPx, maxFontSize.value, safeMin, maxLines, baseStyle) {
+            if (maxWidthPx <= 0 || maxWidthPx == Constraints.Infinity) {
+                maxFontSize.value
+            } else {
+                val measureConstraints = Constraints(maxWidth = maxWidthPx)
+                fun fits(sizeSp: Float): Boolean {
+                    val result = textMeasurer.measure(
+                        text = text,
+                        style = baseStyle.copy(
+                            fontSize = sizeSp.sp,
+                            lineHeight = (sizeSp * 1.22f).sp
+                        ),
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = maxLines > 1,
+                        maxLines = maxLines,
+                        constraints = measureConstraints
+                    )
+                    val lastLineEllipsized = result.lineCount > 0 && result.isLineEllipsized(result.lineCount - 1)
+                    return !result.hasVisualOverflow &&
+                        !result.didOverflowHeight &&
+                        !result.didOverflowWidth &&
+                        !lastLineEllipsized
+                }
+
+                if (fits(maxFontSize.value)) {
+                    maxFontSize.value
                 } else {
-                    readyToDraw = true
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .drawWithContent {
-                    if (readyToDraw || currentSizeSp <= safeMin + 0.05f) {
-                        drawContent()
+                    var low = safeMin
+                    var high = maxFontSize.value
+                    var best = safeMin
+                    repeat(5) {
+                        val mid = (low + high) * 0.5f
+                        if (fits(mid)) {
+                            best = mid
+                            low = mid
+                        } else {
+                            high = mid
+                        }
                     }
+                    best
                 }
+            }
+        }
+
+        Text(
+            text = text,
+            style = baseStyle.copy(
+                fontSize = fittedSizeSp.sp,
+                lineHeight = (fittedSizeSp * 1.22f).sp
+            ),
+            color = color,
+            maxLines = maxLines,
+            softWrap = maxLines > 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
         )
     }
 }

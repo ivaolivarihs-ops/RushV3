@@ -269,112 +269,203 @@ class RushRepository(
         return result.groupBy { it.cardId }
     }
 
-    suspend fun loadReconciledCategorizationMetadata(): HierarchicalCategorizationMetadataDto = withContext(Dispatchers.Default) {
-        val decks = deckDao.getAllOnce()
-        val cards = cardDao.getAllOnce()
-        val categories = categoryDao.getAllOnce()
-        val storedRaw = settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
-        val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
-        val reconciled = HierarchyCategorizer.reconcileMetadata(
-            decks = decks,
-            cards = cards,
-            categories = categories,
-            existing = stored
-        )
-        val encoded = HierarchyCategorizer.encodeMetadata(reconciled)
-        if (stored == null || stored.records.keys != reconciled.records.keys) {
-            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
+    suspend fun loadReconciledCategorizationMetadata(): HierarchicalCategorizationMetadataDto {
+        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+            Triple(
+                deckDao.getAllOnce(),
+                categoryDao.getAllOnce(),
+                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+            )
         }
-        reconciled
+        val (reconciled, shouldPersist) = withContext(Dispatchers.Default) {
+            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
+            val next = HierarchyCategorizer.reconcileMetadata(
+                decks = decks,
+                cards = emptyList(),
+                categories = categories,
+                existing = stored
+            )
+            val changed = stored == null ||
+                stored.records.keys != next.records.keys ||
+                stored.records.any { (id, prevRec) ->
+                    val nextRec = next.records[id]
+                    nextRec == null ||
+                        prevRec.source != nextRec.source ||
+                        prevRec.assignedLevel != nextRec.assignedLevel ||
+                        prevRec.hierarchy != nextRec.hierarchy
+                }
+            next to changed
+        }
+        if (shouldPersist) {
+            val encoded = withContext(Dispatchers.Default) { HierarchyCategorizer.encodeMetadata(reconciled) }
+            withContext(Dispatchers.IO) {
+                settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
+            }
+        }
+        return reconciled
     }
 
-    suspend fun confirmDeckHierarchy(deckId: String): HierarchicalCategorizationMetadataDto = withContext(Dispatchers.Default) {
-        val decks = deckDao.getAllOnce()
-        val cards = cardDao.getAllOnce()
-        val categories = categoryDao.getAllOnce()
-        val stored = HierarchyCategorizer.decodeMetadata(settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY))
-        val updated = HierarchyCategorizer.confirmDeckCategorization(
-            existing = stored,
-            decks = decks,
-            cards = cards,
-            categories = categories,
-            deckId = deckId
-        )
-        settingsDao.set(
-            AppSettingsEntity(
-                HierarchyCategorizer.SETTINGS_METADATA_KEY,
-                HierarchyCategorizer.encodeMetadata(updated)
+    suspend fun confirmDeckHierarchy(deckId: String): HierarchicalCategorizationMetadataDto {
+        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+            Triple(
+                deckDao.getAllOnce(),
+                categoryDao.getAllOnce(),
+                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
             )
-        )
-        updated
+        }
+        val (updated, encoded) = withContext(Dispatchers.Default) {
+            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
+            val next = HierarchyCategorizer.confirmDeckCategorization(
+                existing = stored,
+                decks = decks,
+                cards = emptyList(),
+                categories = categories,
+                deckId = deckId
+            )
+            next to HierarchyCategorizer.encodeMetadata(next)
+        }
+        withContext(Dispatchers.IO) {
+            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
+        }
+        notifyMutated()
+        return updated
     }
 
     suspend fun setManualDeckHierarchy(
         deckId: String,
         assignedLevel: HierarchyLevel,
         customNodeNames: Map<HierarchyLevel, String> = emptyMap()
-    ): HierarchicalCategorizationMetadataDto = withContext(Dispatchers.Default) {
-        val decks = deckDao.getAllOnce()
-        val cards = cardDao.getAllOnce()
-        val categories = categoryDao.getAllOnce()
-        val stored = HierarchyCategorizer.decodeMetadata(settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY))
-        val updated = HierarchyCategorizer.setManualDeckCategorization(
-            existing = stored,
-            decks = decks,
-            cards = cards,
-            categories = categories,
-            deckId = deckId,
-            assignedLevel = assignedLevel,
-            customNodeNames = customNodeNames
-        )
-        settingsDao.set(
-            AppSettingsEntity(
-                HierarchyCategorizer.SETTINGS_METADATA_KEY,
-                HierarchyCategorizer.encodeMetadata(updated)
+    ): HierarchicalCategorizationMetadataDto {
+        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+            Triple(
+                deckDao.getAllOnce(),
+                categoryDao.getAllOnce(),
+                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
             )
-        )
-        updated
+        }
+        val (updated, encoded) = withContext(Dispatchers.Default) {
+            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
+            val next = HierarchyCategorizer.setManualDeckCategorization(
+                existing = stored,
+                decks = decks,
+                cards = emptyList(),
+                categories = categories,
+                deckId = deckId,
+                assignedLevel = assignedLevel,
+                customNodeNames = customNodeNames
+            )
+            next to HierarchyCategorizer.encodeMetadata(next)
+        }
+        withContext(Dispatchers.IO) {
+            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
+        }
+        notifyMutated()
+        return updated
     }
 
-    suspend fun resetDeckHierarchyToAuto(deckId: String): HierarchicalCategorizationMetadataDto = withContext(Dispatchers.Default) {
-        val decks = deckDao.getAllOnce()
-        val cards = cardDao.getAllOnce()
-        val categories = categoryDao.getAllOnce()
-        val stored = HierarchyCategorizer.decodeMetadata(settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY))
-        val updated = HierarchyCategorizer.resetDeckCategorizationToAuto(
-            existing = stored,
-            decks = decks,
-            cards = cards,
-            categories = categories,
-            deckId = deckId
-        )
-        settingsDao.set(
-            AppSettingsEntity(
-                HierarchyCategorizer.SETTINGS_METADATA_KEY,
-                HierarchyCategorizer.encodeMetadata(updated)
+    suspend fun updateDeckCategoryAndHierarchy(
+        deckId: String,
+        programCategoryId: String?,
+        courseCategoryId: String?,
+        topicCategoryId: String?,
+        manualAssignedLevel: HierarchyLevel? = null,
+        customNodeNames: Map<HierarchyLevel, String> = emptyMap()
+    ): HierarchicalCategorizationMetadataDto {
+        val legacyCategoryId = topicCategoryId ?: courseCategoryId ?: programCategoryId
+        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+            deckDao.assignAcademicCategorization(
+                id = deckId,
+                categoryId = legacyCategoryId,
+                programCategoryId = programCategoryId,
+                courseCategoryId = courseCategoryId,
+                topicCategoryId = topicCategoryId
             )
-        )
-        updated
+            Triple(
+                deckDao.getAllOnce(),
+                categoryDao.getAllOnce(),
+                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+            )
+        }
+        val (updated, encoded) = withContext(Dispatchers.Default) {
+            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
+            val next = if (manualAssignedLevel != null) {
+                HierarchyCategorizer.setManualDeckCategorization(
+                    existing = stored,
+                    decks = decks,
+                    cards = emptyList(),
+                    categories = categories,
+                    deckId = deckId,
+                    assignedLevel = manualAssignedLevel,
+                    customNodeNames = customNodeNames
+                )
+            } else {
+                // Re-evaluate this deck so newly assigned valid categories are automatically confirmed
+                val cleared = stored?.copy(records = stored.records - deckId)
+                HierarchyCategorizer.reconcileMetadata(
+                    decks = decks,
+                    cards = emptyList(),
+                    categories = categories,
+                    existing = cleared
+                )
+            }
+            next to HierarchyCategorizer.encodeMetadata(next)
+        }
+        withContext(Dispatchers.IO) {
+            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
+        }
+        notifyMutated()
+        return updated
     }
 
-    suspend fun redetectUnconfirmedHierarchies(): HierarchicalCategorizationMetadataDto = withContext(Dispatchers.Default) {
-        val decks = deckDao.getAllOnce()
-        val cards = cardDao.getAllOnce()
-        val categories = categoryDao.getAllOnce()
-        val stored = HierarchyCategorizer.decodeMetadata(settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY))
-        val updated = HierarchyCategorizer.redetectUnconfirmed(
-            existing = stored,
-            decks = decks,
-            cards = cards,
-            categories = categories
-        )
-        settingsDao.set(
-            AppSettingsEntity(
-                HierarchyCategorizer.SETTINGS_METADATA_KEY,
-                HierarchyCategorizer.encodeMetadata(updated)
+    suspend fun resetDeckHierarchyToAuto(deckId: String): HierarchicalCategorizationMetadataDto {
+        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+            Triple(
+                deckDao.getAllOnce(),
+                categoryDao.getAllOnce(),
+                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
             )
-        )
-        updated
+        }
+        val (updated, encoded) = withContext(Dispatchers.Default) {
+            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
+            val next = HierarchyCategorizer.resetDeckCategorizationToAuto(
+                existing = stored,
+                decks = decks,
+                cards = emptyList(),
+                categories = categories,
+                deckId = deckId
+            )
+            next to HierarchyCategorizer.encodeMetadata(next)
+        }
+        withContext(Dispatchers.IO) {
+            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
+        }
+        notifyMutated()
+        return updated
+    }
+
+    suspend fun redetectUnconfirmedHierarchies(): HierarchicalCategorizationMetadataDto {
+        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+            Triple(
+                deckDao.getAllOnce(),
+                categoryDao.getAllOnce(),
+                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+            )
+        }
+        val (updated, encoded) = withContext(Dispatchers.Default) {
+            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
+            val next = HierarchyCategorizer.redetectUnconfirmed(
+                existing = stored,
+                decks = decks,
+                cards = emptyList(),
+                categories = categories
+            )
+            next to HierarchyCategorizer.encodeMetadata(next)
+        }
+        withContext(Dispatchers.IO) {
+            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
+        }
+        notifyMutated()
+        return updated
     }
 
     private suspend fun persistRestoredCategorizationInTransaction(
@@ -395,7 +486,7 @@ class RushRepository(
         )
         val reconciled = HierarchyCategorizer.reconcileMetadata(
             decks = deckDao.getAllOnce(),
-            cards = cardDao.getAllOnce(),
+            cards = emptyList(),
             categories = categoryDao.getAllOnce(),
             existing = merged
         )
@@ -407,29 +498,52 @@ class RushRepository(
         )
     }
 
-    suspend fun loadAnalyticsDashboard(): StudyAnalyticsDashboard = withContext(Dispatchers.Default) {
-        val decks = deckDao.getAllOnce()
-        val cards = cardDao.getAllOnce()
-        val history = historyDao.getAllOnce()
-        val categories = categoryDao.getAllOnce()
-        val storedRaw = settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
-        val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
-        val dashboard = AnalyticsEngine.buildDashboard(
-            decks = decks,
-            cards = cards,
-            history = history,
-            categories = categories,
-            categorizationMetadata = stored
-        )
-        if (stored == null || stored.records.keys != dashboard.categorizationMetadata.records.keys) {
-            settingsDao.set(
-                AppSettingsEntity(
-                    HierarchyCategorizer.SETTINGS_METADATA_KEY,
-                    HierarchyCategorizer.encodeMetadata(dashboard.categorizationMetadata)
-                )
-            )
+    suspend fun loadAnalyticsDashboard(): StudyAnalyticsDashboard {
+        val decks: List<DeckEntity>
+        val cards: List<CardEntity>
+        val history: List<ReviewHistoryEntity>
+        val categories: List<CategoryEntity>
+        val storedRaw: String?
+        withContext(Dispatchers.IO) {
+            decks = deckDao.getAllOnce()
+            cards = cardDao.getAllOnce()
+            history = historyDao.getAllOnce()
+            categories = categoryDao.getAllOnce()
+            storedRaw = settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
         }
-        dashboard
+        val (dashboard, encodedToPersist) = withContext(Dispatchers.Default) {
+            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
+            val built = AnalyticsEngine.buildDashboard(
+                decks = decks,
+                cards = cards,
+                history = history,
+                categories = categories,
+                categorizationMetadata = stored
+            )
+            val changed = stored == null ||
+                stored.records.keys != built.categorizationMetadata.records.keys ||
+                stored.records.any { (id, prevRec) ->
+                    val nextRec = built.categorizationMetadata.records[id]
+                    nextRec == null || prevRec.source != nextRec.source || prevRec.assignedLevel != nextRec.assignedLevel
+                }
+            val encoded = if (changed) {
+                HierarchyCategorizer.encodeMetadata(built.categorizationMetadata)
+            } else {
+                null
+            }
+            built to encoded
+        }
+        if (encodedToPersist != null) {
+            withContext(Dispatchers.IO) {
+                settingsDao.set(
+                    AppSettingsEntity(
+                        HierarchyCategorizer.SETTINGS_METADATA_KEY,
+                        encodedToPersist
+                    )
+                )
+            }
+        }
+        return dashboard
     }
 
     suspend fun loadDeckDetailAnalytics(deckId: String): DeckDetailAnalytics? = withContext(Dispatchers.Default) {

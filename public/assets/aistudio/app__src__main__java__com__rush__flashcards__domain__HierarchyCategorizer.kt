@@ -298,7 +298,30 @@ object HierarchyCategorizer {
 
     private fun sampleCardText(cards: List<CardEntity>): String {
         if (cards.isEmpty()) return ""
-        return cards.take(18).joinToString(" ") { "${it.front} ${it.back} ${it.notes}" }.lowercase()
+        val sb = StringBuilder(512)
+        val limit = cards.size.coerceAtMost(12)
+        for (i in 0 until limit) {
+            val c = cards[i]
+            if (sb.length >= 1600) break
+            sb.append(c.front.take(120)).append(' ').append(c.back.take(120)).append(' ')
+        }
+        return sb.toString().lowercase()
+    }
+
+    private fun hasValidExistingCategory(
+        deck: DeckEntity,
+        categoriesById: Map<String, CategoryEntity>
+    ): Boolean {
+        val ids = listOfNotNull(
+            deck.programCategoryId,
+            deck.courseCategoryId,
+            deck.topicCategoryId,
+            deck.categoryId
+        )
+        return ids.any { cid ->
+            val cat = categoriesById[cid]
+            cat != null && cat.deletedAt == null && cat.name.isNotBlank()
+        }
     }
 
     private fun inferDeckLevel(
@@ -312,7 +335,6 @@ object HierarchyCategorizer {
         val titleLower = deck.title.trim().lowercase()
         val descLower = deck.description.trim().lowercase()
         val combinedTitle = "$titleLower $descLower"
-        val cardText = sampleCardText(cards)
 
         val scores = mutableMapOf(
             HierarchyLevel.PROGRAM to 0.0,
@@ -455,7 +477,10 @@ object HierarchyCategorizer {
             }
         }
 
-        // 5. Card content signals (when deck has direct cards)
+        // 5. Card content signals (only when title/category signals are ambiguous to stay instant on 10k+ card decks)
+        val hasDirectSignal = (progHits + courseHits + majorHits + subHits + areaHits) > 0 ||
+            progCat != null || courseCat != null || topicCat != null
+        val cardText = if (!hasDirectSignal && cards.isNotEmpty()) sampleCardText(cards) else ""
         if (cardText.isNotBlank()) {
             val cardAreaHits = countMatches(cardText, specificAreaPatterns)
             val cardSubHits = countMatches(cardText, subtopicPatterns)
@@ -556,9 +581,25 @@ object HierarchyCategorizer {
             val parentRecord = deck.parentDeckId?.let { resolvedRecords[it] }
             val parentLevel = getAssignedLevel(parentRecord)
             val prev = existingRecords[deck.id]
-            val isLocked = prev != null && (prev.source == SOURCE_MANUAL || prev.source == SOURCE_CONFIRMED)
+            val isManual = prev != null && prev.source == SOURCE_MANUAL
+            val isConfirmed = prev != null && prev.source == SOURCE_CONFIRMED
+            val hasValidCat = hasValidExistingCategory(deck, categoriesById)
 
-            if (isLocked && prev != null) {
+            if (isManual && prev != null) {
+                val assigned = getAssignedLevel(prev) ?: HierarchyLevel.MAJOR_TOPIC
+                val mergedHierarchy = buildHierarchyMap(
+                    deck = deck,
+                    assignedLevel = assigned,
+                    parentRecord = parentRecord,
+                    categoriesById = categoriesById,
+                    explicitHierarchy = prev.hierarchy
+                )
+                resolvedRecords[deck.id] = prev.copy(
+                    assignedLevel = assigned.key,
+                    parentDeckId = deck.parentDeckId,
+                    hierarchy = mergedHierarchy
+                )
+            } else if (isConfirmed && prev != null) {
                 val assigned = getAssignedLevel(prev) ?: HierarchyLevel.MAJOR_TOPIC
                 val mergedHierarchy = buildHierarchyMap(
                     deck = deck,
@@ -590,16 +631,18 @@ object HierarchyCategorizer {
                     categoriesById = categoriesById,
                     explicitHierarchy = emptyMap()
                 )
+                // Automatically confirm decks whose existing category hierarchy is already valid
+                val autoConfirm = hasValidCat && hierarchyMap.isNotEmpty()
                 resolvedRecords[deck.id] = DeckCategorizationRecordDto(
                     deckId = deck.id,
                     assignedLevel = assigned.key,
-                    source = SOURCE_AUTO,
-                    confidence = confidence,
-                    reason = reason,
+                    source = if (autoConfirm) SOURCE_CONFIRMED else SOURCE_AUTO,
+                    confidence = if (autoConfirm) confidence.coerceAtLeast(0.88) else confidence,
+                    reason = if (autoConfirm) "Automatically confirmed from existing category" else reason,
                     parentDeckId = deck.parentDeckId,
                     hierarchy = hierarchyMap,
                     updatedAt = now,
-                    confirmedAt = null
+                    confirmedAt = if (autoConfirm) now else null
                 )
             }
         }

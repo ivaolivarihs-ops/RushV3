@@ -383,7 +383,7 @@ export function CategorizeDeckModal({
           <div className="flex items-center gap-2 min-w-0">
             <Tags className="w-5 h-5 shrink-0" style={{ color: 'var(--rush-primary)' }} />
             <div className="min-w-0">
-              <h2 className="text-lg font-bold">Categorize Deck</h2>
+              <h2 className="text-lg font-bold">Category &amp; Hierarchy</h2>
               <p className="text-xs truncate" style={{ color: 'var(--rush-on-muted)' }}>
                 {deck.title}
               </p>
@@ -394,10 +394,10 @@ export function CategorizeDeckModal({
           </button>
         </div>
 
-        {/* Automatic 5-tier Hierarchy Status Banner */}
+        {/* Unified 5-tier Hierarchy Status Summary */}
         {categorizationRecord && (
           <div
-            className="rounded-xl p-3.5 space-y-2 border"
+            className="rounded-xl p-3.5 space-y-1.5 border"
             style={{
               backgroundColor: 'var(--rush-surface-2)',
               borderColor: 'var(--rush-border)',
@@ -408,53 +408,31 @@ export function CategorizeDeckModal({
                 {categorizationRecord.source === 'MANUAL'
                   ? 'Manual Override'
                   : categorizationRecord.source === 'CONFIRMED'
-                    ? 'Confirmed Hierarchy'
-                    : `Auto-detected (${Math.round(categorizationRecord.confidence * 100)}%)`}
+                    ? 'Active Hierarchy'
+                    : 'Auto-detected'}
                 {' · '}
                 <span style={{ color: 'var(--rush-primary)' }}>
                   {HIERARCHY_LEVEL_LABELS[categorizationRecord.assignedLevel]}
                 </span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {categorizationRecord.source === 'AUTO' && onConfirmAuto && (
-                  <button
-                    type="button"
-                    data-testid="confirm-auto-hierarchy-btn"
-                    onClick={() => {
-                      onConfirmAuto();
-                      onClose();
-                    }}
-                    className="text-[11px] font-semibold hover:underline"
-                    style={{ color: 'var(--rush-primary)' }}
-                  >
-                    Confirm
-                  </button>
-                )}
-                {(categorizationRecord.isManualOverride || categorizationRecord.source === 'CONFIRMED') &&
-                  onResetAuto && (
-                    <button
-                      type="button"
-                      data-testid="reset-auto-hierarchy-btn"
-                      onClick={() => {
-                        onResetAuto();
-                        onClose();
-                      }}
-                      className="text-[11px] font-medium hover:underline"
-                      style={{ color: 'var(--rush-on-muted)' }}
-                    >
-                      Reset to Auto
-                    </button>
-                  )}
-              </div>
+              {categorizationRecord.isManualOverride && onResetAuto && (
+                <button
+                  type="button"
+                  data-testid="reset-auto-hierarchy-btn"
+                  onClick={() => {
+                    onResetAuto();
+                    onClose();
+                  }}
+                  className="text-[11px] font-medium hover:underline shrink-0"
+                  style={{ color: 'var(--rush-on-muted)' }}
+                >
+                  Reset to Auto
+                </button>
+              )}
             </div>
             {detectedPath && (
               <div className="text-xs font-medium" style={{ color: 'var(--rush-on-surface)' }}>
                 {detectedPath}
-              </div>
-            )}
-            {categorizationRecord.reason && (
-              <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
-                {categorizationRecord.reason}
               </div>
             )}
           </div>

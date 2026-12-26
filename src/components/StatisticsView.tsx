@@ -1,29 +1,24 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
+  ChevronDown,
   ChevronRight,
   FolderOpen,
   Layers,
-  Tags,
+  Pencil,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
 import {
-  HIERARCHY_LEVEL_LABELS,
   type DeckEntity,
   type RushCollection,
 } from '../types/rush';
 import {
-  DECK_MASTERY_SORT_OPTIONS,
+  HIERARCHY_BATCH_SIZE,
   buildCollectionAnalyticsReport,
-  sortDeckMasteryItems,
-  toggleSortDirection,
-  type DeckMasteryCategoryTab,
+  computeHierarchyChildrenBatch,
   type DeckMasteryOverviewItem,
-  type DeckMasterySortMode,
   type HierarchyAnalyticsNode,
+  type HierarchyChildrenBatch,
   type ScopeAnalyticsMetrics,
 } from '../utils/analyticsEngine';
 import { AdaptiveFitText } from './AdaptiveFitText';
@@ -59,6 +54,10 @@ function strengthLabel(status: ScopeAnalyticsMetrics['strengthStatus']): {
     case 'INSUFFICIENT_DATA':
       return { text: 'Not enough reviews', colorClass: 'opacity-65' };
   }
+}
+
+function slugTestId(label: string): string {
+  return label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
 function StatMetricBox({
@@ -103,143 +102,238 @@ function StatMetricBox({
   );
 }
 
-function MasteryOverviewCard({
-  item,
-  sortMode,
-  onSelect,
-}: {
-  item: DeckMasteryOverviewItem;
-  sortMode: DeckMasterySortMode;
-  onSelect: () => void;
-}) {
-  const status = strengthLabel(item.metrics.strengthStatus);
-  const isPositiveDelta = (item.metrics.improvementDeltaPercent ?? 0) > 0;
-  const isNegativeDelta = (item.metrics.improvementDeltaPercent ?? 0) < 0;
+interface HierarchyTreeRowProps {
+  node: HierarchyAnalyticsNode;
+  depth: number;
+  expandedIds: Set<string>;
+  loadedChildrenByParent: Record<string, HierarchyChildrenBatch>;
+  decksById: Map<string, DeckEntity>;
+  onToggleExpand: (node: HierarchyAnalyticsNode) => void;
+  onLoadMoreChildren: (parentId: string) => void;
+  onOpenDeck: (deckId: string) => void;
+  onCategorizeDeck: (deck: DeckEntity) => void;
+}
+
+function HierarchyTreeRow({
+  node,
+  depth,
+  expandedIds,
+  loadedChildrenByParent,
+  decksById,
+  onToggleExpand,
+  onLoadMoreChildren,
+  onOpenDeck,
+  onCategorizeDeck,
+}: HierarchyTreeRowProps) {
+  const isExpanded = expandedIds.has(node.id);
+  const canExpand = node.childCount > 0;
+  const childBatch = isExpanded ? loadedChildrenByParent[node.id] : undefined;
+  const status = strengthLabel(node.metrics.strengthStatus);
+  const deckEntity = node.deckId ? decksById.get(node.deckId) ?? null : null;
+  const indentPx = Math.min(depth, 4) * 16;
+
+  const handlePrimaryClick = () => {
+    if (canExpand) {
+      onToggleExpand(node);
+    } else if (deckEntity) {
+      onOpenDeck(deckEntity.id);
+    }
+  };
 
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      data-testid={`mastery-card-${item.id}`}
-      className="rounded-2xl p-4 rush-card h-[176px] w-full min-w-0 flex flex-col justify-between text-left transition-transform hover:-translate-y-[1px] focus:outline-none"
-    >
-      {/* Top meta row: hierarchy level + status (unboxed typography, zero static pill clutter) */}
-      <div className="flex items-center justify-between gap-2 h-4 shrink-0 min-w-0">
-        <div className="min-w-0 flex-1">
-          <AdaptiveFitText
-            text={
-              item.subtitle && item.subtitle !== item.hierarchyLevelLabel
-                ? `${item.hierarchyLevelLabel} · ${item.subtitle}`
-                : item.hierarchyLevelLabel
-            }
-            maxFontSize={11}
-            minFontSize={9.5}
-            maxLines={1}
-            className="font-medium"
-            style={{ color: 'var(--rush-on-muted)' }}
-          />
-        </div>
-        <span className={`text-[11px] font-semibold whitespace-nowrap shrink-0 ${status.colorClass}`}>
-          {status.text}
-        </span>
-      </div>
-
-      {/* Adaptive title slot */}
-      <div className="h-[46px] flex items-center min-w-0 overflow-hidden">
-        <AdaptiveFitText
-          as="h3"
-          text={item.title}
-          maxFontSize={15}
-          minFontSize={11}
-          lineHeight={1.22}
-          maxLines={2}
-          className="font-bold tracking-tight"
-        />
-      </div>
-
-      {/* Mastery progress hairline bar (clearly reflects mastery, never raw review count) */}
-      <div className="space-y-1 shrink-0">
-        <div className="flex items-center justify-between text-[11px] tabular-nums">
-          <span style={{ color: 'var(--rush-on-muted)' }}>Mastery</span>
-          <span
-            className="font-bold"
-            style={{
-              color:
-                sortMode === 'HIGHEST_MASTERY' || sortMode === 'LOWEST_MASTERY'
-                  ? 'var(--rush-primary)'
-                  : 'var(--rush-on-surface)',
-            }}
-          >
-            {item.metrics.masteryPercent}%
-          </span>
-        </div>
-        <div
-          className="h-1.5 w-full rounded-full overflow-hidden"
-          style={{ backgroundColor: 'color-mix(in srgb, var(--rush-on-surface) 12%, transparent)' }}
-        >
-          <div
-            className="h-full rounded-full transition-all"
-            style={{
-              width: `${item.metrics.masteryPercent}%`,
-              backgroundColor: 'var(--rush-primary)',
-            }}
-          />
-        </div>
-      </div>
-
-      {/* Bottom structured metric grid: Reviews / Accuracy / Improvement / Coverage */}
+    <div className="space-y-1.5">
       <div
-        className="grid grid-cols-3 gap-2 pt-2 border-t text-xs tabular-nums shrink-0"
-        style={{ borderColor: 'var(--rush-border)' }}
+        data-testid={`hierarchy-node-${slugTestId(node.label)}`}
+        style={{
+          marginLeft: `${indentPx}px`,
+          backgroundColor: depth === 0 ? 'var(--rush-surface)' : 'var(--rush-surface-2)',
+          borderColor: 'var(--rush-border)',
+        }}
+        className="rounded-xl border p-3 transition-colors"
       >
-        <div className="min-w-0">
-          <div className="text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
-            Reviews
-          </div>
-          <div
-            className="font-semibold truncate"
-            style={
-              sortMode === 'MOST_REVIEWED' || sortMode === 'LEAST_REVIEWED'
-                ? { color: 'var(--rush-primary)' }
-                : undefined
-            }
+        <div className="flex items-start justify-between gap-2.5">
+          <button
+            type="button"
+            onClick={handlePrimaryClick}
+            aria-expanded={canExpand ? isExpanded : undefined}
+            data-testid={`hierarchy-toggle-${slugTestId(node.label)}`}
+            className="flex items-start gap-2 min-w-0 flex-1 text-left group focus:outline-none"
           >
-            {item.metrics.totalReviews}
-          </div>
+            <span
+              className="mt-0.5 w-5 h-5 rounded-md inline-flex items-center justify-center shrink-0 transition-colors"
+              style={{
+                backgroundColor: canExpand
+                  ? 'color-mix(in srgb, var(--rush-primary) 12%, transparent)'
+                  : 'transparent',
+                color: canExpand ? 'var(--rush-primary)' : 'var(--rush-on-muted)',
+              }}
+            >
+              {canExpand ? (
+                isExpanded ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )
+              ) : (
+                <FolderOpen className="w-3.5 h-3.5 opacity-60" />
+              )}
+            </span>
+
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                <span className="font-semibold" style={{ color: 'var(--rush-primary)' }}>
+                  {node.levelLabel}
+                </span>
+                <span className={`font-semibold ${status.colorClass}`}>{status.text}</span>
+                {canExpand && (
+                  <span className="tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+                    · {node.childCount} {node.childCount === 1 ? 'item' : 'items'}
+                  </span>
+                )}
+              </div>
+
+              <div className="min-w-0">
+                <AdaptiveFitText
+                  as="div"
+                  text={node.label}
+                  maxFontSize={14.5}
+                  minFontSize={11.5}
+                  maxLines={2}
+                  className="font-bold leading-snug group-hover:underline"
+                />
+              </div>
+            </div>
+          </button>
+
+          {/* Compact inline Edit Category & Open Deck actions */}
+          {deckEntity && (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => onCategorizeDeck(deckEntity)}
+                aria-label={`Edit category and hierarchy for ${node.label}`}
+                title="Edit Category & Hierarchy"
+                className="w-7 h-7 rounded-lg inline-flex items-center justify-center border hover:opacity-85 transition-opacity"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface)',
+                  color: 'var(--rush-on-muted)',
+                }}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenDeck(deckEntity.id)}
+                aria-label={`Open deck ${node.label}`}
+                title="Open Deck"
+                className="h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 hover:opacity-90 transition-opacity"
+                style={{
+                  backgroundColor: 'var(--rush-primary-container)',
+                  color: 'var(--rush-on-primary-container)',
+                }}
+              >
+                <span>Open</span>
+              </button>
+            </div>
+          )}
         </div>
-        <div className="min-w-0">
-          <div className="text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
-            Accuracy
+
+        {/* Structured per-node analytics metrics strip */}
+        <div
+          className="mt-2.5 pt-2 border-t grid grid-cols-3 sm:grid-cols-6 gap-2 text-[11px] tabular-nums"
+          style={{ borderColor: 'var(--rush-border)' }}
+        >
+          <div>
+            <span className="block text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
+              Mastery
+            </span>
+            <span className="font-bold">{node.metrics.masteryPercent}%</span>
           </div>
-          <div
-            className="font-semibold truncate"
-            style={
-              sortMode === 'HIGHEST_ACCURACY' || sortMode === 'LOWEST_ACCURACY'
-                ? { color: 'var(--rush-primary)' }
-                : undefined
-            }
-          >
-            {formatPercent(item.metrics.accuracyPercent)}
+          <div>
+            <span className="block text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
+              Accuracy
+            </span>
+            <span className="font-semibold">{formatPercent(node.metrics.accuracyPercent)}</span>
           </div>
-        </div>
-        <div className="min-w-0 text-right">
-          <div className="text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
-            Improved
+          <div>
+            <span className="block text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
+              Retention
+            </span>
+            <span className="font-semibold">{formatPercent(node.metrics.retentionPercent)}</span>
           </div>
-          <div
-            className={`font-semibold truncate ${
-              isPositiveDelta
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : isNegativeDelta
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : ''
-            }`}
-          >
-            {formatDelta(item.metrics.improvementDeltaPercent)}
+          <div>
+            <span className="block text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
+              Progress
+            </span>
+            <span className="font-semibold">{node.metrics.reviewProgressPercent}%</span>
+          </div>
+          <div>
+            <span className="block text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
+              Coverage
+            </span>
+            <span className="font-semibold">
+              {node.metrics.studiedCards}/{node.metrics.totalCards}
+            </span>
+          </div>
+          <div>
+            <span className="block text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
+              Improved
+            </span>
+            <span
+              className={`font-semibold ${
+                (node.metrics.improvementDeltaPercent ?? 0) > 0
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : (node.metrics.improvementDeltaPercent ?? 0) < 0
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : ''
+              }`}
+            >
+              {formatDelta(node.metrics.improvementDeltaPercent)}
+            </span>
           </div>
         </div>
       </div>
-    </button>
+
+      {/* Lazily rendered children (strictly capped to batches of 10) */}
+      {isExpanded && childBatch && (
+        <div className="space-y-1.5">
+          {childBatch.items.map((child) => (
+            <HierarchyTreeRow
+              key={child.id}
+              node={child}
+              depth={depth + 1}
+              expandedIds={expandedIds}
+              loadedChildrenByParent={loadedChildrenByParent}
+              decksById={decksById}
+              onToggleExpand={onToggleExpand}
+              onLoadMoreChildren={onLoadMoreChildren}
+              onOpenDeck={onOpenDeck}
+              onCategorizeDeck={onCategorizeDeck}
+            />
+          ))}
+
+          {childBatch.hasMore && (
+            <div style={{ marginLeft: `${Math.min(depth + 1, 4) * 16}px` }}>
+              <button
+                type="button"
+                data-testid={`hierarchy-load-more-${slugTestId(node.label)}`}
+                onClick={() => onLoadMoreChildren(node.id)}
+                className="w-full py-2 px-3 rounded-xl border text-xs font-semibold hover:opacity-85 transition-opacity tabular-nums"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface)',
+                  color: 'var(--rush-primary)',
+                }}
+              >
+                Load {Math.min(HIERARCHY_BATCH_SIZE, childBatch.totalCount - childBatch.items.length)} more (
+                {childBatch.totalCount - childBatch.items.length} remaining)
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -248,9 +342,12 @@ export function StatisticsView({
   onOpenDeck,
   onCategorizeDeck,
 }: StatisticsViewProps) {
-  const [activeTab, setActiveTab] = useState<DeckMasteryCategoryTab>('COURSES');
-  const [sortMode, setSortMode] = useState<DeckMasterySortMode>('HIGHEST_MASTERY');
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hierarchySectionExpanded, setHierarchySectionExpanded] = useState(true);
+  const [visibleRootCount, setVisibleRootCount] = useState(HIERARCHY_BATCH_SIZE);
+  const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(() => new Set());
+  const [loadedChildrenByParent, setLoadedChildrenByParent] = useState<
+    Record<string, HierarchyChildrenBatch>
+  >({});
 
   const report = useMemo(() => buildCollectionAnalyticsReport(collection), [collection]);
   const decksById = useMemo(
@@ -262,37 +359,89 @@ export function StatisticsView({
     [collection.cards],
   );
 
-  const overviewItems = useMemo(() => {
-    const raw = activeTab === 'COURSES' ? report.coursesOverview : report.topicsOverview;
-    return sortDeckMasteryItems(raw, sortMode);
-  }, [activeTab, report.coursesOverview, report.topicsOverview, sortMode]);
+  // Refresh any currently-expanded batches whenever the collection / hierarchy index updates
+  useEffect(() => {
+    setLoadedChildrenByParent((prev) => {
+      const next: Record<string, HierarchyChildrenBatch> = {};
+      for (const parentId of expandedNodeIds) {
+        if (!report.hierarchyIndex.entriesById.has(parentId)) continue;
+        const previousCount = prev[parentId]?.items.length ?? HIERARCHY_BATCH_SIZE;
+        const batchSize = Math.max(HIERARCHY_BATCH_SIZE, previousCount);
+        next[parentId] = computeHierarchyChildrenBatch(
+          report.hierarchyIndex,
+          parentId,
+          0,
+          batchSize,
+        );
+      }
+      return next;
+    });
+  }, [report.hierarchyIndex, expandedNodeIds]);
 
-  const activeSortMeta = useMemo(
-    () => DECK_MASTERY_SORT_OPTIONS.find((opt) => opt.mode === sortMode) ?? DECK_MASTERY_SORT_OPTIONS[0],
-    [sortMode],
+  const handleToggleNode = useCallback(
+    (node: HierarchyAnalyticsNode) => {
+      setExpandedNodeIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(node.id)) {
+          next.delete(node.id);
+        } else {
+          next.add(node.id);
+          // Compute first batch of up to 10 children lazily on demand
+          setLoadedChildrenByParent((cur) => {
+            if (cur[node.id]) return cur;
+            return {
+              ...cur,
+              [node.id]: computeHierarchyChildrenBatch(
+                report.hierarchyIndex,
+                node.id,
+                0,
+                HIERARCHY_BATCH_SIZE,
+              ),
+            };
+          });
+        }
+        return next;
+      });
+    },
+    [report.hierarchyIndex],
   );
 
-  const selectedNode: HierarchyAnalyticsNode | null = useMemo(
-    () => (selectedNodeId ? (report.nodeIndex.get(selectedNodeId) ?? null) : null),
-    [report.nodeIndex, selectedNodeId],
+  const handleLoadMoreChildren = useCallback(
+    (parentId: string) => {
+      setLoadedChildrenByParent((cur) => {
+        const existing = cur[parentId];
+        const offset = existing?.items.length ?? 0;
+        const nextBatch = computeHierarchyChildrenBatch(
+          report.hierarchyIndex,
+          parentId,
+          offset,
+          HIERARCHY_BATCH_SIZE,
+        );
+        return {
+          ...cur,
+          [parentId]: {
+            parentId,
+            items: [...(existing?.items ?? []), ...nextBatch.items],
+            totalCount: nextBatch.totalCount,
+            hasMore: nextBatch.hasMore,
+          },
+        };
+      });
+    },
+    [report.hierarchyIndex],
   );
 
-  const drilldownMetrics = selectedNode ? selectedNode.metrics : report.overall;
-  const drilldownChildren = selectedNode ? selectedNode.children : report.hierarchyRoots;
-
-  const handleOpenOverviewItem = (item: DeckMasteryOverviewItem) => {
-    // If the item corresponds to a hierarchy node with children, focus it in drill-down or open deck directly
+  const handleOpenTopicItem = (item: DeckMasteryOverviewItem) => {
     if (item.deckId) {
       onOpenDeck(item.deckId);
-      return;
-    }
-    const matchingNode = Array.from(report.nodeIndex.values()).find(
-      (n) => n.label.toLowerCase() === item.title.toLowerCase() && n.level === item.hierarchyLevel,
-    );
-    if (matchingNode) {
-      setSelectedNodeId(matchingNode.id);
     }
   };
+
+  const visibleRoots = useMemo(
+    () => report.hierarchyRoots.slice(0, visibleRootCount),
+    [report.hierarchyRoots, visibleRootCount],
+  );
+  const remainingRootCount = Math.max(0, report.hierarchyRoots.length - visibleRoots.length);
 
   return (
     <div className="px-4 sm:px-6 py-6 max-w-5xl mx-auto space-y-6 pb-24">
@@ -301,7 +450,7 @@ export function StatisticsView({
         <div className="space-y-1 min-w-0">
           <h1 className="text-2xl font-bold tracking-tight">Statistics &amp; Mastery</h1>
           <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }}>
-            Real FSRS mastery, accuracy, retention, and hierarchical progress across your collection.
+            Real FSRS mastery, accuracy, retention, and collapsible hierarchical analytics across your collection.
           </p>
         </div>
         <div className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
@@ -309,7 +458,7 @@ export function StatisticsView({
         </div>
       </div>
 
-      {/* Top KPI Grid — strictly equal fixed-height boxes with adaptive text */}
+      {/* Top KPI Grid — equal fixed-height boxes with adaptive text */}
       <section
         aria-label="Collection summary metrics"
         className="grid grid-cols-2 sm:grid-cols-5 gap-3"
@@ -359,141 +508,6 @@ export function StatisticsView({
         totalCardsInCollection={activeCardsCount}
       />
 
-      {/* Unified Deck Mastery Overview (replaces separate Most Reviewed / Least Reviewed lists) */}
-      <section
-        aria-label="Deck Mastery Overview"
-        data-testid="deck-mastery-overview"
-        className="space-y-4"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-0.5 min-w-0">
-            <h2 className="text-lg font-bold tracking-tight">Deck Mastery Overview</h2>
-            <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
-              Unified view of courses and topics. Sort by reviews, mastery, accuracy, or improvement.
-            </p>
-          </div>
-
-          {/* Controls: Courses | Topics + Interactive Sort with directional arrow */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div
-              role="tablist"
-              aria-label="Deck Mastery categories"
-              className="inline-flex rounded-xl p-1 border"
-              style={{
-                backgroundColor: 'var(--rush-surface)',
-                borderColor: 'var(--rush-border)',
-              }}
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'COURSES'}
-                data-testid="overview-tab-courses"
-                onClick={() => setActiveTab('COURSES')}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold tabular-nums transition-colors"
-                style={{
-                  backgroundColor:
-                    activeTab === 'COURSES' ? 'var(--rush-primary-container)' : 'transparent',
-                  color:
-                    activeTab === 'COURSES'
-                      ? 'var(--rush-on-primary-container)'
-                      : 'var(--rush-on-muted)',
-                }}
-              >
-                Courses ({report.coursesOverview.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'TOPICS'}
-                data-testid="overview-tab-topics"
-                onClick={() => setActiveTab('TOPICS')}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold tabular-nums transition-colors"
-                style={{
-                  backgroundColor:
-                    activeTab === 'TOPICS' ? 'var(--rush-primary-container)' : 'transparent',
-                  color:
-                    activeTab === 'TOPICS'
-                      ? 'var(--rush-on-primary-container)'
-                      : 'var(--rush-on-muted)',
-                }}
-              >
-                Topics ({report.topicsOverview.length})
-              </button>
-            </div>
-
-            {/* Interactive Sort Selector + Quick Direction Flip Arrow */}
-            <div
-              className="inline-flex items-center rounded-xl border overflow-hidden"
-              style={{
-                backgroundColor: 'var(--rush-surface)',
-                borderColor: 'var(--rush-border)',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setSortMode((prev) => toggleSortDirection(prev))}
-                data-testid="overview-sort-direction-toggle"
-                aria-label={`Reverse sort order (currently ${activeSortMeta.label})`}
-                title={`Flip sort direction (${activeSortMeta.label})`}
-                className="h-9 px-2.5 inline-flex items-center justify-center border-r hover:opacity-80"
-                style={{
-                  borderColor: 'var(--rush-border)',
-                  color: 'var(--rush-primary)',
-                }}
-              >
-                {activeSortMeta.direction === 'DESC' ? (
-                  <ArrowDown className="w-3.5 h-3.5" />
-                ) : (
-                  <ArrowUp className="w-3.5 h-3.5" />
-                )}
-              </button>
-
-              <div className="relative flex items-center">
-                <ArrowUpDown
-                  className="w-3.5 h-3.5 ml-2.5 pointer-events-none shrink-0 opacity-60"
-                  aria-hidden="true"
-                />
-                <select
-                  aria-label="Sort Deck Mastery Overview"
-                  data-testid="overview-sort-select"
-                  value={sortMode}
-                  onChange={(e) => setSortMode(e.target.value as DeckMasterySortMode)}
-                  className="h-9 pl-1.5 pr-3 bg-transparent text-xs font-semibold outline-none cursor-pointer"
-                  style={{ color: 'var(--rush-on-surface)' }}
-                >
-                  {DECK_MASTERY_SORT_OPTIONS.map((opt) => (
-                    <option key={opt.mode} value={opt.mode}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {overviewItems.length === 0 ? (
-          <div className="rounded-2xl p-8 text-center rush-card text-sm" style={{ color: 'var(--rush-on-muted)' }}>
-            No {activeTab === 'COURSES' ? 'courses' : 'topics'} detected yet. Add decks or organize them under Categories.
-          </div>
-        ) : (
-          <div
-            data-testid="deck-mastery-grid"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
-          >
-            {overviewItems.map((item) => (
-              <MasteryOverviewCard
-                key={item.id}
-                item={item}
-                sortMode={sortMode}
-                onSelect={() => handleOpenOverviewItem(item)}
-              />
-            ))}
-          </div>
-        )}
-      </section>
-
       {/* Strengths & Weaknesses */}
       {(report.strengths.length > 0 || report.weaknesses.length > 0) && (
         <section aria-label="Strengths and areas needing review" className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -517,7 +531,7 @@ export function StatisticsView({
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => handleOpenOverviewItem(item)}
+                    onClick={() => handleOpenTopicItem(item)}
                     className="w-full rounded-xl px-3 py-2.5 text-left flex items-center justify-between gap-3 transition-opacity hover:opacity-85"
                     style={{ backgroundColor: 'var(--rush-surface-2)' }}
                   >
@@ -567,7 +581,7 @@ export function StatisticsView({
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => handleOpenOverviewItem(item)}
+                    onClick={() => handleOpenTopicItem(item)}
                     className="w-full rounded-xl px-3 py-2.5 text-left flex items-center justify-between gap-3 transition-opacity hover:opacity-85"
                     style={{ backgroundColor: 'var(--rush-surface-2)' }}
                   >
@@ -599,194 +613,92 @@ export function StatisticsView({
         </section>
       )}
 
-      {/* Interactive 5-Level Hierarchical Analytics Drill-Down */}
+      {/* Collapsible, Lazy-Loaded Hierarchical Analytics (max 10 per batch) */}
       <section
-        aria-label="Hierarchical Analytics Drill-Down"
-        data-testid="hierarchy-drilldown-section"
-        className="rounded-2xl p-5 rush-card space-y-4"
+        aria-label="Hierarchical Analytics"
+        data-testid="hierarchy-analytics-section"
+        className="rounded-2xl p-4 sm:p-5 rush-card space-y-4"
       >
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => setHierarchySectionExpanded((prev) => !prev)}
+          aria-expanded={hierarchySectionExpanded}
+          data-testid="hierarchy-section-toggle"
+          className="w-full flex items-center justify-between gap-3 text-left focus:outline-none"
+        >
           <div className="space-y-0.5 min-w-0">
             <div className="flex items-center gap-2">
               <Layers className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-primary)' }} />
-              <h2 className="text-lg font-bold tracking-tight">Hierarchical Drill-Down</h2>
+              <h2 className="text-lg font-bold tracking-tight">Hierarchical Analytics</h2>
+              <span
+                className="text-xs font-semibold tabular-nums"
+                style={{ color: 'var(--rush-on-muted)' }}
+              >
+                ({report.hierarchyRoots.length})
+              </span>
             </div>
             <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
-              Explore Program → Course → Major Topic → Subtopic → Specific Learning Area analytics.
+              Click any Program, Course, or Topic to expand its subdecks on demand (10 items per batch).
             </p>
           </div>
-
-          {selectedNode?.deckId && decksById.has(selectedNode.deckId) && (
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => onCategorizeDeck(decksById.get(selectedNode.deckId!)!)}
-                className="h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border hover:opacity-85"
-                style={{ borderColor: 'var(--rush-border)', backgroundColor: 'var(--rush-surface-2)' }}
-              >
-                <Tags className="w-3.5 h-3.5" />
-                <span>Edit Hierarchy</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenDeck(selectedNode.deckId!)}
-                className="h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90"
-                style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-                <span>Open Deck</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Interactive Hierarchy Breadcrumb */}
-        <nav
-          aria-label="Hierarchy drill-down breadcrumb"
-          data-testid="hierarchy-breadcrumbs"
-          className="flex flex-wrap items-center gap-1 text-xs"
-        >
-          <button
-            type="button"
-            onClick={() => setSelectedNodeId(null)}
-            className={`font-semibold hover:underline ${selectedNode ? '' : 'underline'}`}
-            style={{ color: selectedNode ? 'var(--rush-on-muted)' : 'var(--rush-primary)' }}
+          <span
+            className="w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0 border"
+            style={{
+              borderColor: 'var(--rush-border)',
+              backgroundColor: 'var(--rush-surface-2)',
+            }}
           >
-            All Programs &amp; Courses
-          </button>
-          {selectedNode?.path.map((step, idx) => {
-            const isLast = idx === selectedNode.path.length - 1;
-            return (
-              <React.Fragment key={step.id}>
-                <ChevronRight className="w-3.5 h-3.5 opacity-50" />
-                <button
-                  type="button"
-                  onClick={() => setSelectedNodeId(step.id)}
-                  className={`font-semibold hover:underline truncate max-w-[220px] ${isLast ? '' : ''}`}
-                  style={{ color: isLast ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
-                >
-                  {step.label}
-                </button>
-              </React.Fragment>
-            );
-          })}
-        </nav>
+            {hierarchySectionExpanded ? (
+              <ChevronDown className="w-4 h-4" />
+            ) : (
+              <ChevronRight className="w-4 h-4" />
+            )}
+          </span>
+        </button>
 
-        {/* Focused Scope Metrics Bar */}
-        <div
-          className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 p-3.5 rounded-xl tabular-nums"
-          style={{ backgroundColor: 'var(--rush-surface-2)' }}
-        >
-          <div>
-            <div className="text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
-              Progress
-            </div>
-            <div className="text-sm font-bold">{drilldownMetrics.reviewProgressPercent}%</div>
-          </div>
-          <div>
-            <div className="text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
-              Mastery
-            </div>
-            <div className="text-sm font-bold">{drilldownMetrics.masteryPercent}%</div>
-          </div>
-          <div>
-            <div className="text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
-              Accuracy
-            </div>
-            <div className="text-sm font-bold">{formatPercent(drilldownMetrics.accuracyPercent)}</div>
-          </div>
-          <div>
-            <div className="text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
-              Retention
-            </div>
-            <div className="text-sm font-bold">{formatPercent(drilldownMetrics.retentionPercent)}</div>
-          </div>
-          <div>
-            <div className="text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
-              Coverage
-            </div>
-            <div className="text-sm font-bold">{drilldownMetrics.coveragePercent}%</div>
-          </div>
-          <div>
-            <div className="text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
-              Improved
-            </div>
-            <div
-              className={`text-sm font-bold ${
-                (drilldownMetrics.improvementDeltaPercent ?? 0) > 0
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : (drilldownMetrics.improvementDeltaPercent ?? 0) < 0
-                    ? 'text-rose-600 dark:text-rose-400'
-                    : ''
-              }`}
-            >
-              {formatDelta(drilldownMetrics.improvementDeltaPercent)}
-            </div>
-          </div>
-        </div>
+        {hierarchySectionExpanded && (
+          <div className="space-y-2.5">
+            {visibleRoots.length === 0 ? (
+              <div
+                className="rounded-xl p-6 text-center text-xs"
+                style={{ backgroundColor: 'var(--rush-surface-2)', color: 'var(--rush-on-muted)' }}
+              >
+                No hierarchical courses or topics yet. Create or import decks to view hierarchical analytics.
+              </div>
+            ) : (
+              <>
+                {visibleRoots.map((root) => (
+                  <HierarchyTreeRow
+                    key={root.id}
+                    node={root}
+                    depth={0}
+                    expandedIds={expandedNodeIds}
+                    loadedChildrenByParent={loadedChildrenByParent}
+                    decksById={decksById}
+                    onToggleExpand={handleToggleNode}
+                    onLoadMoreChildren={handleLoadMoreChildren}
+                    onOpenDeck={onOpenDeck}
+                    onCategorizeDeck={onCategorizeDeck}
+                  />
+                ))}
 
-        {/* Drill-Down Children Cards */}
-        {drilldownChildren.length === 0 ? (
-          <div
-            className="rounded-xl p-5 text-center text-xs"
-            style={{ backgroundColor: 'var(--rush-surface-2)', color: 'var(--rush-on-muted)' }}
-          >
-            {selectedNode
-              ? `${selectedNode.label} (${HIERARCHY_LEVEL_LABELS[selectedNode.level]}) has no deeper sub-levels. Open the deck to review its ${selectedNode.metrics.totalCards} ${selectedNode.metrics.totalCards === 1 ? 'card' : 'cards'}.`
-              : 'No hierarchical nodes available yet.'}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {drilldownChildren.map((node) => {
-              const st = strengthLabel(node.metrics.strengthStatus);
-              return (
-                <button
-                  key={node.id}
-                  type="button"
-                  data-testid={`drilldown-node-${node.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
-                  onClick={() => setSelectedNodeId(node.id)}
-                  className="rounded-2xl p-3.5 border text-left h-[146px] flex flex-col justify-between transition-transform hover:-translate-y-[1px]"
-                  style={{
-                    backgroundColor: 'var(--rush-surface)',
-                    borderColor: 'var(--rush-border)',
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-2 h-4 shrink-0">
-                    <span className="text-[11px] font-semibold" style={{ color: 'var(--rush-primary)' }}>
-                      {node.levelLabel}
-                    </span>
-                    <span className={`text-[10.5px] font-semibold ${st.colorClass}`}>{st.text}</span>
-                  </div>
-
-                  <div className="h-[42px] flex items-center min-w-0 overflow-hidden">
-                    <AdaptiveFitText
-                      as="div"
-                      text={node.label}
-                      maxFontSize={14.5}
-                      minFontSize={11}
-                      maxLines={2}
-                      className="font-bold"
-                    />
-                  </div>
-
-                  <div
-                    className="flex items-center justify-between gap-2 pt-2 border-t text-[11px] tabular-nums shrink-0"
-                    style={{ borderColor: 'var(--rush-border)', color: 'var(--rush-on-muted)' }}
+                {remainingRootCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="hierarchy-load-more-roots"
+                    onClick={() => setVisibleRootCount((c) => c + HIERARCHY_BATCH_SIZE)}
+                    className="w-full py-2.5 px-4 rounded-xl border text-xs font-semibold hover:opacity-85 transition-opacity tabular-nums"
+                    style={{
+                      borderColor: 'var(--rush-border)',
+                      backgroundColor: 'var(--rush-surface-2)',
+                      color: 'var(--rush-primary)',
+                    }}
                   >
-                    <span>
-                      <strong style={{ color: 'var(--rush-on-surface)' }}>{node.metrics.masteryPercent}%</strong> mastery ·{' '}
-                      {formatPercent(node.metrics.accuracyPercent)} acc
-                    </span>
-                    <span className="inline-flex items-center gap-0.5 shrink-0 font-medium">
-                      {node.children.length > 0
-                        ? `${node.children.length} sub`
-                        : `${node.metrics.totalCards} ${node.metrics.totalCards === 1 ? 'card' : 'cards'}`}
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
+                    Load {Math.min(HIERARCHY_BATCH_SIZE, remainingRootCount)} more ({remainingRootCount} remaining)
+                  </button>
+                )}
+              </>
+            )}
           </div>
         )}
       </section>

@@ -14,6 +14,7 @@ import { collectDescendantDeckIds } from './deckOrganizer';
 import { formatHierarchyPath, reconcileCategorizationMetadata } from './hierarchyCategorizer';
 
 export const MIN_REVIEWS_FOR_PERFORMANCE = 3;
+export const HIERARCHY_BATCH_SIZE = 10;
 
 export type DeckMasteryCategoryTab = 'COURSES' | 'TOPICS';
 
@@ -95,7 +96,33 @@ export interface HierarchyAnalyticsNode {
   deckIds: string[];
   metrics: ScopeAnalyticsMetrics;
   children: HierarchyAnalyticsNode[];
+  childCount: number;
   path: Array<{ id: string; label: string; level: HierarchyLevel }>;
+}
+
+export interface LazyHierarchyEntry {
+  id: string;
+  label: string;
+  level: HierarchyLevel;
+  deckId: string | null;
+  deckIds: string[];
+  childIds: string[];
+  totalCardsHint: number;
+  path: Array<{ id: string; label: string; level: HierarchyLevel }>;
+}
+
+export interface LazyHierarchyIndex {
+  entriesById: Map<string, LazyHierarchyEntry>;
+  rootIds: string[];
+  cardsByDeck: Map<string, CardEntity[]>;
+  reviewHistoryByDeck: Map<string, ReviewHistoryEntity[]>;
+  nowMs: number;
+}
+
+export interface HierarchyChildrenBatch {
+  items: HierarchyAnalyticsNode[];
+  totalCount: number;
+  hasMore: boolean;
 }
 
 export interface CollectionAnalyticsReport {
@@ -103,6 +130,7 @@ export interface CollectionAnalyticsReport {
   coursesOverview: DeckMasteryOverviewItem[];
   topicsOverview: DeckMasteryOverviewItem[];
   hierarchyRoots: HierarchyAnalyticsNode[];
+  hierarchyIndex: LazyHierarchyIndex;
   nodeIndex: Map<string, HierarchyAnalyticsNode>;
   strengths: DeckMasteryOverviewItem[];
   weaknesses: DeckMasteryOverviewItem[];
@@ -722,51 +750,95 @@ export function buildCollectionAnalyticsReport(
     }
   }
 
-  const nodeIndex = new Map<string, HierarchyAnalyticsNode>();
+  const historyByDeck = new Map<string, ReviewHistoryEntity[]>();
+  for (const h of activeHistory) {
+    const list = historyByDeck.get(h.deckId);
+    if (list) list.push(h);
+    else historyByDeck.set(h.deckId, [h]);
+  }
 
-  const finalizeTree = (
+  const entriesById = new Map<string, LazyHierarchyEntry>();
+  const registerIndex = (
     map: Map<string, MutableTreeNode>,
     parentPath: Array<{ id: string; label: string; level: HierarchyLevel }>,
-  ): HierarchyAnalyticsNode[] => {
-    const finalized: HierarchyAnalyticsNode[] = [];
+  ): string[] => {
+    const ids: string[] = [];
     for (const raw of map.values()) {
       const currentPath = [
         ...parentPath,
         { id: raw.id, label: raw.label, level: raw.level },
       ];
       const deckIds = Array.from(raw.deckIdSet);
-      const metrics = computeScopeMetrics({
-        cards: cardsForDeckScope(deckIds),
-        reviewHistory: activeHistory,
-        nowMs,
-      });
-      const children = finalizeTree(raw.children, currentPath);
-      const built: HierarchyAnalyticsNode = {
+      let totalCardsHint = 0;
+      for (const did of deckIds) {
+        totalCardsHint += cardsByDeck.get(did)?.length ?? 0;
+      }
+      const childIds = registerIndex(raw.children, currentPath);
+      entriesById.set(raw.id, {
         id: raw.id,
         label: raw.label,
         level: raw.level,
-        levelLabel: HIERARCHY_LEVEL_LABELS[raw.level],
         deckId: raw.deckId,
         deckIds,
-        metrics,
-        children,
+        childIds,
+        totalCardsHint,
         path: currentPath,
-      };
-      nodeIndex.set(built.id, built);
-      finalized.push(built);
+      });
+      ids.push(raw.id);
     }
-
-    finalized.sort((a, b) => {
-      // Order roots by total cards then name for clean, stable navigation
-      if (b.metrics.totalCards !== a.metrics.totalCards) {
-        return b.metrics.totalCards - a.metrics.totalCards;
+    ids.sort((a, b) => {
+      const ea = entriesById.get(a)!;
+      const eb = entriesById.get(b)!;
+      if (eb.totalCardsHint !== ea.totalCardsHint) {
+        return eb.totalCardsHint - ea.totalCardsHint;
       }
-      return a.label.localeCompare(b.label);
+      return ea.label.localeCompare(eb.label);
     });
-    return finalized;
+    return ids;
   };
 
-  const hierarchyRoots = finalizeTree(rootMap, []);
+  const rootIds = registerIndex(rootMap, []);
+  const hierarchyIndex: LazyHierarchyIndex = {
+    entriesById,
+    rootIds,
+    cardsByDeck,
+    reviewHistoryByDeck: historyByDeck,
+    nowMs,
+  };
+
+  const nodeIndex = new Map<string, HierarchyAnalyticsNode>();
+  const materializeSingleNode = (entry: LazyHierarchyEntry): HierarchyAnalyticsNode => {
+    const scopedHistory: ReviewHistoryEntity[] = [];
+    for (const did of entry.deckIds) {
+      const list = historyByDeck.get(did);
+      if (list) scopedHistory.push(...list);
+    }
+    const metrics = computeScopeMetrics({
+      cards: cardsForDeckScope(entry.deckIds),
+      reviewHistory: scopedHistory,
+      nowMs,
+    });
+    const built: HierarchyAnalyticsNode = {
+      id: entry.id,
+      label: entry.label,
+      level: entry.level,
+      levelLabel: HIERARCHY_LEVEL_LABELS[entry.level],
+      deckId: entry.deckId,
+      deckIds: entry.deckIds,
+      metrics,
+      children: [],
+      childCount: entry.childIds.length,
+      path: entry.path,
+    };
+    nodeIndex.set(built.id, built);
+    return built;
+  };
+
+  // Materialize ONLY top-level roots initially; children load lazily in batches of 10 on expand
+  const hierarchyRoots = rootIds
+    .map((id) => entriesById.get(id))
+    .filter((e): e is LazyHierarchyEntry => Boolean(e))
+    .map(materializeSingleNode);
 
   // --- 3. Strengths & Weaknesses (strictly grounded in real reviewed items) ---
   const allTopicItems = topicsOverview.length > 0 ? topicsOverview : coursesOverview;
@@ -784,10 +856,66 @@ export function buildCollectionAnalyticsReport(
     coursesOverview: sortDeckMasteryItems(coursesOverview, 'HIGHEST_MASTERY'),
     topicsOverview: sortDeckMasteryItems(topicsOverview, 'HIGHEST_MASTERY'),
     hierarchyRoots,
+    hierarchyIndex,
     nodeIndex,
     strengths,
     weaknesses,
     categorizationMetadata,
+  };
+}
+
+/**
+ * Lazily computes analytics for a single batch (max 10) of child hierarchy nodes ONLY when expanded.
+ */
+export function computeHierarchyChildrenBatch(
+  index: LazyHierarchyIndex,
+  parentId: string | null,
+  offset = 0,
+  limit = HIERARCHY_BATCH_SIZE,
+): HierarchyChildrenBatch {
+  const childIds =
+    parentId === null
+      ? index.rootIds
+      : (index.entriesById.get(parentId)?.childIds ?? []);
+  if (childIds.length === 0 || offset >= childIds.length) {
+    return { items: [], totalCount: childIds.length, hasMore: false };
+  }
+  const safeLimit = Math.max(1, Math.min(HIERARCHY_BATCH_SIZE, limit));
+  const end = Math.min(childIds.length, offset + safeLimit);
+  const items: HierarchyAnalyticsNode[] = [];
+  for (let i = offset; i < end; i++) {
+    const entry = index.entriesById.get(childIds[i]);
+    if (!entry) continue;
+    const scopedCards: CardEntity[] = [];
+    const scopedHistory: ReviewHistoryEntity[] = [];
+    for (const did of entry.deckIds) {
+      const cList = index.cardsByDeck.get(did);
+      if (cList) scopedCards.push(...cList);
+      const hList = index.reviewHistoryByDeck.get(did);
+      if (hList) scopedHistory.push(...hList);
+    }
+    const metrics = computeScopeMetrics({
+      cards: scopedCards,
+      reviewHistory: scopedHistory,
+      nowMs: index.nowMs,
+    });
+    items.push({
+      id: entry.id,
+      label: entry.label,
+      level: entry.level,
+      levelLabel: HIERARCHY_LEVEL_LABELS[entry.level],
+      deckId: entry.deckId,
+      deckIds: entry.deckIds,
+      metrics,
+      children: [],
+      childCount: entry.childIds.length,
+      path: entry.path,
+    });
+  }
+  return {
+    items,
+    totalCount: childIds.length,
+    hasMore: end < childIds.length,
   };
 }
 

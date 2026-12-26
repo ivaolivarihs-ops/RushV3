@@ -776,17 +776,27 @@ export function reconcileCategorizationMetadata(
   const records: Record<string, DeckCategorizationRecord> = {};
   for (const deck of topDownDecks) {
     const existing = existingRecords[deck.id];
-    const isLocked =
-      existing &&
-      (existing.isManualOverride || existing.source === 'MANUAL' || existing.source === 'CONFIRMED');
-
     const resolvedCats = resolveDeckCategorizationIds(deck, categoriesById);
+    const categoriesUnchanged = Boolean(
+      existing &&
+        existing.parentDeckId === (deck.parentDeckId ?? null) &&
+        existing.categoryIds?.categoryId === resolvedCats.categoryId &&
+        existing.categoryIds?.programCategoryId === resolvedCats.programCategoryId &&
+        existing.categoryIds?.courseCategoryId === resolvedCats.courseCategoryId &&
+        existing.categoryIds?.topicCategoryId === resolvedCats.topicCategoryId,
+    );
+    const isManualLocked = Boolean(
+      existing && (existing.isManualOverride || existing.source === 'MANUAL'),
+    );
+    const isConfirmedLocked = Boolean(
+      existing && existing.source === 'CONFIRMED' && categoriesUnchanged,
+    );
 
-    if (isLocked) {
+    if (isManualLocked || isConfirmedLocked) {
       records[deck.id] = {
-        ...existing,
+        ...existing!,
         deckId: deck.id,
-        assignedLevel: normalizeHierarchyLevel(existing.assignedLevel),
+        assignedLevel: normalizeHierarchyLevel(existing!.assignedLevel),
         parentDeckId: deck.parentDeckId ?? null,
         categoryIds: {
           categoryId: resolvedCats.categoryId,
@@ -798,6 +808,13 @@ export function reconcileCategorizationMetadata(
       continue;
     }
 
+    const hasValidExistingCategory = Boolean(
+      (resolvedCats.programCategoryId && categoriesById.has(resolvedCats.programCategoryId)) ||
+        (resolvedCats.courseCategoryId && categoriesById.has(resolvedCats.courseCategoryId)) ||
+        (resolvedCats.topicCategoryId && categoriesById.has(resolvedCats.topicCategoryId)) ||
+        (resolvedCats.categoryId && categoriesById.has(resolvedCats.categoryId)),
+    );
+
     // Preserve existing valid AUTO record if not forcing re-detection and structure/categories didn't change
     if (
       existing &&
@@ -808,14 +825,21 @@ export function reconcileCategorizationMetadata(
       existing.categoryIds?.courseCategoryId === resolvedCats.courseCategoryId &&
       existing.categoryIds?.topicCategoryId === resolvedCats.topicCategoryId
     ) {
-      records[deck.id] = {
-        ...existing,
-        deckId: deck.id,
-      };
+      records[deck.id] = hasValidExistingCategory
+        ? {
+            ...existing,
+            deckId: deck.id,
+            source: 'CONFIRMED',
+            confirmedAt: existing.confirmedAt ?? nowMs,
+          }
+        : {
+            ...existing,
+            deckId: deck.id,
+          };
       continue;
     }
 
-    records[deck.id] = buildAutoDeckRecord({
+    const built = buildAutoDeckRecord({
       deck,
       assignedLevel: finalAssignedLevel.get(deck.id) ?? 'MAJOR_TOPIC',
       confidence: finalConfidence.get(deck.id) ?? 0.65,
@@ -825,6 +849,15 @@ export function reconcileCategorizationMetadata(
       categoriesById,
       nowMs,
     });
+    records[deck.id] = hasValidExistingCategory
+      ? {
+          ...built,
+          source: 'CONFIRMED',
+          confidence: Math.max(built.confidence, 0.88),
+          reason: 'Automatically confirmed from existing category',
+          confirmedAt: nowMs,
+        }
+      : built;
   }
 
   return {

@@ -92,6 +92,7 @@ export interface DeckCategorizationRecord {
     topicCategoryId: string | null;
   };
   updatedAt: number;
+  confirmedAt?: number | null;
 }
 
 export interface HierarchicalCategorizationMetadata {

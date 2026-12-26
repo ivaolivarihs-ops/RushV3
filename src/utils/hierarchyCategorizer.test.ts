@@ -147,6 +147,11 @@ test('auto-detects Medical-Surgical Nursing -> Respiratory/Cardiovascular -> Dis
     'BSN › Medical-Surgical Nursing › Cardiovascular › Hypertension',
   );
   assert.equal(meta.records['d-htn'].specificLearningArea, null);
+
+  // Decks with a valid existing category are automatically confirmed without prompting
+  assert.equal(meta.records['d-ms'].source, 'CONFIRMED');
+  assert.ok(meta.records['d-ms'].confirmedAt !== null);
+  assert.equal(meta.records['d-resp'].source, 'CONFIRMED');
 });
 
 test('skips unsupported levels and never misclassifies diseases as courses or learning areas as major topics', () => {

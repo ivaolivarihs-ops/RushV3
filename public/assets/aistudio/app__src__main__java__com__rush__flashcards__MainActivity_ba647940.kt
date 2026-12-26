@@ -647,6 +647,7 @@ fun RushAppShell(vm: RushViewModel) {
                     val history by vm.recentHistory.collectAsState()
                     val analyticsDashboard by vm.analyticsDashboard.collectAsState()
                     val selectedDeckAnalytics by vm.selectedDeckAnalytics.collectAsState()
+                    val hierarchyChildrenByParent by vm.hierarchyChildrenByParent.collectAsState()
                     val totalReviews by vm.totalReviews.collectAsState()
                     val knownReviews by vm.knownReviews.collectAsState()
                     LearningHistoryScreen(
@@ -664,7 +665,9 @@ fun RushAppShell(vm: RushViewModel) {
                         onConfirmDeckHierarchy = vm::confirmDeckHierarchy,
                         onSetManualDeckHierarchy = vm::setManualDeckHierarchy,
                         onResetDeckHierarchy = vm::resetDeckHierarchyToAuto,
-                        onRedetectHierarchies = vm::redetectUnconfirmedHierarchies
+                        onRedetectHierarchies = vm::redetectUnconfirmedHierarchies,
+                        hierarchyChildrenByParent = hierarchyChildrenByParent,
+                        onLoadHierarchyChildren = vm::loadHierarchyChildren
                     )
                 }
                 composable(RushRoutes.IMPORT) {
@@ -971,7 +974,17 @@ fun RushAppShell(vm: RushViewModel) {
                         onSetManualDeckHierarchy = { level, customNames ->
                             vm.setManualDeckHierarchy(deckId, level, customNames)
                         },
-                        onResetDeckHierarchy = { vm.resetDeckHierarchyToAuto(deckId) }
+                        onResetDeckHierarchy = { vm.resetDeckHierarchyToAuto(deckId) },
+                        onUpdateCategoryAndHierarchy = { progId, courseId, topicId, manualLevel, customNames ->
+                            vm.updateDeckCategoryAndHierarchy(
+                                deckId = deckId,
+                                programCategoryId = progId,
+                                courseCategoryId = courseId,
+                                topicCategoryId = topicId,
+                                manualAssignedLevel = manualLevel,
+                                customNodeNames = customNames
+                            )
+                        }
                     )
                 }
                 composable(

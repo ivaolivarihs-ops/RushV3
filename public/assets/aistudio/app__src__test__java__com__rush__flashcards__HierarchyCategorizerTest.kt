@@ -188,6 +188,26 @@ class HierarchyCategorizerTest {
         assertFalse(dashboard.hierarchyTree.isEmpty())
         assertEquals("Medical-Surgical Nursing", dashboard.hierarchyTree.first().name)
         assertEquals(HierarchyLevel.COURSE, dashboard.hierarchyTree.first().level)
+        assertEquals(1, dashboard.hierarchyTree.first().childCount)
+
+        // Lazy children are loaded on demand via computeHierarchyChildren
+        val msChildren = AnalyticsEngine.computeHierarchyChildren(
+            index = dashboard.hierarchyIndex,
+            parentId = dashboard.hierarchyTree.first().id,
+            offset = 0,
+            limit = AnalyticsEngine.HIERARCHY_BATCH_SIZE
+        )
+        assertEquals(1, msChildren.items.size)
+        assertEquals("Respiratory", msChildren.items.first().name)
+        assertFalse(msChildren.hasMore)
+
+        val respChildren = AnalyticsEngine.computeHierarchyChildren(
+            index = dashboard.hierarchyIndex,
+            parentId = msChildren.items.first().id,
+            offset = 0,
+            limit = AnalyticsEngine.HIERARCHY_BATCH_SIZE
+        )
+        assertEquals(2, respChildren.items.size)
 
         val sortedByMastery = AnalyticsEngine.sortDeckMasteryItems(
             dashboard.topicMasteryDecks.filter { it.deck.id in setOf("d_asthma", "d_copd") },
@@ -197,5 +217,67 @@ class HierarchyCategorizerTest {
 
         val toggled = AnalyticsEngine.toggleDeckMasterySortDirection(DeckMasterySortMode.HIGHEST_MASTERY)
         assertEquals(DeckMasterySortMode.LOWEST_MASTERY, toggled)
+    }
+
+    @Test
+    fun `auto-confirms valid existing categories and paginates hierarchy children in batches of 10`() {
+        val catBsn = com.rush.flashcards.data.local.entity.CategoryEntity(
+            id = "cat_bsn",
+            name = "BSN",
+            level = "PROGRAM"
+        )
+        val course = DeckEntity(
+            id = "d_course",
+            title = "Medical-Surgical Nursing",
+            programCategoryId = "cat_bsn",
+            categoryId = "cat_bsn",
+            isMainDeck = true
+        )
+        val topics = (1..25).map { idx ->
+            DeckEntity(
+                id = "d_topic_$idx",
+                title = "Respiratory Unit $idx",
+                parentDeckId = "d_course",
+                programCategoryId = "cat_bsn",
+                categoryId = "cat_bsn",
+                sortOrder = idx
+            )
+        }
+        val decks = listOf(course) + topics
+        val meta = HierarchyCategorizer.reconcileMetadata(decks, emptyList(), listOf(catBsn), null)
+
+        // Valid existing category automatically confirms hierarchy without prompting
+        assertEquals(HierarchyCategorizer.SOURCE_CONFIRMED, meta.records["d_course"]?.source)
+        assertNotNull(meta.records["d_course"]?.confirmedAt)
+
+        val dashboard = AnalyticsEngine.buildDashboard(
+            decks = decks,
+            cards = emptyList(),
+            history = emptyList(),
+            today = LocalDate.of(2025, 6, 15),
+            zoneId = ZoneId.of("UTC"),
+            categorizationMetadata = meta
+        )
+        assertEquals(1, dashboard.hierarchyTree.size) // BSN root
+        val bsnNode = dashboard.hierarchyTree.first()
+        assertTrue(bsnNode.children.isEmpty()) // Eager tree stays lightweight
+
+        val coursesBatch = AnalyticsEngine.computeHierarchyChildren(dashboard.hierarchyIndex, bsnNode.id, 0, 10)
+        assertEquals(1, coursesBatch.items.size)
+        val courseNode = coursesBatch.items.first()
+        assertEquals(25, courseNode.childCount)
+
+        val batch1 = AnalyticsEngine.computeHierarchyChildren(dashboard.hierarchyIndex, courseNode.id, 0, 10)
+        assertEquals(10, batch1.items.size)
+        assertEquals(25, batch1.totalCount)
+        assertTrue(batch1.hasMore)
+
+        val batch2 = AnalyticsEngine.computeHierarchyChildren(dashboard.hierarchyIndex, courseNode.id, 10, 10)
+        assertEquals(10, batch2.items.size)
+        assertTrue(batch2.hasMore)
+
+        val batch3 = AnalyticsEngine.computeHierarchyChildren(dashboard.hierarchyIndex, courseNode.id, 20, 10)
+        assertEquals(5, batch3.items.size)
+        assertFalse(batch3.hasMore)
     }
 }

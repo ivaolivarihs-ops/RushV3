@@ -29,6 +29,7 @@ import com.rush.flashcards.domain.GuideCatalog
 import com.rush.flashcards.ui.theme.RushLauncherIconManager
 import com.rush.flashcards.ui.theme.RushThemePreferences
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -301,9 +302,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val _analyticsDashboard = MutableStateFlow<StudyAnalyticsDashboard?>(null)
     val analyticsDashboard: StateFlow<StudyAnalyticsDashboard?> = _analyticsDashboard.asStateFlow()
     private var analyticsDirty: Boolean = true
+    private var analyticsRefreshJob: Job? = null
+    private var categorizationRefreshJob: Job? = null
 
     private val _categorizationMetadata = MutableStateFlow(HierarchicalCategorizationMetadataDto())
     val categorizationMetadata: StateFlow<HierarchicalCategorizationMetadataDto> = _categorizationMetadata.asStateFlow()
+
+    private val _hierarchyChildrenByParent = MutableStateFlow<Map<String, HierarchyChildrenBatch>>(emptyMap())
+    val hierarchyChildrenByParent: StateFlow<Map<String, HierarchyChildrenBatch>> = _hierarchyChildrenByParent.asStateFlow()
 
     private val _selectedDeckAnalytics = MutableStateFlow<DeckDetailAnalytics?>(null)
     val selectedDeckAnalytics: StateFlow<DeckDetailAnalytics?> = _selectedDeckAnalytics.asStateFlow()
@@ -637,16 +643,55 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAnalyticsDashboardIfNeeded(force: Boolean = false) {
         if (!force && !analyticsDirty && _analyticsDashboard.value != null) return
-        viewModelScope.launch {
+        if (!force && analyticsRefreshJob?.isActive == true) return
+        analyticsRefreshJob?.cancel()
+        analyticsRefreshJob = viewModelScope.launch {
             val built = repo.loadAnalyticsDashboard()
             _analyticsDashboard.value = built
             _categorizationMetadata.value = built.categorizationMetadata
+            _hierarchyChildrenByParent.value = emptyMap()
             analyticsDirty = false
         }
     }
 
-    fun refreshCategorizationMetadata() {
+    /**
+     * Lazily loads up to 10 child hierarchy analytics nodes on demand when a Course/Topic is expanded.
+     * Results are cached per parentId until the dashboard refreshes.
+     */
+    fun loadHierarchyChildren(parentId: String, loadMore: Boolean = false) {
+        val index = _analyticsDashboard.value?.hierarchyIndex ?: return
+        val existing = _hierarchyChildrenByParent.value[parentId]
+        if (!loadMore && existing != null) return
+        if (loadMore && existing != null && !existing.hasMore) return
+        val offset = if (loadMore && existing != null) existing.items.size else 0
         viewModelScope.launch {
+            val nextBatch = withContext(Dispatchers.Default) {
+                AnalyticsEngine.computeHierarchyChildren(
+                    index = index,
+                    parentId = parentId,
+                    offset = offset,
+                    limit = AnalyticsEngine.HIERARCHY_BATCH_SIZE
+                )
+            }
+            val currentMap = _hierarchyChildrenByParent.value
+            val mergedItems = if (loadMore && existing != null) {
+                (existing.items + nextBatch.items).distinctBy { it.id }
+            } else {
+                nextBatch.items
+            }
+            _hierarchyChildrenByParent.value = currentMap + (
+                parentId to HierarchyChildrenBatch(
+                    items = mergedItems,
+                    totalCount = nextBatch.totalCount,
+                    hasMore = mergedItems.size < nextBatch.totalCount
+                )
+                )
+        }
+    }
+
+    fun refreshCategorizationMetadata() {
+        if (categorizationRefreshJob?.isActive == true) return
+        categorizationRefreshJob = viewModelScope.launch {
             val meta = repo.loadReconciledCategorizationMetadata()
             _categorizationMetadata.value = meta
         }
@@ -657,7 +702,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             val updated = repo.confirmDeckHierarchy(deckId)
             _categorizationMetadata.value = updated
             analyticsDirty = true
-            refreshAnalyticsDashboardIfNeeded(force = true)
+            _hierarchyChildrenByParent.value = emptyMap()
+            if (_analyticsDashboard.value != null) {
+                refreshAnalyticsDashboardIfNeeded(force = true)
+            }
             _statusMessage.value = "Hierarchy role confirmed"
         }
     }
@@ -671,8 +719,51 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             val updated = repo.setManualDeckHierarchy(deckId, assignedLevel, customNodeNames)
             _categorizationMetadata.value = updated
             analyticsDirty = true
-            refreshAnalyticsDashboardIfNeeded(force = true)
+            _hierarchyChildrenByParent.value = emptyMap()
+            if (_analyticsDashboard.value != null) {
+                refreshAnalyticsDashboardIfNeeded(force = true)
+            }
             _statusMessage.value = "Updated hierarchy to ${assignedLevel.label}"
+        }
+    }
+
+    fun updateDeckCategoryAndHierarchy(
+        deckId: String,
+        programCategoryId: String?,
+        courseCategoryId: String?,
+        topicCategoryId: String?,
+        manualAssignedLevel: HierarchyLevel? = null,
+        customNodeNames: Map<HierarchyLevel, String> = emptyMap()
+    ) {
+        viewModelScope.launch {
+            val before = repo.getDeckById(deckId)
+            val updated = repo.updateDeckCategoryAndHierarchy(
+                deckId = deckId,
+                programCategoryId = programCategoryId,
+                courseCategoryId = courseCategoryId,
+                topicCategoryId = topicCategoryId,
+                manualAssignedLevel = manualAssignedLevel,
+                customNodeNames = customNodeNames
+            )
+            _categorizationMetadata.value = updated
+            analyticsDirty = true
+            _hierarchyChildrenByParent.value = emptyMap()
+            val after = repo.getDeckById(deckId)
+            if (before != null && after != null && before != after) {
+                undoRedoManager.recordGrouped(
+                    action = UndoableAction.UpdateDecks(
+                        description = "Update deck category & hierarchy",
+                        beforeDecks = listOf(before),
+                        afterDecks = listOf(after)
+                    ),
+                    groupKey = "deck_category:$deckId"
+                )
+                syncUndoState()
+            }
+            if (_analyticsDashboard.value != null) {
+                refreshAnalyticsDashboardIfNeeded(force = true)
+            }
+            _statusMessage.value = "Category & hierarchy updated"
         }
     }
 
@@ -681,7 +772,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             val updated = repo.resetDeckHierarchyToAuto(deckId)
             _categorizationMetadata.value = updated
             analyticsDirty = true
-            refreshAnalyticsDashboardIfNeeded(force = true)
+            _hierarchyChildrenByParent.value = emptyMap()
+            if (_analyticsDashboard.value != null) {
+                refreshAnalyticsDashboardIfNeeded(force = true)
+            }
             _statusMessage.value = "Reset hierarchy to automatic detection"
         }
     }
@@ -691,7 +785,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             val updated = repo.redetectUnconfirmedHierarchies()
             _categorizationMetadata.value = updated
             analyticsDirty = true
-            refreshAnalyticsDashboardIfNeeded(force = true)
+            _hierarchyChildrenByParent.value = emptyMap()
+            if (_analyticsDashboard.value != null) {
+                refreshAnalyticsDashboardIfNeeded(force = true)
+            }
             _statusMessage.value = "Re-detected deck hierarchies"
         }
     }

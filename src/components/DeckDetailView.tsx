@@ -289,29 +289,6 @@ export function DeckDetailView({
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              {(() => {
-                const rec = categorizationMetadata?.records[deck.id] ?? null;
-                const hierarchyDisplay =
-                  rec && rec.assignedLevel !== 'UNCLASSIFIED'
-                    ? `${HIERARCHY_LEVEL_LABELS[rec.assignedLevel]} · ${formatHierarchyPath(rec) || deck.title}`
-                    : categorizationLabel;
-                return (
-                  <button
-                    type="button"
-                    data-testid="deck-detail-categorize-btn"
-                    onClick={() => setCategorizingDeckTarget(deck)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border hover:opacity-85 max-w-full"
-                    style={{
-                      backgroundColor: hierarchyDisplay ? 'var(--rush-primary-container)' : 'var(--rush-surface-2)',
-                      color: hierarchyDisplay ? 'var(--rush-on-primary-container)' : 'var(--rush-on-muted)',
-                      borderColor: 'var(--rush-border)',
-                    }}
-                  >
-                    <Tags className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{hierarchyDisplay ?? 'Assign Program / Course'}</span>
-                  </button>
-                );
-              })()}
               <span className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
                 {stats.total} cards · {childSubdecks.length} subdecks · {directNoteCount} notes
               </span>
@@ -585,6 +562,52 @@ export function DeckDetailView({
             <span>Cram</span>
           </button>
         </div>
+        {/* Unified directly-editable Category & Hierarchy Box */}
+        {(() => {
+          const rec = categorizationMetadata?.records[deck.id] ?? null;
+          const roleLabel =
+            rec && rec.assignedLevel !== 'UNCLASSIFIED'
+              ? HIERARCHY_LEVEL_LABELS[rec.assignedLevel]
+              : null;
+          const hierarchyPath = formatHierarchyPath(rec);
+          const categoryText = categorizationLabel ?? 'No category';
+          const sourceSuffix = rec?.source === 'MANUAL' ? ' · Manual' : '';
+          return (
+            <button
+              type="button"
+              data-testid="deck-detail-categorize-btn"
+              onClick={() => setCategorizingDeckTarget(deck)}
+              aria-label="Edit category and hierarchy"
+              className="w-full rounded-xl px-3.5 py-2.5 border text-left flex items-center justify-between gap-3 transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--rush-surface-2)',
+                borderColor: 'var(--rush-border)',
+              }}
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <Tags className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-primary)' }} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold truncate" style={{ color: 'var(--rush-on-surface)' }}>
+                    Category: {categoryText}
+                    {roleLabel ? ` · ${roleLabel}${sourceSuffix}` : ''}
+                  </div>
+                  {hierarchyPath && (
+                    <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
+                      {hierarchyPath}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <span
+                className="inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+                style={{ color: 'var(--rush-primary)' }}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Edit</span>
+              </span>
+            </button>
+          );
+        })()}
       </section>
 
       {/* Cards list */}

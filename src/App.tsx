@@ -277,7 +277,7 @@ export default function App() {
         };
         const categorizationMetadata = manualHierarchy
           ? setManualDeckCategorization(updatedCollection, deckId, manualHierarchy, now)
-          : reconcileCategorizationMetadata(updatedCollection, { nowMs: now });
+          : resetDeckCategorizationToAuto(updatedCollection, deckId, now);
         return {
           ...updatedCollection,
           categorizationMetadata,
