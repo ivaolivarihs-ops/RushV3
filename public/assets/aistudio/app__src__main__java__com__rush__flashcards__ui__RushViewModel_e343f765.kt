@@ -2285,8 +2285,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             _importProgress.value = TransferProgressState(
                 phase = TransferPhase.READING,
                 percent = 0,
-                detail = "Opening ${pending.fileName}...",
-                isActive = true
+                detail = "Opening ${pending.fileName}..."
             )
             try {
                 val totalBytes = queryFileSize(pending.uri)
@@ -2304,10 +2303,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                                 _importProgress.value = TransferProgressState(
                                     phase = phase,
                                     percent = pct.coerceIn(0, 100),
-                                    detail = detail,
-                                    isActive = phase != TransferPhase.COMPLETED &&
-                                        phase != TransferPhase.FAILED &&
-                                        phase != TransferPhase.CANCELLED
+                                    detail = detail
                                 )
                             }
                         )
@@ -2329,16 +2325,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 _importProgress.value = TransferProgressState(
                     phase = TransferPhase.COMPLETED,
                     percent = 100,
-                    detail = summaryMsg,
-                    isActive = false
+                    detail = summaryMsg
                 )
                 _statusMessage.value = summaryMsg
             } catch (_: CancellationException) {
                 _importProgress.value = TransferProgressState(
                     phase = TransferPhase.CANCELLED,
                     percent = _importProgress.value.percent,
-                    detail = "$formatLabel import cancelled.",
-                    isActive = false
+                    detail = "$formatLabel import cancelled."
                 )
                 _statusMessage.value = "$formatLabel import cancelled"
             } catch (e: Throwable) {
@@ -2347,8 +2341,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     phase = TransferPhase.FAILED,
                     percent = _importProgress.value.percent,
                     detail = msg,
-                    errorMessage = e.localizedMessage,
-                    isActive = false
+                    errorMessage = e.localizedMessage
                 )
                 _statusMessage.value = msg
             } finally {
@@ -2496,8 +2489,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             _exportProgress.value = TransferProgressState(
                 phase = TransferPhase.READING,
                 percent = 0,
-                detail = "Preparing ${format.label} export...",
-                isActive = true
+                detail = "Preparing ${format.label} export..."
             )
             try {
                 val msg = withContext(Dispatchers.IO) {
@@ -2511,10 +2503,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                                 _exportProgress.value = TransferProgressState(
                                     phase = phase,
                                     percent = pct.coerceIn(0, 100),
-                                    detail = detail,
-                                    isActive = phase != TransferPhase.COMPLETED &&
-                                        phase != TransferPhase.FAILED &&
-                                        phase != TransferPhase.CANCELLED
+                                    detail = detail
                                 )
                             }
                         )
@@ -2523,16 +2512,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 _exportProgress.value = TransferProgressState(
                     phase = TransferPhase.COMPLETED,
                     percent = 100,
-                    detail = msg,
-                    isActive = false
+                    detail = msg
                 )
                 _statusMessage.value = msg
             } catch (_: CancellationException) {
                 _exportProgress.value = TransferProgressState(
                     phase = TransferPhase.CANCELLED,
                     percent = _exportProgress.value.percent,
-                    detail = "Export cancelled.",
-                    isActive = false
+                    detail = "Export cancelled."
                 )
                 _statusMessage.value = "Export cancelled"
             } catch (e: Throwable) {
@@ -2541,8 +2528,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     phase = TransferPhase.FAILED,
                     percent = _exportProgress.value.percent,
                     detail = msg,
-                    errorMessage = e.localizedMessage,
-                    isActive = false
+                    errorMessage = e.localizedMessage
                 )
                 _statusMessage.value = msg
             }
