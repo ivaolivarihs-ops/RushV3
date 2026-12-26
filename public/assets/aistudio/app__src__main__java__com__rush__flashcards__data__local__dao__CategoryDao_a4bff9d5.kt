@@ -53,10 +53,12 @@ interface CategoryDao {
     @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND name LIKE '%' || :query || '%' ORDER BY name ASC")
     suspend fun search(query: String): List<CategoryEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // Use @Upsert instead of REPLACE so updating an existing category never triggers
+    // FOREIGN KEY ON DELETE SET_NULL on decks or cards.
+    @Upsert
     suspend fun upsert(category: CategoryEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAll(categories: List<CategoryEntity>)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)

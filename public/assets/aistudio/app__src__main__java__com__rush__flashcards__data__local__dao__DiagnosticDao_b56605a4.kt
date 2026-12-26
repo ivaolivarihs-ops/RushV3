@@ -52,19 +52,19 @@ interface DiagnosticDao {
     @Query("SELECT * FROM diagnostic_question_results WHERE id = :id")
     suspend fun getQuestionResultById(id: String): DiagnosticQuestionResultEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAssessment(assessment: DiagnosticAssessmentEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAssessments(assessments: List<DiagnosticAssessmentEntity>)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnoreAssessments(assessments: List<DiagnosticAssessmentEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertQuestionResult(result: DiagnosticQuestionResultEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertQuestionResults(results: List<DiagnosticQuestionResultEntity>)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)

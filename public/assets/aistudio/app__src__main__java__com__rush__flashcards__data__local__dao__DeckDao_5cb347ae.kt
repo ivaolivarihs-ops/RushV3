@@ -284,7 +284,10 @@ interface DeckDao {
     """)
     suspend fun searchDecks(query: String): List<DeckWithStats>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // Use @Upsert (INSERT ... ON CONFLICT DO UPDATE) instead of OnConflictStrategy.REPLACE.
+    // REPLACE executes DELETE+INSERT on PK conflict, which triggers FOREIGN KEY ON DELETE CASCADE
+    // on cards, deck_notes, review_history, and cram_sessions and wipes every card in the deck.
+    @Upsert
     suspend fun upsert(deck: DeckEntity)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -365,7 +368,7 @@ interface DeckDao {
     @Query("DELETE FROM decks WHERE deletedAt IS NOT NULL")
     suspend fun permanentlyDeleteAllTrashed(): Int
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAll(decks: List<DeckEntity>)
 
     @Query("DELETE FROM decks")

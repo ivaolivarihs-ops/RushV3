@@ -544,7 +544,7 @@ class RushRepository(
                 }
                 if (plan.decksToUpdate.isNotEmpty()) {
                     plan.decksToUpdate.chunked(200).forEach { batch ->
-                        deckDao.upsertAll(batch)
+                        deckDao.updateAll(batch)
                     }
                 }
                 if (encodedMeta != null) {
@@ -3466,7 +3466,7 @@ class RushRepository(
                 } else null
             }
             if (decksToBackfillCategory.isNotEmpty()) {
-                deckDao.upsertAll(decksToBackfillCategory)
+                deckDao.updateAll(decksToBackfillCategory)
             }
 
             val newDeckIds = newDecks.map { it.id }.toSet()
@@ -4233,7 +4233,7 @@ class RushRepository(
                     }
                 }
                 if (decksToInsert.isNotEmpty()) deckDao.insertIgnore(decksToInsert)
-                if (decksToUpdate.isNotEmpty()) deckDao.upsertAll(decksToUpdate)
+                if (decksToUpdate.isNotEmpty()) deckDao.updateAll(decksToUpdate)
 
                 val cardsToInsert = payload.cards
                     .filter { it.id !in existingCards }
@@ -4495,7 +4495,7 @@ class RushRepository(
                     }
                 }
                 if (decksToInsert.isNotEmpty()) deckDao.insertIgnore(decksToInsert)
-                if (decksToUpdate.isNotEmpty()) deckDao.upsertAll(decksToUpdate)
+                if (decksToUpdate.isNotEmpty()) deckDao.updateAll(decksToUpdate)
 
                 val cardsToInsert = payload.cards
                     .filter { it.id !in existingCards }

@@ -210,10 +210,12 @@ interface CardDao {
     @Query("SELECT * FROM cards WHERE id = :id")
     suspend fun getById(id: String): CardEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // Use @Upsert instead of REPLACE so updating an existing card never triggers
+    // FOREIGN KEY ON DELETE CASCADE on card_images or review_history.
+    @Upsert
     suspend fun upsert(card: CardEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAll(cards: List<CardEntity>)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
