@@ -223,7 +223,7 @@ class HierarchyCategorizerTest {
             categories = emptyList(),
             deckId = "d_ms",
             assignedLevel = HierarchyLevel.COURSE,
-            nowMs = now
+            now = now
         )
 
         val backupManager = ApkjBackupManager()

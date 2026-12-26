@@ -2812,7 +2812,7 @@ internal fun DeckCategoryUnifiedDialog(
         }
     }
 
-    val isCurrentlyManual = record?.isManualOverride == true || record?.source == HierarchyCategorizer.SOURCE_MANUAL
+    val isCurrentlyManual = record?.source == HierarchyCategorizer.SOURCE_MANUAL
     var manualLevelOverride by remember(deck.id, record) {
         mutableStateOf(
             if (isCurrentlyManual) HierarchyCategorizer.getAssignedLevel(record) else null
