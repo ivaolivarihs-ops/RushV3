@@ -355,7 +355,7 @@ class HierarchyCategorizerTest {
             categories = emptyList(),
             deckId = "d_root",
             assignedLevel = HierarchyLevel.PROGRAM,
-            customPath = mapOf(HierarchyLevel.PROGRAM to "Nursing Board Prep")
+            customNodeNames = mapOf(HierarchyLevel.PROGRAM to "Nursing Board Prep")
         )
 
         assertEquals(HierarchyLevel.PROGRAM, HierarchyCategorizer.getAssignedLevel(updated.records["d_root"]))
