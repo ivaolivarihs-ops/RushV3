@@ -301,13 +301,14 @@ fun HomeScreen(
                 val rowItems = gridRows[rowIdx]
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
                 ) {
                     rowItems.forEach { item ->
                         val isDragging = draggingDeckId == item.deck.id && isActuallyDragging
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .fillMaxHeight()
                                 .zIndex(if (isDragging) 10f else 0f)
                                 .graphicsLayer {
                                     if (isDragging) {
@@ -409,9 +410,9 @@ fun HomeScreen(
                                     { selectedDeckIds = if (isSelected) selectedDeckIds - item.deck.id else selectedDeckIds + item.deck.id }
                                 },
                                 modifier = if (rowIdx == 0 && item.deck.id == rowItems.first().deck.id) {
-                                    Modifier.fillMaxWidth().guideTarget(GuideTargets.HOME_DECKS_GRID)
+                                    Modifier.fillMaxWidth().fillMaxHeight().guideTarget(GuideTargets.HOME_DECKS_GRID)
                                 } else {
-                                    Modifier.fillMaxWidth()
+                                    Modifier.fillMaxWidth().fillMaxHeight()
                                 }
                             )
                         }

@@ -1747,7 +1747,7 @@ private fun OrganizerDeckTile(
         ),
         tonalElevation = 0.dp,
         modifier = modifier
-            .height(166.dp)
+            .height(128.dp)
             .clip(tileShape)
             .clickable(
                 interactionSource = tileInteraction,
@@ -1758,10 +1758,10 @@ private fun OrganizerDeckTile(
             }
     ) {
         Column(
-            verticalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
             modifier = Modifier
                 .fillMaxSize()
-                .padding(12.dp)
+                .padding(horizontal = 11.dp, vertical = 9.dp)
         ) {
             if (badgeLabel != null) {
                 AdaptiveFitText(
@@ -2167,15 +2167,15 @@ private fun CategoricalProgramCard(
         shape = tileShape,
         modifier = modifier
             .fillMaxWidth()
-            .height(158.dp)
+            .height(128.dp)
             .clip(tileShape)
             .clickable(onClick = onPrimaryClick)
     ) {
         Column(
-            verticalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 11.dp)
+                .padding(horizontal = 11.dp, vertical = 9.dp)
         ) {
             // Top Row: Subtle color dot + unboxed level metadata + quick icon actions
             Row(
@@ -2211,9 +2211,9 @@ private fun CategoricalProgramCard(
                     horizontalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     if (canPin) {
-                        IconButton(
-                            onClick = onTogglePin,
-                            modifier = Modifier.size(22.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(22.dp).clip(CircleShape).clickable(onClick = onTogglePin)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PushPin,
@@ -2224,9 +2224,9 @@ private fun CategoricalProgramCard(
                         }
                     }
                     node.primaryDeckId?.let { did ->
-                        IconButton(
-                            onClick = { onEditDeckHierarchy(did) },
-                            modifier = Modifier.size(22.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(22.dp).clip(CircleShape).clickable { onEditDeckHierarchy(did) }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Edit,
@@ -2235,9 +2235,9 @@ private fun CategoricalProgramCard(
                                 modifier = Modifier.size(13.dp)
                             )
                         }
-                        IconButton(
-                            onClick = { onOpenDeck(did) },
-                            modifier = Modifier.size(22.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(22.dp).clip(CircleShape).clickable { onOpenDeck(did) }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.OpenInNew,
@@ -2902,15 +2902,15 @@ private fun NestedCategoryItemCard(
         shape = cardShape,
         modifier = Modifier
             .fillMaxWidth()
-            .height(152.dp)
+            .height(124.dp)
             .clip(cardShape)
             .clickable(onClick = onPrimaryClick)
     ) {
         Column(
-            verticalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 11.dp, vertical = 10.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             // Top Row: Level dot + label + compact icon actions
             Row(
@@ -2946,9 +2946,9 @@ private fun NestedCategoryItemCard(
                     horizontalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     if (canPin) {
-                        IconButton(
-                            onClick = onTogglePin,
-                            modifier = Modifier.size(22.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(22.dp).clip(CircleShape).clickable(onClick = onTogglePin)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PushPin,
@@ -2959,9 +2959,9 @@ private fun NestedCategoryItemCard(
                         }
                     }
                     node.primaryDeckId?.let { did ->
-                        IconButton(
-                            onClick = { onEditDeckHierarchy(did) },
-                            modifier = Modifier.size(22.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(22.dp).clip(CircleShape).clickable { onEditDeckHierarchy(did) }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Edit,
@@ -2970,9 +2970,9 @@ private fun NestedCategoryItemCard(
                                 modifier = Modifier.size(12.dp)
                             )
                         }
-                        IconButton(
-                            onClick = { onOpenDeck(did) },
-                            modifier = Modifier.size(22.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(22.dp).clip(CircleShape).clickable { onOpenDeck(did) }
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.OpenInNew,

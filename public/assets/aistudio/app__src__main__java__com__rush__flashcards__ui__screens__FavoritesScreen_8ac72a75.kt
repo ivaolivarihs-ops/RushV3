@@ -125,7 +125,7 @@ fun FavoritesScreen(
                     val rowItems = gridRows[rowIdx]
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
                     ) {
                         rowItems.forEach { item ->
                             val isSelected = item.deck.id in selectedDeckIds
@@ -149,7 +149,7 @@ fun FavoritesScreen(
                                 onLongPress = if (isMoveModeActive) null else {
                                     { selectedDeckIds = if (isSelected) selectedDeckIds - item.deck.id else selectedDeckIds + item.deck.id }
                                 },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).fillMaxHeight()
                             )
                         }
                         if (rowItems.size == 1) {

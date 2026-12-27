@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -28,6 +29,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -218,7 +220,8 @@ fun CompactDeckCounters(
     reviewCards: Int,
     maxFontSize: TextUnit = 11.5.sp,
     minFontSize: TextUnit = 7.5.sp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    useIntrinsicSafeLayout: Boolean = false
 ) {
     val tokens = LocalRushThemeTokens.current
     val newTint = if (tokens.isDark) Color(0xFF7BB8FF) else Color(0xFF1D4ED8)
@@ -244,6 +247,27 @@ fun CompactDeckCounters(
                 append(reviewCards.toString())
             }
         }
+    }
+
+    if (useIntrinsicSafeLayout) {
+        val digitCount = newCards.toString().length + learningCards.toString().length + reviewCards.toString().length
+        val safeFontSize = when {
+            digitCount >= 12 -> minFontSize
+            digitCount >= 9 -> ((maxFontSize.value + minFontSize.value) * 0.5f).sp
+            else -> maxFontSize
+        }
+        Text(
+            text = counterText,
+            style = baseStyle.copy(
+                fontSize = safeFontSize,
+                lineHeight = (safeFontSize.value * 1.15f).sp
+            ),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+        return
     }
 
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -305,6 +329,92 @@ fun CompactDeckCounters(
             softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+/**
+ * Compact circular action button that avoids Material3 IconButton's hidden 48dp minimum
+ * layout footprint, eliminating dead vertical space in compact deck headers and rows.
+ */
+@Composable
+private fun CompactCardActionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    size: Dp = 28.dp,
+    iconSize: Dp = 18.dp,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) tint else tint.copy(alpha = 0.45f),
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+/**
+ * Shared circular learning progress indicator used by both DeckCard and MainDeckGridTile.
+ */
+@Composable
+private fun DeckProgressRing(
+    progress: Int,
+    trackColor: Color,
+    baseSize: Dp = 42.dp,
+    strokeWidth: Dp = 3.5.dp,
+    modifier: Modifier = Modifier
+) {
+    val fontScale = LocalDensity.current.fontScale
+    val ringSize = (baseSize.value * fontScale.coerceIn(1f, 1.3f)).dp
+    if (fontScale >= 1.7f) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = modifier
+        ) {
+            CircularProgressIndicator(
+                progress = { progress / 100f },
+                strokeWidth = strokeWidth,
+                trackColor = trackColor,
+                modifier = Modifier.size(34.dp)
+            )
+            Text(
+                text = "$progress%",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1
+            )
+        }
+    } else {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier.size(ringSize)
+        ) {
+            CircularProgressIndicator(
+                progress = { progress / 100f },
+                strokeWidth = strokeWidth,
+                trackColor = trackColor,
+                modifier = Modifier.fillMaxSize()
+            )
+            Text(
+                text = "$progress%",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -385,49 +495,17 @@ fun DeckCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
             ) {
-            if (fontScale >= 1.7f) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.widthIn(min = 52.dp)
-                ) {
-                    CircularProgressIndicator(
-                        progress = { progress / 100f },
-                        strokeWidth = 4.dp,
-                        trackColor = trackColor,
-                        modifier = Modifier.size(36.dp)
-                    )
-                    Text(
-                        text = "$progress%",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            } else {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(ringSize)
-                ) {
-                    CircularProgressIndicator(
-                        progress = { progress / 100f },
-                        strokeWidth = 4.dp,
-                        trackColor = trackColor,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Text(
-                        text = "$progress%",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
+            DeckProgressRing(
+                progress = progress,
+                trackColor = trackColor,
+                baseSize = 44.dp,
+                strokeWidth = 3.5.dp
+            )
 
             Column(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -514,32 +592,29 @@ fun DeckCard(
                 )
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onTogglePin != null) {
-                    IconButton(onClick = onTogglePin, enabled = !isMoveBlocked) {
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = if (item.deck.isPinned) "Unpin Deck" else "Pin Deck",
-                            tint = if (item.deck.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                IconButton(onClick = onToggleFavorite, enabled = !isMoveBlocked) {
-                    Icon(
-                        imageVector = if (item.deck.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                        contentDescription = "Favorite Deck",
-                        tint = if (item.deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                CompactCardActionButton(
+                    icon = if (item.deck.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    contentDescription = "Favorite Deck",
+                    tint = if (item.deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    onClick = onToggleFavorite,
+                    enabled = !isMoveBlocked,
+                    size = 30.dp,
+                    iconSize = 19.dp
+                )
                 if (!isMoveBlocked && (onTogglePin != null || onEditDeck != null || onDeleteDeck != null || onMoveDeck != null)) {
                     Box {
-                        IconButton(onClick = { menuExpanded = true }) {
-                            Icon(
-                                Icons.Rounded.MoreVert,
-                                contentDescription = "Deck Options",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        CompactCardActionButton(
+                            icon = Icons.Rounded.MoreVert,
+                            contentDescription = "Deck Options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            onClick = { menuExpanded = true },
+                            size = 30.dp,
+                            iconSize = 19.dp
+                        )
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                             onTogglePin?.let {
                                 DropdownMenuItem(
@@ -649,15 +724,12 @@ fun MainDeckGridTile(
     val onPrimaryTint = MaterialTheme.colorScheme.onPrimary
     val unselectedBadgeBorder = MaterialTheme.colorScheme.outline
 
-    // Fixed sleek tile height: long text shrinks cleanly inside instead of growing the box
-    val tileHeight = 144.dp
-
     Box(modifier = modifier) {
         RushModernCard(
             shape = tileShape,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(tileHeight)
+                .fillMaxHeight()
                 .alpha(if (isMoveBlocked) 0.45f else 1f)
                 .clip(tileShape)
                 .drawWithContent {
@@ -688,189 +760,173 @@ fun MainDeckGridTile(
                 )
         ) {
             Column(
-                verticalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(12.dp)
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 10.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                    if (isMoveBlocked) {
-                        Icon(
-                            imageVector = Icons.Rounded.Block,
-                            contentDescription = "Moving item",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    } else {
-                        if (item.deck.isPinned) {
+                        if (isMoveBlocked) {
                             Icon(
-                                imageVector = Icons.Rounded.PushPin,
-                                contentDescription = "Pinned Deck",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(15.dp)
+                                imageVector = Icons.Rounded.Block,
+                                contentDescription = "Moving item",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
                             )
-                        }
-                        if (item.deck.isMainDeck || item.subdeckCount > 0) {
-                            Surface(
-                                color = if (tokens.isGlossy && tokens.isDark) Color(0x26FFFFFF) else MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(6.dp),
-                                border = if (tokens.isGlossy) BorderStroke(0.75.dp, tokens.borderTop.copy(alpha = 0.55f)) else null
-                            ) {
-                                AdaptiveFitText(
-                                    text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxFontSize = 11.sp,
-                                    minFontSize = 7.5.sp,
-                                    maxLines = 1,
-                                    color = if (tokens.isGlossy && tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        } else {
+                            if (item.deck.isPinned) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PushPin,
+                                    contentDescription = "Pinned Deck",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
-                        } else if (!item.deck.isPinned) {
-                            Icon(
-                                imageVector = Icons.Rounded.Folder,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (item.deck.isMainDeck || item.subdeckCount > 0) {
+                                Surface(
+                                    color = if (tokens.isGlossy && tokens.isDark) Color(0x26FFFFFF) else MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = if (tokens.isGlossy) BorderStroke(0.75.dp, tokens.borderTop.copy(alpha = 0.55f)) else null
+                                ) {
+                                    Text(
+                                        text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (tokens.isGlossy && tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            } else if (!item.deck.isPinned) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        CompactCardActionButton(
+                            icon = if (item.deck.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                            contentDescription = "Favorite Deck",
+                            tint = if (item.deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            onClick = onToggleFavorite,
+                            enabled = !isMoveBlocked,
+                            size = 28.dp,
+                            iconSize = 18.dp
+                        )
+                        if (!isMoveBlocked && (onTogglePin != null || onEditDeck != null || onMoveDeck != null || onDeleteDeck != null)) {
+                            Box {
+                                CompactCardActionButton(
+                                    icon = Icons.Rounded.MoreVert,
+                                    contentDescription = "Deck Options",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    onClick = { menuExpanded = true },
+                                    size = 28.dp,
+                                    iconSize = 18.dp
+                                )
+                                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                                    onTogglePin?.let {
+                                        DropdownMenuItem(
+                                            text = { Text(if (item.deck.isPinned) "Unpin" else "Pin to Top") },
+                                            leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                                            onClick = { menuExpanded = false; it() }
+                                        )
+                                    }
+                                    onEditDeck?.let {
+                                        DropdownMenuItem(
+                                            text = { Text("Edit") },
+                                            onClick = { menuExpanded = false; it() }
+                                        )
+                                    }
+                                    onMoveDeck?.let {
+                                        DropdownMenuItem(
+                                            text = { Text("Move") },
+                                            onClick = { menuExpanded = false; it() }
+                                        )
+                                    }
+                                    onDeleteDeck?.let {
+                                        DropdownMenuItem(
+                                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                            onClick = { menuExpanded = false; it() }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 4.dp)
                 ) {
-                    IconButton(
-                        onClick = onToggleFavorite,
-                        enabled = !isMoveBlocked,
-                        modifier = Modifier.size(28.dp)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(
-                            imageVector = if (item.deck.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                            contentDescription = "Favorite Deck",
-                            tint = if (item.deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            text = item.deck.title,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 13.5.sp,
+                                lineHeight = 16.5.sp
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            minLines = 2,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "${item.totalCards} Card${if (item.totalCards == 1) "" else "s"}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 11.5.sp,
+                                lineHeight = 14.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        CompactDeckCounters(
+                            newCards = item.newCards,
+                            learningCards = item.learningCards,
+                            reviewCards = item.reviewCards,
+                            maxFontSize = 11.5.sp,
+                            minFontSize = 8.sp,
+                            modifier = Modifier.fillMaxWidth(),
+                            useIntrinsicSafeLayout = true
                         )
                     }
-                    if (!isMoveBlocked && (onTogglePin != null || onEditDeck != null || onMoveDeck != null || onDeleteDeck != null)) {
-                        Box {
-                            IconButton(
-                                onClick = { menuExpanded = true },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.MoreVert,
-                                    contentDescription = "Deck Options",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                                onTogglePin?.let {
-                                    DropdownMenuItem(
-                                        text = { Text(if (item.deck.isPinned) "Unpin" else "Pin to Top") },
-                                        leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
-                                        onClick = { menuExpanded = false; it() }
-                                    )
-                                }
-                                onEditDeck?.let {
-                                    DropdownMenuItem(
-                                        text = { Text("Edit") },
-                                        onClick = { menuExpanded = false; it() }
-                                    )
-                                }
-                                onMoveDeck?.let {
-                                    DropdownMenuItem(
-                                        text = { Text("Move") },
-                                        onClick = { menuExpanded = false; it() }
-                                    )
-                                }
-                                onDeleteDeck?.let {
-                                    DropdownMenuItem(
-                                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                        onClick = { menuExpanded = false; it() }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
-            Spacer(Modifier.height(4.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    AdaptiveFitText(
-                        text = item.deck.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxFontSize = 14.5.sp,
-                        minFontSize = 7.5.sp,
-                        maxLines = 2,
-                        maxHeight = 36.dp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    AdaptiveFitText(
-                        text = "${item.totalCards} Card${if (item.totalCards == 1) "" else "s"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        maxFontSize = 11.5.sp,
-                        minFontSize = 7.5.sp,
-                        maxLines = 1,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    CompactDeckCounters(
-                        newCards = item.newCards,
-                        learningCards = item.learningCards,
-                        reviewCards = item.reviewCards,
-                        maxFontSize = 11.5.sp,
-                        minFontSize = 7.5.sp,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(ringSize)
-                ) {
-                    CircularProgressIndicator(
-                        progress = { progress / 100f },
-                        strokeWidth = 3.5.dp,
+                    DeckProgressRing(
+                        progress = progress,
                         trackColor = trackColor,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    AdaptiveFitText(
-                        text = "$progress%",
-                        style = MaterialTheme.typography.labelSmall,
-                        maxFontSize = 11.sp,
-                        minFontSize = 7.sp,
-                        maxLines = 1,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 4.dp)
+                        baseSize = ringSize,
+                        strokeWidth = 3.5.dp
                     )
                 }
-            }
             }
         }
         if (isSelectionMode) {
