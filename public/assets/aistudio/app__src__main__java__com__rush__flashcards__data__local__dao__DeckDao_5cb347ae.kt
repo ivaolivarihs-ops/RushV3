@@ -376,4 +376,22 @@ interface DeckDao {
 
     @Query("SELECT MAX(updatedAt) FROM decks WHERE deletedAt IS NULL")
     suspend fun getLatestUpdatedAt(): Long?
+
+    @Query("SELECT * FROM decks ORDER BY deletedAt DESC, title ASC")
+    fun observeAllIncludingDeleted(): Flow<List<DeckEntity>>
+
+    @Query("SELECT * FROM decks")
+    suspend fun getAllIncludingDeletedOnce(): List<DeckEntity>
+
+    @Query("SELECT * FROM decks WHERE parentDeckId = :parentDeckId")
+    suspend fun getSubdecksIncludingDeletedOnce(parentDeckId: String): List<DeckEntity>
+
+    @Query("UPDATE decks SET deletedAt = :deletedAt WHERE id = :id AND deletedAt IS NULL")
+    suspend fun setDeletedAtIfActive(id: String, deletedAt: Long)
+
+    @Query("UPDATE decks SET deletedAt = :newDeletedAt WHERE id IN (:deckIds) AND deletedAt = :expectedDeletedAt")
+    suspend fun setDeletedAtForMatchingBatch(deckIds: List<String>, expectedDeletedAt: Long, newDeletedAt: Long?)
+
+    @Query("UPDATE decks SET parentDeckId = NULL, updatedAt = :updatedAt WHERE parentDeckId IN (:parentIds)")
+    suspend fun clearParentDeckForChildren(parentIds: List<String>, updatedAt: Long = System.currentTimeMillis())
 }

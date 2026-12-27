@@ -256,4 +256,19 @@ interface CardDao {
 
     @Query("DELETE FROM cards")
     suspend fun deleteAll()
+
+    @Query("UPDATE cards SET deletedAt = :deletedAt WHERE deckId = :deckId AND deletedAt IS NULL")
+    suspend fun setDeletedAtForDeckIfActive(deckId: String, deletedAt: Long)
+
+    @Query("UPDATE cards SET deletedAt = :newDeletedAt WHERE deckId IN (:deckIds) AND deletedAt = :expectedDeletedAt")
+    suspend fun setDeletedAtForDecksMatchingBatch(deckIds: List<String>, expectedDeletedAt: Long, newDeletedAt: Long?)
+
+    @Query("UPDATE cards SET deletedAt = NULL WHERE id IN (:cardIds) AND deletedAt IS NOT NULL")
+    suspend fun restoreCardsByIds(cardIds: List<String>): Int
+
+    @Query("UPDATE cards SET deckId = :newDeckId, deletedAt = NULL, updatedAt = :updatedAt WHERE id = :cardId AND deletedAt IS NOT NULL")
+    suspend fun setDeckAndRestore(cardId: String, newDeckId: String, updatedAt: Long = System.currentTimeMillis()): Int
+
+    @Query("DELETE FROM cards WHERE deckId IN (:deckIds) AND deletedAt IS NOT NULL")
+    suspend fun deleteAllDeletedByDeckIds(deckIds: List<String>)
 }

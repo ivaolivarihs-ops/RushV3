@@ -271,4 +271,85 @@ class DeckOrganizerTest {
         val deck = DeckEntity(id = "new-deck", title = "1/12/26 0830")
         assertFalse(deck.isFavorite)
     }
+
+    @Test
+    fun `formatTrashTimestamp formats local date and 24-hour military time with colon`() {
+        val zone = ZoneId.of("UTC")
+        val morning = LocalDateTime.of(2026, 12, 27, 9, 45).atZone(zone).toInstant().toEpochMilli()
+        val afternoon = LocalDateTime.of(2026, 12, 27, 14, 32).atZone(zone).toInstant().toEpochMilli()
+        val evening = LocalDateTime.of(2026, 12, 27, 21, 8).atZone(zone).toInstant().toEpochMilli()
+
+        assertEquals("12/27/26", DeckOrganizer.formatTrashDate(morning, zone))
+        assertEquals("09:45", DeckOrganizer.formatTrashTime(morning, zone))
+        assertEquals("12/27/26 09:45", DeckOrganizer.formatTrashTimestamp(morning, zone))
+        assertEquals("12/27/26 14:32", DeckOrganizer.formatTrashTimestamp(afternoon, zone))
+        assertEquals("12/27/26 21:08", DeckOrganizer.formatTrashTimestamp(evening, zone))
+    }
+
+    @Test
+    fun `buildUnifiedTrashRecords groups complete deck deletions and separates earlier individual card deletions`() {
+        val earlyCardDeletedAt = 1_000L
+        val deckDeletedAt = 2_000L
+        val lateCardDeletedAt = 3_000L
+
+        val parentDeck = DeckEntity(id = "d-root", title = "Medical-Surgical Nursing", deletedAt = deckDeletedAt)
+        val subDeck = DeckEntity(id = "d-sub", title = "Cardiology", parentDeckId = "d-root", deletedAt = deckDeletedAt)
+        val activeDeck = DeckEntity(id = "d-active", title = "Pharmacology")
+
+        val deletedCards = listOf(
+            // Deleted individually BEFORE parent deck was deleted -> must remain a separate FLASHCARD record
+            CardEntity(id = "c-early", deckId = "d-root", front = "Early card", back = "A", deletedAt = earlyCardDeletedAt),
+            // Deleted in SAME batch as parent deck -> grouped into DECK record, NOT listed individually
+            CardEntity(id = "c-batch-1", deckId = "d-root", front = "Root batch card", back = "A", deletedAt = deckDeletedAt),
+            CardEntity(id = "c-batch-2", deckId = "d-sub", front = "Sub batch card", back = "A", deletedAt = deckDeletedAt),
+            // Deleted individually from active deck -> most recent record
+            CardEntity(id = "c-active-del", deckId = "d-active", front = "Single card", back = "A", deletedAt = lateCardDeletedAt),
+            // Orphaned card whose original deck no longer exists
+            CardEntity(id = "c-orphan", deckId = "d-gone", front = "Orphan card", back = "A", deletedAt = 1_500L)
+        )
+
+        val records = DeckOrganizer.buildUnifiedTrashRecords(
+            allDecksIncludingDeleted = listOf(parentDeck, subDeck, activeDeck),
+            deletedCards = deletedCards,
+            deletedCategories = emptyList()
+        )
+
+        // Expected order (deletedAt DESC): c-active-del (3000), d-root (2000), c-orphan (1500), c-early (1000)
+        assertEquals(4, records.size)
+        assertEquals(
+            listOf("card:c-active-del", "deck:d-root", "card:c-orphan", "card:c-early"),
+            records.map { it.selectionKey }
+        )
+
+        val deckRec = records[1] as DeckOrganizer.TrashRecord.DeckRecord
+        assertEquals(DeckOrganizer.TrashItemType.DECK, deckRec.type)
+        assertEquals(2, deckRec.totalCards)
+        assertEquals(1, deckRec.subdeckCount)
+
+        val earlyCardRec = records[3] as DeckOrganizer.TrashRecord.CardRecord
+        assertEquals(DeckOrganizer.TrashItemType.FLASHCARD, earlyCardRec.type)
+        assertEquals("Medical-Surgical Nursing", earlyCardRec.deckTitle)
+        assertTrue(earlyCardRec.parentDeckExists)
+        assertTrue(earlyCardRec.parentDeckIsDeleted)
+
+        val orphanRec = records[2] as DeckOrganizer.TrashRecord.CardRecord
+        assertFalse(orphanRec.parentDeckExists)
+        assertFalse(orphanRec.parentDeckIsDeleted)
+        assertEquals("Deleted Deck", orphanRec.deckTitle)
+    }
+
+    @Test
+    fun `collectSameBatchDeletedDeckIds isolates batch timestamps and protects against cycles`() {
+        val a = DeckEntity(id = "a", title = "A", parentDeckId = "b", deletedAt = 500L)
+        val b = DeckEntity(id = "b", title = "B", parentDeckId = "a", deletedAt = 500L)
+        val diffBatchChild = DeckEntity(id = "c", title = "C", parentDeckId = "a", deletedAt = 900L)
+        val activeChild = DeckEntity(id = "d", title = "D", parentDeckId = "a", deletedAt = null)
+
+        val ids = DeckOrganizer.collectSameBatchDeletedDeckIds("a", 500L, listOf(a, b, diffBatchChild, activeChild))
+        assertEquals(setOf("a", "b"), ids.toSet())
+        assertEquals(2, ids.size)
+
+        assertTrue(DeckOrganizer.collectSameBatchDeletedDeckIds("a", 999L, listOf(a, b)).isEmpty())
+    }
 }
+

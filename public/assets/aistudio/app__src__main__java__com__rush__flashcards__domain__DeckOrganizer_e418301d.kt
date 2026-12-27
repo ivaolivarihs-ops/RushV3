@@ -1005,4 +1005,208 @@ object DeckOrganizer {
         }
         return "$base $suffix"
     }
+
+    enum class TrashItemType {
+        DECK,
+        FLASHCARD,
+        CATEGORY
+    }
+
+    data class TrashTimestampParts(
+        val date: String,
+        val time: String,
+        val combined: String
+    )
+
+    sealed class TrashRecord(
+        open val selectionKey: String,
+        open val type: TrashItemType,
+        open val deletedAt: Long
+    ) {
+        data class DeckRecord(
+            val deck: DeckEntity,
+            val totalCards: Int,
+            val subdeckCount: Int,
+            override val deletedAt: Long
+        ) : TrashRecord(
+            selectionKey = "deck:${deck.id}",
+            type = TrashItemType.DECK,
+            deletedAt = deletedAt
+        )
+
+        data class CardRecord(
+            val card: CardEntity,
+            val deckTitle: String,
+            val parentDeckExists: Boolean,
+            val parentDeckIsDeleted: Boolean,
+            override val deletedAt: Long
+        ) : TrashRecord(
+            selectionKey = "card:${card.id}",
+            type = TrashItemType.FLASHCARD,
+            deletedAt = deletedAt
+        )
+
+        data class CategoryRecord(
+            val category: CategoryEntity,
+            override val deletedAt: Long
+        ) : TrashRecord(
+            selectionKey = "cat:${category.id}",
+            type = TrashItemType.CATEGORY,
+            deletedAt = deletedAt
+        )
+    }
+
+    /**
+     * Formats [epochMillis] in the device's local timezone as `M/D/YY` (numeric date, no leading zeros on month/day).
+     */
+    fun formatTrashDate(epochMillis: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
+        val dt = Instant.ofEpochMilli(epochMillis).atZone(zoneId).toLocalDateTime()
+        val year = (dt.year % 100).toString().padStart(2, '0')
+        return "${dt.monthValue}/${dt.dayOfMonth}/$year"
+    }
+
+    /**
+     * Formats [epochMillis] in the device's local timezone as 24-hour military time `HH:mm`.
+     */
+    fun formatTrashTime(epochMillis: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
+        val dt = Instant.ofEpochMilli(epochMillis).atZone(zoneId).toLocalDateTime()
+        val hour = dt.hour.toString().padStart(2, '0')
+        val minute = dt.minute.toString().padStart(2, '0')
+        return "$hour:$minute"
+    }
+
+    /**
+     * Formats [epochMillis] in the device's local timezone strictly as `M/D/YY HH:mm`
+     * (e.g. `12/27/26 09:45`, `12/27/26 14:32`, `12/27/26 21:08`).
+     */
+    fun formatTrashTimestamp(epochMillis: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
+        return "${formatTrashDate(epochMillis, zoneId)} ${formatTrashTime(epochMillis, zoneId)}"
+    }
+
+    fun formatTrashTimestampParts(epochMillis: Long, zoneId: ZoneId = ZoneId.systemDefault()): TrashTimestampParts {
+        val date = formatTrashDate(epochMillis, zoneId)
+        val time = formatTrashTime(epochMillis, zoneId)
+        return TrashTimestampParts(date = date, time = time, combined = "$date $time")
+    }
+
+    /**
+     * Builds unified Trash records distinguishing:
+     * - Complete deleted decks (grouping subdecks + cards deleted in the same batch under the root deleted deck)
+     * - Individually deleted flashcards (cards deleted separately from their parent deck, never duplicating deck-deleted cards)
+     * - Deleted categories
+     *
+     * Sorted by most recently deleted (`deletedAt DESC`).
+     */
+    fun buildUnifiedTrashRecords(
+        allDecksIncludingDeleted: List<DeckEntity>,
+        deletedCards: List<CardEntity>,
+        deletedCategories: List<CategoryEntity>
+    ): List<TrashRecord> {
+        val deckById = allDecksIncludingDeleted.associateBy { it.id }
+        val childrenByParent = allDecksIncludingDeleted.groupBy { it.parentDeckId }
+        val deletedCardsByDeck = deletedCards.filter { it.deletedAt != null }.groupBy { it.deckId }
+
+        val deckRecords = ArrayList<TrashRecord.DeckRecord>()
+        for (deck in allDecksIncludingDeleted) {
+            val deckDelAt = deck.deletedAt ?: continue
+            val parent = deck.parentDeckId?.let { deckById[it] }
+            // Skip child decks that were deleted together with their parent in the same batch
+            if (parent != null && parent.deletedAt == deckDelAt) {
+                continue
+            }
+
+            // Collect all descendant decks deleted in the same batch (cycle-safe)
+            val visited = HashSet<String>()
+            val queue = ArrayDeque<String>()
+            queue.add(deck.id)
+            visited.add(deck.id)
+            var totalCardsInBatch = 0
+            var subdeckCount = 0
+
+            while (queue.isNotEmpty()) {
+                val curId = queue.removeFirst()
+                val curCards = deletedCardsByDeck[curId].orEmpty()
+                totalCardsInBatch += curCards.count { it.deletedAt == deckDelAt }
+                childrenByParent[curId].orEmpty().forEach { child ->
+                    if (child.deletedAt == deckDelAt && visited.add(child.id)) {
+                        subdeckCount++
+                        queue.add(child.id)
+                    }
+                }
+            }
+
+            deckRecords.add(
+                TrashRecord.DeckRecord(
+                    deck = deck,
+                    totalCards = totalCardsInBatch,
+                    subdeckCount = subdeckCount,
+                    deletedAt = deckDelAt
+                )
+            )
+        }
+
+        val cardRecords = ArrayList<TrashRecord.CardRecord>()
+        for (card in deletedCards) {
+            val cardDelAt = card.deletedAt ?: continue
+            val parentDeck = deckById[card.deckId]
+            // Exclude cards that belong to a deck deletion batch with matching deletedAt
+            if (parentDeck != null && parentDeck.deletedAt != null && parentDeck.deletedAt == cardDelAt) {
+                continue
+            }
+            cardRecords.add(
+                TrashRecord.CardRecord(
+                    card = card,
+                    deckTitle = parentDeck?.title?.takeIf { it.isNotBlank() } ?: "Deleted Deck",
+                    parentDeckExists = parentDeck != null,
+                    parentDeckIsDeleted = parentDeck?.deletedAt != null,
+                    deletedAt = cardDelAt
+                )
+            )
+        }
+
+        val categoryRecords = deletedCategories.mapNotNull { cat ->
+            val catDelAt = cat.deletedAt ?: return@mapNotNull null
+            TrashRecord.CategoryRecord(category = cat, deletedAt = catDelAt)
+        }
+
+        return (deckRecords + cardRecords + categoryRecords).sortedWith(
+            compareByDescending<TrashRecord> { it.deletedAt }
+                .thenBy {
+                    when (it) {
+                        is TrashRecord.DeckRecord -> it.deck.title.lowercase()
+                        is TrashRecord.CardRecord -> it.card.front.lowercase()
+                        is TrashRecord.CategoryRecord -> it.category.name.lowercase()
+                    }
+                }
+        )
+    }
+
+    /**
+     * Collects [rootDeckId] and all descendant deck IDs that share [batchDeletedAt] (cycle-safe).
+     */
+    fun collectSameBatchDeletedDeckIds(
+        rootDeckId: String,
+        batchDeletedAt: Long,
+        allDecksIncludingDeleted: List<DeckEntity>
+    ): List<String> {
+        val deckById = allDecksIncludingDeleted.associateBy { it.id }
+        val root = deckById[rootDeckId] ?: return emptyList()
+        if (root.deletedAt != batchDeletedAt) return emptyList()
+        val childrenByParent = allDecksIncludingDeleted.groupBy { it.parentDeckId }
+        val result = ArrayList<String>()
+        val visited = HashSet<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(rootDeckId)
+        visited.add(rootDeckId)
+        while (queue.isNotEmpty()) {
+            val curId = queue.removeFirst()
+            result.add(curId)
+            childrenByParent[curId].orEmpty().forEach { child ->
+                if (child.deletedAt == batchDeletedAt && visited.add(child.id)) {
+                    queue.add(child.id)
+                }
+            }
+        }
+        return result
+    }
 }

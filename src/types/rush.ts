@@ -437,4 +437,5 @@ export type Route =
   | { name: 'search' }
   | { name: 'export'; preselectedDeckId?: string }
   | { name: 'import' }
+  | { name: 'trash' }
   | { name: 'settings' };

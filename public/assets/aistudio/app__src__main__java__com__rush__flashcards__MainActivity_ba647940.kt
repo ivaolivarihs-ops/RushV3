@@ -853,19 +853,32 @@ fun RushAppShell(vm: RushViewModel) {
                     )
                 }
                 composable(RushRoutes.TRASH) {
-                    val deletedDecks by vm.deletedDecks.collectAsState()
-                    val deletedCards by vm.deletedCards.collectAsState()
-                    val deletedCategories by vm.deletedCategories.collectAsState()
+                    val trashRecords by vm.trashRecords.collectAsState()
                     TrashScreen(
-                        deletedDecks = deletedDecks,
-                        deletedCards = deletedCards,
-                        deletedCategories = deletedCategories,
+                        trashRecords = trashRecords,
                         onRestoreDeck = vm::restoreDeck,
-                        onRestoreCard = vm::restoreCard,
+                        onRestoreCard = { cardId, restoreParent, useRecovered, onConflict ->
+                            vm.restoreCard(
+                                cardId = cardId,
+                                restoreParentDeckIfTrashed = restoreParent,
+                                useRecoveredDeckIfParentMissing = useRecovered,
+                                onParentConflict = onConflict
+                            )
+                        },
                         onRestoreCategory = vm::restoreCategory,
+                        onRestoreSelection = { deckIds, cardIds, categoryIds, moveOrphans, onNeedConfirm ->
+                            vm.restoreTrashSelection(
+                                deckIds = deckIds,
+                                cardIds = cardIds,
+                                categoryIds = categoryIds,
+                                moveOrphanCardsToRecoveredDeck = moveOrphans,
+                                onOrphanCardsNeedConfirmation = onNeedConfirm
+                            )
+                        },
                         onPermanentDeleteDeck = vm::permanentlyDeleteDeck,
                         onPermanentDeleteCard = vm::permanentlyDeleteCard,
                         onPermanentDeleteCategory = vm::permanentlyDeleteCategory,
+                        onPermanentDeleteSelection = vm::permanentlyDeleteTrashSelection,
                         onEmptyTrash = vm::emptyTrash
                     )
                 }

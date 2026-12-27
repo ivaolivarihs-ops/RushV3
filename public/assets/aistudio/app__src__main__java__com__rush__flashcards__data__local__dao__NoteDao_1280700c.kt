@@ -54,4 +54,10 @@ interface NoteDao {
 
     @Query("DELETE FROM deck_notes")
     suspend fun deleteAll()
+
+    @Query("UPDATE deck_notes SET deletedAt = :deletedAt WHERE deckId = :deckId AND deletedAt IS NULL")
+    suspend fun setDeletedAtForDeckIfActive(deckId: String, deletedAt: Long)
+
+    @Query("UPDATE deck_notes SET deletedAt = :newDeletedAt WHERE deckId IN (:deckIds) AND deletedAt = :expectedDeletedAt")
+    suspend fun setDeletedAtForDecksMatchingBatch(deckIds: List<String>, expectedDeletedAt: Long, newDeletedAt: Long?)
 }

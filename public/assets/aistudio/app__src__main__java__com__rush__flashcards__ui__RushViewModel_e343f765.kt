@@ -25,6 +25,7 @@ import com.rush.flashcards.data.repository.ApkgDuplicatePreview
 import com.rush.flashcards.data.repository.ApkgDuplicateStrategy
 import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.data.repository.GlobalSearchResults
+import com.rush.flashcards.data.repository.RestoreCardResult
 import com.rush.flashcards.domain.*
 import com.rush.flashcards.ui.theme.RushAppTheme
 import com.rush.flashcards.domain.GuideCatalog
@@ -367,11 +368,26 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val knownReviews: StateFlow<Int> = repo.observeKnownReviews()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    val allDecksIncludingDeleted: StateFlow<List<DeckEntity>> = repo.observeAllDecksIncludingDeleted()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val deletedDecks: StateFlow<List<DeckEntity>> = repo.observeDeletedDecks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val deletedCards: StateFlow<List<CardEntity>> = repo.observeDeletedCards()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val deletedCategories: StateFlow<List<CategoryEntity>> = repo.observeDeletedCategories()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val trashRecords: StateFlow<List<DeckOrganizer.TrashRecord>> = combine(
+        allDecksIncludingDeleted,
+        deletedCards,
+        deletedCategories
+    ) { allDecksRaw, delCards, delCats ->
+        DeckOrganizer.buildUnifiedTrashRecords(
+            allDecksIncludingDeleted = allDecksRaw,
+            deletedCards = delCards,
+            deletedCategories = delCats
+        )
+    }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val initialSavedThemeMode: String? = RushThemePreferences.getSavedThemeMode(application)
     private val initialSavedTextScale: Float = RushThemePreferences.getSavedTextScale(application)
@@ -1553,12 +1569,129 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         return FsrsScheduler.previewAll(card, _schedulingSettings.value)
     }
 
-    fun restoreDeck(deckId: String) { viewModelScope.launch { repo.restoreDeck(deckId) } }
-    fun restoreCard(cardId: String) { viewModelScope.launch { repo.restoreCard(cardId) } }
-    fun restoreCategory(categoryId: String) { viewModelScope.launch { repo.restoreCategory(categoryId) } }
-    fun permanentlyDeleteDeck(deckId: String) { viewModelScope.launch { repo.permanentlyDeleteDeck(deckId) } }
-    fun permanentlyDeleteCard(cardId: String) { viewModelScope.launch { repo.permanentlyDeleteCard(cardId) } }
-    fun permanentlyDeleteCategory(categoryId: String) { viewModelScope.launch { repo.permanentlyDeleteCategory(categoryId) } }
+    fun restoreDeck(deckId: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { repo.restoreDeck(deckId) }
+            _statusMessage.value = when {
+                res.restoredDecks == 0 -> "Deck is already restored or unavailable"
+                res.detachedFromParent -> "Restored deck (${res.restoredCards} cards) at top level"
+                res.restoredDecks > 1 -> "Restored deck tree (${res.restoredDecks} decks, ${res.restoredCards} cards)"
+                else -> "Restored deck (${res.restoredCards} cards)"
+            }
+        }
+    }
+
+    fun restoreCard(
+        cardId: String,
+        restoreParentDeckIfTrashed: Boolean = false,
+        useRecoveredDeckIfParentMissing: Boolean = false,
+        onParentConflict: (RestoreCardResult) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                repo.restoreCardWithResult(
+                    cardId = cardId,
+                    restoreParentDeckIfTrashed = restoreParentDeckIfTrashed,
+                    useRecoveredDeckIfParentMissing = useRecoveredDeckIfParentMissing
+                )
+            }
+            when (res) {
+                is RestoreCardResult.RestoredToOriginal -> _statusMessage.value = "Restored flashcard to '${res.deckTitle}'"
+                is RestoreCardResult.RestoredWithParentDeck -> _statusMessage.value = "Restored '${res.deckTitle}' and flashcard"
+                is RestoreCardResult.RestoredToRecoveredDeck -> _statusMessage.value = "Restored flashcard to '${res.deckTitle}'"
+                is RestoreCardResult.ParentInTrash, is RestoreCardResult.ParentMissing -> onParentConflict(res)
+                RestoreCardResult.AlreadyActive -> _statusMessage.value = "Flashcard is already restored"
+                RestoreCardResult.NotFound -> _statusMessage.value = "Flashcard no longer exists"
+            }
+        }
+    }
+
+    fun restoreCategory(categoryId: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.restoreCategory(categoryId) }
+            _statusMessage.value = "Restored category"
+        }
+    }
+
+    fun restoreTrashSelection(
+        deckIds: List<String>,
+        cardIds: List<String>,
+        categoryIds: List<String>,
+        moveOrphanCardsToRecoveredDeck: Boolean = false,
+        onOrphanCardsNeedConfirmation: (Int) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                repo.restoreTrashSelection(
+                    deckIds = deckIds,
+                    cardIds = cardIds,
+                    categoryIds = categoryIds,
+                    moveOrphanCardsToRecoveredDeck = moveOrphanCardsToRecoveredDeck
+                )
+            }
+            if (res.skippedOrphanCards > 0 && !moveOrphanCardsToRecoveredDeck) {
+                onOrphanCardsNeedConfirmation(res.skippedOrphanCards)
+            } else {
+                val parts = buildList {
+                    if (res.restoredDecks > 0) add("${res.restoredDecks} deck(s)")
+                    if (res.restoredCards > 0) add("${res.restoredCards} card(s)")
+                    if (res.restoredCategories > 0) add("${res.restoredCategories} category(ies)")
+                }
+                _statusMessage.value = if (parts.isNotEmpty()) {
+                    "Restored ${parts.joinToString(", ")}"
+                } else {
+                    "Nothing needed restoration"
+                }
+            }
+        }
+    }
+
+    fun permanentlyDeleteDeck(deckId: String) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { repo.permanentlyDeleteDeck(deckId) }
+            _statusMessage.value = if (res.decksDeleted > 0) {
+                "Permanently deleted ${res.decksDeleted} deck(s)"
+            } else {
+                "Deck already deleted"
+            }
+        }
+    }
+
+    fun permanentlyDeleteCard(cardId: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.permanentlyDeleteCard(cardId) }
+            _statusMessage.value = "Permanently deleted flashcard"
+        }
+    }
+
+    fun permanentlyDeleteCategory(categoryId: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.permanentlyDeleteCategory(categoryId) }
+            _statusMessage.value = "Permanently deleted category"
+        }
+    }
+
+    fun permanentlyDeleteTrashSelection(
+        deckIds: List<String>,
+        cardIds: List<String>,
+        categoryIds: List<String>
+    ) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                repo.permanentlyDeleteTrashSelection(
+                    deckIds = deckIds,
+                    cardIds = cardIds,
+                    categoryIds = categoryIds
+                )
+            }
+            val total = res.decksDeleted + res.cardsDeleted + res.categoriesDeleted
+            _statusMessage.value = if (total > 0) {
+                "Permanently deleted selected Trash items"
+            } else {
+                "No items were deleted"
+            }
+        }
+    }
 
     fun emptyTrash() {
         viewModelScope.launch {

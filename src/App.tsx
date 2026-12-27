@@ -10,6 +10,7 @@ import {
   Search,
   Settings,
   Smartphone,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -61,7 +62,16 @@ import {
   SearchView,
   SettingsView,
 } from './components/SecondaryViews';
+import {
+  buildUnifiedTrashRecords,
+  emptyTrash,
+  permanentlyDeleteTrashSelection,
+  restoreCardFromTrash,
+  restoreDeckFromTrash,
+  restoreTrashSelection,
+} from './utils/trash';
 import { StatisticsView } from './components/StatisticsView';
+import { TrashView } from './components/TrashView';
 
 export default function App() {
   const [collection, setCollection] = useState<RushCollection | null>(null);
@@ -480,10 +490,14 @@ export default function App() {
         }
         return {
           ...prev,
-          decks: prev.decks.map((d) => (toDelete.has(d.id) ? { ...d, deletedAt: now } : d)),
-          cards: prev.cards.map((c) => (toDelete.has(c.deckId) ? { ...c, deletedAt: now } : c)),
+          decks: prev.decks.map((d) =>
+            toDelete.has(d.id) && d.deletedAt == null ? { ...d, deletedAt: now } : d,
+          ),
+          cards: prev.cards.map((c) =>
+            toDelete.has(c.deckId) && c.deletedAt == null ? { ...c, deletedAt: now } : c,
+          ),
           deckNotes: prev.deckNotes.map((n) =>
-            toDelete.has(n.deckId) ? { ...n, deletedAt: now } : n,
+            toDelete.has(n.deckId) && n.deletedAt == null ? { ...n, deletedAt: now } : n,
           ),
         };
       });
@@ -609,6 +623,7 @@ export default function App() {
     { id: 'search', label: 'Search', icon: <Search className="w-4 h-4" /> },
     { id: 'export', label: 'Export', icon: <Download className="w-4 h-4" /> },
     { id: 'import', label: 'Import', icon: <Upload className="w-4 h-4" /> },
+    { id: 'trash', label: 'Trash', icon: <Trash2 className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];
 
@@ -803,6 +818,111 @@ export default function App() {
       );
     }
 
+    if (route.name === 'trash') {
+      const trashRecords = buildUnifiedTrashRecords(
+        collection.decks,
+        collection.cards,
+        collection.categories,
+      );
+      return (
+        <TrashView
+          records={trashRecords}
+          onRestoreDeck={(deckId) => {
+            const res = restoreDeckFromTrash(collection, deckId);
+            setCollection(res.collection);
+            saveCollectionToStorage(res.collection);
+            notify(
+              `Restored ${res.decksRestored} ${res.decksRestored === 1 ? 'deck' : 'decks'} (${res.cardsRestored} ${res.cardsRestored === 1 ? 'card' : 'cards'})`,
+            );
+          }}
+          onRestoreCard={(cardId, options) => {
+            const res = restoreCardFromTrash(collection, cardId, options);
+            if (res.kind === 'PARENT_IN_TRASH') {
+              return { kind: 'PARENT_IN_TRASH', parentDeckTitle: res.parentDeckTitle };
+            }
+            if (res.kind === 'PARENT_MISSING') {
+              return { kind: 'PARENT_MISSING' };
+            }
+            if (res.kind === 'RESTORED_TO_ORIGINAL') {
+              setCollection(res.collection);
+              saveCollectionToStorage(res.collection);
+              notify(`Restored flashcard to "${res.deckTitle}"`);
+            } else if (res.kind === 'RESTORED_WITH_PARENT_DECK') {
+              setCollection(res.collection);
+              saveCollectionToStorage(res.collection);
+              notify(`Restored "${res.deckTitle}" and flashcard`);
+            } else if (res.kind === 'RESTORED_TO_RECOVERED_DECK') {
+              setCollection(res.collection);
+              saveCollectionToStorage(res.collection);
+              notify(`Restored flashcard to "${res.deckTitle}"`);
+            }
+            return { kind: 'DONE' };
+          }}
+          onRestoreCategory={(categoryId) => {
+            commit((prev) => ({
+              ...prev,
+              categories: prev.categories.map((c) =>
+                c.id === categoryId ? { ...c, deletedAt: null, updatedAt: Date.now() } : c,
+              ),
+            }));
+            notify('Category restored');
+          }}
+          onRestoreSelection={(selection) => {
+            const res = restoreTrashSelection(collection, selection);
+            setCollection(res.collection);
+            saveCollectionToStorage(res.collection);
+            const total = res.restoredDecks + res.restoredCards + res.restoredCategories;
+            if (total > 0) {
+              notify(`Restored ${total} ${total === 1 ? 'item' : 'items'}`);
+            }
+            return { orphanCardsPending: res.orphanCardsPending };
+          }}
+          onPermanentDeleteDeck={(deckId) => {
+            const res = permanentlyDeleteTrashSelection(collection, {
+              deckIds: [deckId],
+              cardIds: [],
+              categoryIds: [],
+            });
+            setCollection(res.collection);
+            saveCollectionToStorage(res.collection);
+            notify('Deck permanently deleted');
+          }}
+          onPermanentDeleteCard={(cardId) => {
+            const res = permanentlyDeleteTrashSelection(collection, {
+              deckIds: [],
+              cardIds: [cardId],
+              categoryIds: [],
+            });
+            setCollection(res.collection);
+            saveCollectionToStorage(res.collection);
+            notify('Flashcard permanently deleted');
+          }}
+          onPermanentDeleteCategory={(categoryId) => {
+            const res = permanentlyDeleteTrashSelection(collection, {
+              deckIds: [],
+              cardIds: [],
+              categoryIds: [categoryId],
+            });
+            setCollection(res.collection);
+            saveCollectionToStorage(res.collection);
+            notify('Category permanently deleted');
+          }}
+          onPermanentDeleteSelection={(selection) => {
+            const res = permanentlyDeleteTrashSelection(collection, selection);
+            setCollection(res.collection);
+            saveCollectionToStorage(res.collection);
+            notify('Selected items permanently deleted');
+          }}
+          onEmptyTrash={() => {
+            const res = emptyTrash(collection);
+            setCollection(res.collection);
+            saveCollectionToStorage(res.collection);
+            notify('Trash emptied');
+          }}
+        />
+      );
+    }
+
     if (route.name === 'settings') {
       return (
         <SettingsView
@@ -833,6 +953,8 @@ export default function App() {
         return 'Import';
       case 'export':
         return 'Export';
+      case 'trash':
+        return 'Trash';
       case 'settings':
         return 'Settings';
       case 'deck':

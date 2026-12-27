@@ -705,6 +705,7 @@ class RushRepository(
             )
     }.flowOn(Dispatchers.Default)
     fun observeDeletedDecks(): Flow<List<DeckEntity>> = deckDao.observeDeleted()
+    fun observeAllDecksIncludingDeleted(): Flow<List<DeckEntity>> = deckDao.observeAllIncludingDeleted()
     fun observeDeletedCards(): Flow<List<CardEntity>> = cardDao.observeDeleted()
     fun observeDeletedCategories(): Flow<List<CategoryEntity>> = categoryDao.observeDeleted()
     fun observeDeck(deckId: String): Flow<DeckEntity?> = deckDao.observeById(deckId)
@@ -873,9 +874,9 @@ class RushRepository(
             if (beforeDecks.isEmpty()) return@withTransaction null
             val beforeCards = scopeList.chunked(900).flatMap { cardDao.getByDeckIdsOnce(it) }
             scopeList.forEach { id ->
-                deckDao.setDeletedAt(id, now)
-                cardDao.setDeletedAtForDeck(id, now)
-                noteDao.setDeletedAtForDeck(id, now)
+                deckDao.setDeletedAtIfActive(id, now)
+                cardDao.setDeletedAtForDeckIfActive(id, now)
+                noteDao.setDeletedAtForDeckIfActive(id, now)
             }
             val afterDecks = beforeDecks.map { it.copy(deletedAt = now) }
             val afterCards = beforeCards.map { it.copy(deletedAt = now) }
@@ -2303,40 +2304,85 @@ class RushRepository(
             val allDecks = deckDao.getAllOnce()
             val scopeIds = DeckOrganizer.collectDescendantDeckIds(deckId, allDecks)
             scopeIds.forEach { id ->
-                deckDao.setDeletedAt(id, now)
-                cardDao.setDeletedAtForDeck(id, now)
-                noteDao.setDeletedAtForDeck(id, now)
+                deckDao.setDeletedAtIfActive(id, now)
+                cardDao.setDeletedAtForDeckIfActive(id, now)
+                noteDao.setDeletedAtForDeckIfActive(id, now)
             }
         }
         notifyMutated()
         return now
     }
 
-    suspend fun restoreDeck(deckId: String) {
-        db.withTransaction {
-            val queue = ArrayDeque<String>()
-            val visited = HashSet<String>()
-            queue.add(deckId)
-            visited.add(deckId)
-            while (queue.isNotEmpty()) {
-                val id = queue.removeFirst()
-                deckDao.setDeletedAt(id, null)
-                cardDao.setDeletedAtForDeck(id, null)
-                noteDao.setDeletedAtForDeck(id, null)
-                deckDao.setDeletedAtForParent(id, null)
-                deckDao.getSubdecksOnce(id).forEach { child ->
-                    if (visited.add(child.id)) queue.add(child.id)
-                }
-            }
+    private suspend fun restoreDeckTreeInTransaction(
+        deckId: String,
+        allDecksIncludingDeleted: List<DeckEntity>,
+        restoredDeckIdsOut: MutableSet<String>,
+        pendingDeckIds: Set<String> = emptySet()
+    ): RestoreDeckResult {
+        val deckById = allDecksIncludingDeleted.associateBy { it.id }
+        val root = deckById[deckId] ?: return RestoreDeckResult(restoredDecks = 0, restoredCards = 0, detachedFromParent = false)
+        val batchDeletedAt = root.deletedAt
+            ?: return RestoreDeckResult(restoredDecks = 0, restoredCards = 0, detachedFromParent = false)
+
+        val scopeIds = DeckOrganizer.collectSameBatchDeletedDeckIds(
+            rootDeckId = deckId,
+            batchDeletedAt = batchDeletedAt,
+            allDecksIncludingDeleted = allDecksIncludingDeleted
+        )
+        if (scopeIds.isEmpty()) {
+            return RestoreDeckResult(restoredDecks = 0, restoredCards = 0, detachedFromParent = false)
         }
+
+        val scopeSet = scopeIds.toSet()
+        // If root's parent deck no longer exists or is still in Trash (and not being restored in this batch),
+        // detach to top-level so the restored deck is immediately visible and never orphaned.
+        val parentId = root.parentDeckId
+        val parentDeck = parentId?.let { deckById[it] }
+        val shouldDetachParent = parentId != null &&
+            parentId !in scopeSet &&
+            parentId !in restoredDeckIdsOut &&
+            parentId !in pendingDeckIds &&
+            (parentDeck == null || parentDeck.deletedAt != null)
+
+        var restoredCardsCount = 0
+        scopeIds.chunked(500).forEach { chunk ->
+            deckDao.setDeletedAtForMatchingBatch(chunk, batchDeletedAt, null)
+            cardDao.setDeletedAtForDecksMatchingBatch(chunk, batchDeletedAt, null)
+            noteDao.setDeletedAtForDecksMatchingBatch(chunk, batchDeletedAt, null)
+        }
+        // Count cards restored in this batch accurately without resurrecting earlier individually deleted cards
+        scopeIds.chunked(500).forEach { chunk ->
+            restoredCardsCount += cardDao.getByDeckIdsOnce(chunk).size
+        }
+        if (shouldDetachParent) {
+            deckDao.setParentDeck(root.id, null)
+        }
+        // Keep category references intact if the category still exists; nullify only dangling deleted references if needed
+        restoredDeckIdsOut.addAll(scopeIds)
+        return RestoreDeckResult(
+            restoredDecks = scopeIds.size,
+            restoredCards = restoredCardsCount,
+            detachedFromParent = shouldDetachParent
+        )
     }
 
-    suspend fun permanentlyDeleteDeck(deckId: String) {
-        deckDao.deleteById(deckId)
-        val referenced = cardImageDao.getAllOnce().map { it.fileName }.toSet()
-        imageStorage?.cleanupUnreferenced(referenced)
-        cleanupUnreferencedNoteAttachments()
-        notifyMutated()
+    suspend fun restoreDeck(deckId: String): RestoreDeckResult {
+        val result = db.withTransaction {
+            val allDecks = deckDao.getAllIncludingDeletedOnce()
+            restoreDeckTreeInTransaction(
+                deckId = deckId,
+                allDecksIncludingDeleted = allDecks,
+                restoredDeckIdsOut = HashSet()
+            )
+        }
+        if (result.restoredDecks > 0) {
+            notifyMutated()
+        }
+        return result
+    }
+
+    suspend fun permanentlyDeleteDeck(deckId: String): EmptyTrashResult {
+        return permanentlyDeleteTrashSelection(deckIds = listOf(deckId))
     }
 
     suspend fun emptyTrash(): EmptyTrashResult {
@@ -2646,14 +2692,245 @@ class RushRepository(
         notifyMutated()
     }
     suspend fun restoreCard(cardId: String) {
-        cardDao.setDeletedAt(cardId, null)
-        notifyMutated()
+        restoreCardWithResult(cardId = cardId, restoreParentDeckIfTrashed = false, useRecoveredDeckIfParentMissing = false)
     }
-    suspend fun permanentlyDeleteCard(cardId: String) {
-        cardDao.deleteById(cardId)
+
+    private suspend fun getOrCreateRecoveredCardsDeckInTransaction(): DeckEntity {
+        val existing = deckDao.getAllOnce()
+            .firstOrNull { it.deletedAt == null && it.title.equals("Recovered Cards", ignoreCase = true) }
+        if (existing != null) return existing
+        val now = System.currentTimeMillis()
+        val created = DeckEntity(
+            id = UUID.randomUUID().toString(),
+            title = "Recovered Cards",
+            description = "Cards restored after their original deck was removed.",
+            isMainDeck = false,
+            isFavorite = false,
+            sourceType = DeckSourceType.LOCAL,
+            createdAt = now,
+            updatedAt = now
+        )
+        deckDao.upsert(created)
+        return created
+    }
+
+    suspend fun restoreCardWithResult(
+        cardId: String,
+        restoreParentDeckIfTrashed: Boolean = false,
+        useRecoveredDeckIfParentMissing: Boolean = false
+    ): RestoreCardResult {
+        var mutated = false
+        val result = db.withTransaction {
+            val card = cardDao.getById(cardId) ?: return@withTransaction RestoreCardResult.NotFound
+            if (card.deletedAt == null) return@withTransaction RestoreCardResult.AlreadyActive
+
+            val parentDeck = deckDao.getById(card.deckId)
+            when {
+                parentDeck != null && parentDeck.deletedAt == null -> {
+                    val count = cardDao.restoreCardsByIds(listOf(card.id))
+                    mutated = count > 0
+                    if (mutated) {
+                        RestoreCardResult.RestoredToOriginal(parentDeck.title)
+                    } else {
+                        RestoreCardResult.AlreadyActive
+                    }
+                }
+                parentDeck != null && parentDeck.deletedAt != null -> {
+                    if (restoreParentDeckIfTrashed) {
+                        val allDecks = deckDao.getAllIncludingDeletedOnce()
+                        val deckRes = restoreDeckTreeInTransaction(
+                            deckId = parentDeck.id,
+                            allDecksIncludingDeleted = allDecks,
+                            restoredDeckIdsOut = HashSet()
+                        )
+                        val count = cardDao.restoreCardsByIds(listOf(card.id))
+                        mutated = deckRes.restoredDecks > 0 || count > 0
+                        RestoreCardResult.RestoredWithParentDeck(
+                            deckTitle = parentDeck.title,
+                            decksRestored = deckRes.restoredDecks,
+                            cardsRestored = count + deckRes.restoredCards
+                        )
+                    } else if (useRecoveredDeckIfParentMissing) {
+                        val recovered = getOrCreateRecoveredCardsDeckInTransaction()
+                        val count = cardDao.setDeckAndRestore(card.id, recovered.id)
+                        mutated = count > 0
+                        RestoreCardResult.RestoredToRecoveredDeck(recovered.title)
+                    } else {
+                        RestoreCardResult.ParentInTrash(parentDeck.id, parentDeck.title)
+                    }
+                }
+                else -> {
+                    if (useRecoveredDeckIfParentMissing) {
+                        val recovered = getOrCreateRecoveredCardsDeckInTransaction()
+                        val count = cardDao.setDeckAndRestore(card.id, recovered.id)
+                        mutated = count > 0
+                        RestoreCardResult.RestoredToRecoveredDeck(recovered.title)
+                    } else {
+                        RestoreCardResult.ParentMissing
+                    }
+                }
+            }
+        }
+        if (mutated) {
+            notifyMutated()
+        }
+        return result
+    }
+
+    suspend fun restoreTrashSelection(
+        deckIds: List<String> = emptyList(),
+        cardIds: List<String> = emptyList(),
+        categoryIds: List<String> = emptyList(),
+        moveOrphanCardsToRecoveredDeck: Boolean = false
+    ): BulkRestoreResult {
+        var restoredCategories = 0
+        var restoredDecks = 0
+        var restoredCards = 0
+        var skippedOrphanCards = 0
+        var detachedDecks = 0
+
+        val distinctDecks = deckIds.distinct()
+        val distinctCards = cardIds.distinct()
+        val distinctCategories = categoryIds.distinct()
+
+        if (distinctDecks.isEmpty() && distinctCards.isEmpty() && distinctCategories.isEmpty()) {
+            return BulkRestoreResult()
+        }
+
+        db.withTransaction {
+            // 1. Restore selected categories first so restored decks keep their category associations
+            for (catId in distinctCategories) {
+                val cat = categoryDao.getById(catId) ?: continue
+                if (cat.deletedAt != null) {
+                    categoryDao.setDeletedAt(catId, null)
+                    restoredCategories++
+                }
+            }
+
+            // 2. Restore selected complete decks (transactional, batch-safe)
+            val allDecks = deckDao.getAllIncludingDeletedOnce()
+            val selectedDeckSet = distinctDecks.toSet()
+            val restoredDeckIds = HashSet<String>()
+            for (deckId in distinctDecks) {
+                if (deckId in restoredDeckIds) continue
+                val res = restoreDeckTreeInTransaction(
+                    deckId = deckId,
+                    allDecksIncludingDeleted = allDecks,
+                    restoredDeckIdsOut = restoredDeckIds,
+                    pendingDeckIds = selectedDeckSet
+                )
+                restoredDecks += res.restoredDecks
+                restoredCards += res.restoredCards
+                if (res.detachedFromParent) detachedDecks++
+            }
+
+            // 3. Restore selected individual flashcards
+            var recoveredDeck: DeckEntity? = null
+            for (cardId in distinctCards) {
+                val card = cardDao.getById(cardId) ?: continue
+                if (card.deletedAt == null) continue
+                val parentDeck = deckDao.getById(card.deckId)
+                if (parentDeck != null && parentDeck.deletedAt == null) {
+                    restoredCards += cardDao.restoreCardsByIds(listOf(card.id))
+                } else if (moveOrphanCardsToRecoveredDeck) {
+                    val target = recoveredDeck ?: getOrCreateRecoveredCardsDeckInTransaction().also { recoveredDeck = it }
+                    restoredCards += cardDao.setDeckAndRestore(card.id, target.id)
+                } else {
+                    skippedOrphanCards++
+                }
+            }
+        }
+
+        if (restoredCategories > 0 || restoredDecks > 0 || restoredCards > 0) {
+            notifyMutated()
+        }
+        return BulkRestoreResult(
+            restoredDecks = restoredDecks,
+            restoredCards = restoredCards,
+            restoredCategories = restoredCategories,
+            skippedOrphanCards = skippedOrphanCards,
+            detachedDecks = detachedDecks
+        )
+    }
+
+    suspend fun permanentlyDeleteTrashSelection(
+        deckIds: List<String> = emptyList(),
+        cardIds: List<String> = emptyList(),
+        categoryIds: List<String> = emptyList()
+    ): EmptyTrashResult {
+        val distinctDecks = deckIds.distinct()
+        val distinctCards = cardIds.distinct()
+        val distinctCategories = categoryIds.distinct()
+        if (distinctDecks.isEmpty() && distinctCards.isEmpty() && distinctCategories.isEmpty()) {
+            return EmptyTrashResult(0, 0, 0)
+        }
+
+        val now = System.currentTimeMillis()
+        val result = db.withTransaction {
+            val allDecks = deckDao.getAllIncludingDeletedOnce()
+            val decksToDelete = LinkedHashSet<String>()
+            for (deckId in distinctDecks) {
+                val deck = allDecks.firstOrNull { it.id == deckId } ?: continue
+                val delAt = deck.deletedAt ?: continue
+                val sameBatchIds = DeckOrganizer.collectSameBatchDeletedDeckIds(
+                    rootDeckId = deckId,
+                    batchDeletedAt = delAt,
+                    allDecksIncludingDeleted = allDecks
+                )
+                decksToDelete.addAll(sameBatchIds)
+            }
+
+            if (decksToDelete.isNotEmpty()) {
+                val delList = decksToDelete.toList()
+                // Detach any surviving child decks deleted in a different batch or still active
+                delList.chunked(500).forEach { chunk ->
+                    deckDao.clearParentDeckForChildren(chunk, now)
+                }
+                delList.chunked(500).forEach { chunk ->
+                    deckDao.deleteByIds(chunk)
+                }
+            }
+
+            val cardsRemoved = if (distinctCards.isNotEmpty()) {
+                val existingCards = distinctCards.chunked(500)
+                    .flatMap { cardDao.getByIdsIncludingDeleted(it) }
+                    .filter { it.deletedAt != null && it.deckId !in decksToDelete }
+                val targetCardIds = existingCards.map { it.id }
+                targetCardIds.chunked(500).forEach { chunk ->
+                    cardDao.deleteByIds(chunk)
+                }
+                targetCardIds.size
+            } else 0
+
+            var categoriesRemoved = 0
+            for (catId in distinctCategories) {
+                val cat = categoryDao.getById(catId) ?: continue
+                if (cat.deletedAt != null) {
+                    deckDao.clearCategoryFromDecks(catId, now)
+                    deckDao.clearProgramCategoryFromDecks(catId, now)
+                    deckDao.clearCourseCategoryFromDecks(catId, now)
+                    deckDao.clearTopicCategoryFromDecks(catId, now)
+                    categoryDao.permanentlyDelete(catId)
+                    categoriesRemoved++
+                }
+            }
+
+            EmptyTrashResult(
+                decksDeleted = decksToDelete.size,
+                cardsDeleted = cardsRemoved,
+                categoriesDeleted = categoriesRemoved
+            )
+        }
+
         val referenced = cardImageDao.getAllOnce().map { it.fileName }.toSet()
         imageStorage?.cleanupUnreferenced(referenced)
+        cleanupUnreferencedNoteAttachments()
         notifyMutated()
+        return result
+    }
+
+    suspend fun permanentlyDeleteCard(cardId: String) {
+        permanentlyDeleteTrashSelection(cardIds = listOf(cardId))
     }
 
     suspend fun recordReview(
@@ -5581,6 +5858,30 @@ data class EmptyTrashResult(
     val cardsDeleted: Int,
     val categoriesDeleted: Int
 )
+
+data class RestoreDeckResult(
+    val restoredDecks: Int,
+    val restoredCards: Int,
+    val detachedFromParent: Boolean
+)
+
+data class BulkRestoreResult(
+    val restoredDecks: Int = 0,
+    val restoredCards: Int = 0,
+    val restoredCategories: Int = 0,
+    val skippedOrphanCards: Int = 0,
+    val detachedDecks: Int = 0
+)
+
+sealed interface RestoreCardResult {
+    data class RestoredToOriginal(val deckTitle: String) : RestoreCardResult
+    data class RestoredWithParentDeck(val deckTitle: String, val decksRestored: Int, val cardsRestored: Int) : RestoreCardResult
+    data class RestoredToRecoveredDeck(val deckTitle: String) : RestoreCardResult
+    data class ParentInTrash(val parentDeckId: String, val parentDeckTitle: String) : RestoreCardResult
+    data object ParentMissing : RestoreCardResult
+    data object AlreadyActive : RestoreCardResult
+    data object NotFound : RestoreCardResult
+}
 
 data class LocalDataSummary(
     val deckCount: Int,
