@@ -171,6 +171,9 @@ export function HomeView({
   onCategorizeDeck,
   onConfirmDeckHierarchy,
   onResetDeckHierarchy,
+  onUncategorizeDeck,
+  onSetDeckAsNormal,
+  onCreateCategoryForDeck,
   onCreateCategoryQuick,
   onMoveDecks,
   onDeleteDecks,
@@ -197,6 +200,9 @@ export function HomeView({
   ) => void;
   onConfirmDeckHierarchy?: (deckId: string) => void;
   onResetDeckHierarchy?: (deckId: string) => void;
+  onUncategorizeDeck?: (deckId: string) => void;
+  onSetDeckAsNormal?: (deckId: string) => void;
+  onCreateCategoryForDeck?: (deckId: string, name: string) => void;
   onCreateCategoryQuick: (name: string, level: CategoryLevel, parentId: string | null) => CategoryEntity;
   onMoveDecks: (deckIds: readonly string[], targetParentId: string | null) => void;
   onDeleteDecks: (deckIds: readonly string[]) => void;
@@ -482,6 +488,17 @@ export function HomeView({
           }
           onResetAuto={
             onResetDeckHierarchy ? () => onResetDeckHierarchy(categorizingDeck.id) : undefined
+          }
+          onUncategorize={
+            onUncategorizeDeck ? () => onUncategorizeDeck(categorizingDeck.id) : undefined
+          }
+          onSetNormal={
+            onSetDeckAsNormal ? () => onSetDeckAsNormal(categorizingDeck.id) : undefined
+          }
+          onCreateCategoryForDeck={
+            onCreateCategoryForDeck
+              ? (name) => onCreateCategoryForDeck(categorizingDeck.id, name)
+              : undefined
           }
           onClose={() => setCategorizingDeck(null)}
         />

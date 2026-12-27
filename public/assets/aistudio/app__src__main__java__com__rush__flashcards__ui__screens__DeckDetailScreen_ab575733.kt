@@ -137,7 +137,10 @@ fun DeckDetailScreen(
     onConfirmDeckHierarchy: (() -> Unit)? = null,
     onSetManualDeckHierarchy: ((HierarchyLevel, Map<HierarchyLevel, String>) -> Unit)? = null,
     onResetDeckHierarchy: (() -> Unit)? = null,
-    onUpdateCategoryAndHierarchy: ((String?, String?, String?, HierarchyLevel?, Map<HierarchyLevel, String>, String?, Boolean) -> Unit)? = null
+    onUpdateCategoryAndHierarchy: ((String?, String?, String?, HierarchyLevel?, Map<HierarchyLevel, String>, String?, Boolean) -> Unit)? = null,
+    onUncategorizeDeck: (() -> Unit)? = null,
+    onSetDeckAsNormal: (() -> Unit)? = null,
+    onCreateCategoryForDeck: ((String) -> Unit)? = null
 ) {
     if (deck == null) {
         Box(modifier = Modifier.fillMaxSize().padding(24.dp)) {
@@ -202,7 +205,7 @@ fun DeckDetailScreen(
         deck.categoryId,
         categoriesById
     ) {
-        DeckOrganizer.buildDeckCategorizationLabel(deck, categoriesById) ?: "No category"
+        DeckOrganizer.buildDeckCategorizationLabel(deck, categoriesById).orEmpty()
     }
 
     val listState = rememberLazyListState()
@@ -805,23 +808,33 @@ fun DeckDetailScreen(
                             }
                         }
 
-                        // Unified directly-editable Deck Category banner (clean, zero duplicate path labels)
+                        // Clean Deck Category action button (never shows "Uncategorized" or fake roles on uncategorized decks)
                         run {
-                            val assignedLevel = HierarchyCategorizer.getAssignedLevel(categorizationRecord) ?: HierarchyLevel.PROGRAM
-                            val pathStr = HierarchyCategorizer.formatHierarchyPath(categorizationRecord)
+                            val assignedLevel = HierarchyCategorizer.getAssignedLevel(categorizationRecord)
+                            val isExcluded = HierarchyCategorizer.isExcludedFromCategorization(categorizationRecord)
+                            val isCategorized = assignedLevel != null && !isExcluded
+                            val pathStr = if (isCategorized) HierarchyCategorizer.formatHierarchyPath(categorizationRecord) else ""
                             val sourceBadge = when (categorizationRecord?.source) {
                                 HierarchyCategorizer.SOURCE_MANUAL -> "Manual"
                                 else -> "Automatic"
                             }
-                            val primaryLine = "${assignedLevel.label} • $sourceBadge"
-                            val showPath = pathStr.isNotBlank() && !pathStr.trim().equals(deck.title.trim(), ignoreCase = true)
-                            val fallbackCat = if (!showPath && currentCategoryName != "No category" && !currentCategoryName.trim().equals(deck.title.trim(), ignoreCase = true)) {
+                            val primaryLine = if (isCategorized && assignedLevel != null) {
+                                "${assignedLevel.label} • $sourceBadge"
+                            } else {
+                                "Category"
+                            }
+                            val showPath = isCategorized && pathStr.isNotBlank() && !pathStr.trim().equals(deck.title.trim(), ignoreCase = true)
+                            val fallbackCat = if (isCategorized && !showPath && currentCategoryName.isNotBlank() && !currentCategoryName.trim().equals(deck.title.trim(), ignoreCase = true)) {
                                 currentCategoryName
                             } else {
                                 ""
                             }
                             val subtitleText = if (showPath) pathStr else fallbackCat
-                            val levelAccent = hierarchyLevelColor(assignedLevel)
+                            val levelAccent = if (isCategorized && assignedLevel != null) {
+                                hierarchyLevelColor(assignedLevel)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
 
                             RushGlassSubSurface(
                                 shape = RoundedCornerShape(14.dp),
@@ -854,7 +867,7 @@ fun DeckDetailScreen(
                                             minFontSize = 10.sp,
                                             maxLines = 1,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface,
+                                            color = if (isCategorized) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                         if (subtitleText.isNotBlank()) {
@@ -871,7 +884,7 @@ fun DeckDetailScreen(
                                     }
                                     Icon(
                                         imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "Edit deck category",
+                                        contentDescription = "Category options",
                                         tint = levelAccent,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -1702,6 +1715,30 @@ fun DeckDetailScreen(
             },
             onResetToAuto = {
                 onResetDeckHierarchy?.invoke()
+                closeUnifiedDialog()
+            },
+            onUncategorize = {
+                if (onUncategorizeDeck != null) {
+                    onUncategorizeDeck()
+                } else {
+                    onAssignCategory(null)
+                }
+                closeUnifiedDialog()
+            },
+            onSetNormal = {
+                if (onSetDeckAsNormal != null) {
+                    onSetDeckAsNormal()
+                } else {
+                    onAssignCategory(null)
+                }
+                closeUnifiedDialog()
+            },
+            onCreateCategory = { name ->
+                if (onCreateCategoryForDeck != null) {
+                    onCreateCategoryForDeck(name)
+                } else {
+                    onCreateCategory(name)
+                }
                 closeUnifiedDialog()
             },
             onDismiss = closeUnifiedDialog

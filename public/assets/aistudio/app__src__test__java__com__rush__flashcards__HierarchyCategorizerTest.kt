@@ -466,5 +466,66 @@ class HierarchyCategorizerTest {
         assertEquals(3, reconciled.size)
         assertEquals(1, reconciled.last().learnedCards)
     }
+
+    @Test
+    fun `uncategorized and normal decks skip auto-categories and Categorical Learning Progress until categorized or moved under a categorized parent`() {
+        val nursing = DeckEntity(id = "d_nursing", title = "NURSING", isMainDeck = true)
+        val quickDeck = DeckEntity(id = "d_quick", title = "12/27/26 0915", isMainDeck = false)
+        val quickChild = DeckEntity(id = "d_quick_child", title = "Notes", parentDeckId = "d_quick")
+        val decks = listOf(nursing, quickDeck, quickChild)
+        val cards = listOf(
+            CardEntity(id = "c_n", deckId = "d_nursing", front = "Q1", back = "A1"),
+            CardEntity(id = "c_q", deckId = "d_quick", front = "Q2", back = "A2")
+        )
+
+        val markedMeta = HierarchyCategorizer.markDecksUncategorized(
+            existing = null,
+            deckIds = listOf("d_quick"),
+            decks = decks
+        )
+        val syncPlan = HierarchyCategorizer.computeAutoCategorySyncPlan(
+            decks = decks,
+            cards = cards,
+            categories = emptyList(),
+            existingMetadata = markedMeta
+        )
+
+        // Quick deck and its child remain excluded with zero auto-cat rows created for them
+        assertEquals(HierarchyCategorizer.LEVEL_UNCLASSIFIED, syncPlan.updatedMetadata.records["d_quick"]?.assignedLevel)
+        assertEquals(HierarchyCategorizer.SOURCE_UNCATEGORIZED, syncPlan.updatedMetadata.records["d_quick"]?.source)
+        assertEquals(HierarchyCategorizer.LEVEL_UNCLASSIFIED, syncPlan.updatedMetadata.records["d_quick_child"]?.assignedLevel)
+        assertFalse(syncPlan.categoriesToInsert.any { it.name == "12/27/26 0915" })
+
+        val dashboard = AnalyticsEngine.buildDashboard(
+            decks = decks,
+            cards = cards,
+            history = emptyList(),
+            categories = syncPlan.categoriesToInsert,
+            today = LocalDate.of(2026, 12, 27),
+            zoneId = ZoneId.of("UTC"),
+            categorizationMetadata = syncPlan.updatedMetadata
+        )
+        assertEquals(1, dashboard.hierarchyTree.size)
+        assertEquals("NURSING", dashboard.hierarchyTree.first().name)
+        assertEquals(1, dashboard.hierarchyTree.first().totalCards)
+
+        // Move quick deck under categorized NURSING deck -> inherits COURSE, child cascades to MAJOR_TOPIC
+        val movedDecks = decks.map {
+            if (it.id == "d_quick") it.copy(parentDeckId = "d_nursing") else it
+        }
+        val afterMove = HierarchyCategorizer.reconcileMetadata(movedDecks, cards, emptyList(), syncPlan.updatedMetadata)
+        assertEquals(HierarchyLevel.COURSE, HierarchyCategorizer.getAssignedLevel(afterMove.records["d_quick"]))
+        assertEquals(HierarchyLevel.MAJOR_TOPIC, HierarchyCategorizer.getAssignedLevel(afterMove.records["d_quick_child"]))
+
+        // Direct category target inference derives level automatically without parent picker
+        assertEquals(CategoryLevel.PROGRAM, HierarchyCategorizer.inferCategoryTargetForDeck("d_nursing", movedDecks, emptyList(), afterMove).first)
+        assertEquals(CategoryLevel.COURSE, HierarchyCategorizer.inferCategoryTargetForDeck("d_quick", movedDecks, emptyList(), afterMove).first)
+        assertEquals(CategoryLevel.TOPIC, HierarchyCategorizer.inferCategoryTargetForDeck("d_quick_child", movedDecks, emptyList(), afterMove).first)
+
+        // Set as Normal Deck removes deck from hierarchy without losing cards
+        val normalMeta = HierarchyCategorizer.setDeckAsNormal(afterMove, movedDecks, cards, emptyList(), "d_quick")
+        assertEquals(HierarchyCategorizer.SOURCE_NORMAL, normalMeta.records["d_quick"]?.source)
+        assertNull(HierarchyCategorizer.getAssignedLevel(normalMeta.records["d_quick"]))
+    }
 }
 

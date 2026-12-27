@@ -41,6 +41,16 @@ object HierarchyCategorizer {
     const val SOURCE_AUTO = "AUTO"
     const val SOURCE_CONFIRMED = "CONFIRMED"
     const val SOURCE_MANUAL = "MANUAL"
+    const val SOURCE_UNCATEGORIZED = "UNCATEGORIZED"
+    const val SOURCE_NORMAL = "NORMAL"
+    const val LEVEL_UNCLASSIFIED = "UNCLASSIFIED"
+
+    fun isExcludedFromCategorization(record: DeckCategorizationRecordDto?): Boolean =
+        record != null && (
+            record.source == SOURCE_UNCATEGORIZED ||
+                record.source == SOURCE_NORMAL ||
+                record.assignedLevel.equals(LEVEL_UNCLASSIFIED, ignoreCase = true)
+            )
 
     private val programPatterns = listOf(
         Regex("\\bbsn\\b"),
@@ -403,6 +413,47 @@ object HierarchyCategorizer {
             val prev = existingRecords[deck.id]
             val parentChanged = prev != null && prev.parentDeckId != deck.parentDeckId
             val isManual = prev != null && prev.source == SOURCE_MANUAL && !parentChanged
+            val parentIsExcluded = parentRecord != null && isExcludedFromCategorization(parentRecord)
+            val isExcluded = isExcludedFromCategorization(prev)
+            val isExplicitNormal = prev?.source == SOURCE_NORMAL
+            val parentWasExcluded = deck.parentDeckId != null &&
+                isExcludedFromCategorization(existingRecords[deck.parentDeckId])
+            val parentBecameCategorized =
+                deck.parentDeckId != null && parentWasExcluded && !parentIsExcluded && parentLevel != null
+            val hasValidCat = hasValidExistingCategory(deck, categoriesById)
+            // Keep explicitly uncategorized / normal decks excluded unless moved under a categorized parent.
+            // Also keep non-manual children of an excluded parent uncategorized unless they carry a valid user category,
+            // and cascade them when their previously excluded parent transitions into a categorized branch.
+            val keepExcluded = (isExcluded &&
+                (!parentChanged || parentLevel == null) &&
+                !(parentBecameCategorized && !isExplicitNormal)) ||
+                (deck.parentDeckId != null && parentIsExcluded && !hasValidCat && !isManual)
+
+            if (keepExcluded) {
+                val keptSource = when (prev?.source) {
+                    SOURCE_NORMAL -> SOURCE_NORMAL
+                    SOURCE_UNCATEGORIZED -> SOURCE_UNCATEGORIZED
+                    else -> SOURCE_UNCATEGORIZED
+                }
+                val keptReason = if (keptSource == SOURCE_NORMAL) {
+                    "Normal deck (no categorical role)"
+                } else {
+                    "No category assigned"
+                }
+                resolvedRecords[deck.id] = DeckCategorizationRecordDto(
+                    deckId = deck.id,
+                    assignedLevel = LEVEL_UNCLASSIFIED,
+                    source = keptSource,
+                    confidence = 1.0,
+                    reason = keptReason,
+                    parentDeckId = deck.parentDeckId,
+                    hierarchy = emptyMap(),
+                    updatedAt = prev?.updatedAt ?: now,
+                    confirmedAt = null
+                )
+                return@forEach
+            }
+
             val expectedStructuralLevel = if (parentLevel == null) {
                 HierarchyLevel.PROGRAM
             } else {
@@ -414,7 +465,6 @@ object HierarchyCategorizer {
                     prev.source == SOURCE_CONFIRMED &&
                     !parentChanged &&
                     getAssignedLevel(prev) == expectedStructuralLevel
-            val hasValidCat = hasValidExistingCategory(deck, categoriesById)
 
             if (isManual && prev != null) {
                 val assigned = getAssignedLevel(prev) ?: expectedStructuralLevel
@@ -699,6 +749,149 @@ object HierarchyCategorizer {
         return reconcileMetadata(decks, cards, categories, stripped, now)
     }
 
+    fun uncategorizeDeck(
+        existing: HierarchicalCategorizationMetadataDto?,
+        decks: List<DeckEntity>,
+        cards: List<CardEntity>,
+        categories: List<CategoryEntity>,
+        deckId: String,
+        now: Long = System.currentTimeMillis()
+    ): HierarchicalCategorizationMetadataDto = setExcludedDeckState(
+        existing = existing,
+        decks = decks,
+        cards = cards,
+        categories = categories,
+        deckId = deckId,
+        source = SOURCE_UNCATEGORIZED,
+        reason = "No category assigned",
+        now = now
+    )
+
+    fun setDeckAsNormal(
+        existing: HierarchicalCategorizationMetadataDto?,
+        decks: List<DeckEntity>,
+        cards: List<CardEntity>,
+        categories: List<CategoryEntity>,
+        deckId: String,
+        now: Long = System.currentTimeMillis()
+    ): HierarchicalCategorizationMetadataDto = setExcludedDeckState(
+        existing = existing,
+        decks = decks,
+        cards = cards,
+        categories = categories,
+        deckId = deckId,
+        source = SOURCE_NORMAL,
+        reason = "Normal deck (no categorical role)",
+        now = now
+    )
+
+    private fun setExcludedDeckState(
+        existing: HierarchicalCategorizationMetadataDto?,
+        decks: List<DeckEntity>,
+        cards: List<CardEntity>,
+        categories: List<CategoryEntity>,
+        deckId: String,
+        source: String,
+        reason: String,
+        now: Long
+    ): HierarchicalCategorizationMetadataDto {
+        val deck = decks.firstOrNull { it.id == deckId } ?: return existing ?: reconcileMetadata(decks, cards, categories, existing, now)
+        val excludedRec = DeckCategorizationRecordDto(
+            deckId = deckId,
+            assignedLevel = LEVEL_UNCLASSIFIED,
+            source = source,
+            confidence = 1.0,
+            reason = reason,
+            parentDeckId = deck.parentDeckId,
+            hierarchy = emptyMap(),
+            updatedAt = now,
+            confirmedAt = null
+        )
+        val baseRecords = existing?.records.orEmpty() + (deckId to excludedRec)
+        val nextBase = HierarchicalCategorizationMetadataDto(
+            schemaVersion = CURRENT_SCHEMA_VERSION,
+            updatedAt = now,
+            records = baseRecords
+        )
+        return reconcileMetadata(decks, cards, categories, nextBase, now)
+    }
+
+    /**
+     * Marks the provided deck IDs as uncategorized (excluded from automatic Program promotion
+     * and Categorical Learning Progress) without touching any other deck records.
+     */
+    fun markDecksUncategorized(
+        existing: HierarchicalCategorizationMetadataDto?,
+        deckIds: Collection<String>,
+        decks: List<DeckEntity>,
+        now: Long = System.currentTimeMillis()
+    ): HierarchicalCategorizationMetadataDto {
+        if (deckIds.isEmpty()) {
+            return existing ?: HierarchicalCategorizationMetadataDto(
+                schemaVersion = CURRENT_SCHEMA_VERSION,
+                updatedAt = now,
+                records = emptyMap()
+            )
+        }
+        val decksById = decks.associateBy { it.id }
+        val nextRecords = LinkedHashMap<String, DeckCategorizationRecordDto>(existing?.records.orEmpty())
+        deckIds.forEach { deckId ->
+            val deck = decksById[deckId] ?: return@forEach
+            nextRecords[deckId] = DeckCategorizationRecordDto(
+                deckId = deckId,
+                assignedLevel = LEVEL_UNCLASSIFIED,
+                source = SOURCE_UNCATEGORIZED,
+                confidence = 1.0,
+                reason = "No category assigned",
+                parentDeckId = deck.parentDeckId,
+                hierarchy = emptyMap(),
+                updatedAt = now,
+                confirmedAt = null
+            )
+        }
+        return HierarchicalCategorizationMetadataDto(
+            schemaVersion = CURRENT_SCHEMA_VERSION,
+            updatedAt = now,
+            records = nextRecords
+        )
+    }
+
+    /**
+     * Infers the appropriate persistent CategoryLevel and parentCategoryId for creating a new
+     * category directly from a deck without requiring the user to pick a parent deck or level.
+     */
+    fun inferCategoryTargetForDeck(
+        deckId: String,
+        decks: List<DeckEntity>,
+        categories: List<CategoryEntity>,
+        existingMetadata: HierarchicalCategorizationMetadataDto?
+    ): Pair<CategoryLevel, String?> {
+        val activeDecksById = decks.filter { it.deletedAt == null }.associateBy { it.id }
+        val activeCategoriesById = categories.filter { it.deletedAt == null }.associateBy { it.id }
+        val deck = activeDecksById[deckId] ?: return CategoryLevel.PROGRAM to null
+        val parentDeck = deck.parentDeckId?.let { activeDecksById[it] }
+        if (parentDeck == null) {
+            return CategoryLevel.PROGRAM to null
+        }
+        val parentRec = existingMetadata?.records?.get(parentDeck.id)
+        val parentLevel = getAssignedLevel(parentRec)
+        val parentValidCourse = parentDeck.courseCategoryId?.takeIf { it in activeCategoriesById }
+        val parentValidProgram = parentDeck.programCategoryId?.takeIf { it in activeCategoriesById }
+        val parentValidTopic = parentDeck.topicCategoryId?.takeIf { it in activeCategoriesById }
+        return when (parentLevel) {
+            HierarchyLevel.PROGRAM -> CategoryLevel.COURSE to parentValidProgram
+            HierarchyLevel.COURSE -> CategoryLevel.TOPIC to (parentValidCourse ?: parentValidProgram)
+            HierarchyLevel.MAJOR_TOPIC,
+            HierarchyLevel.SUBTOPIC,
+            HierarchyLevel.SPECIFIC_LEARNING_AREA -> CategoryLevel.TOPIC to (parentValidTopic ?: parentValidCourse ?: parentValidProgram)
+            null -> when {
+                parentValidCourse != null -> CategoryLevel.TOPIC to parentValidCourse
+                parentValidProgram != null -> CategoryLevel.COURSE to parentValidProgram
+                else -> CategoryLevel.PROGRAM to null
+            }
+        }
+    }
+
     fun redetectUnconfirmed(
         existing: HierarchicalCategorizationMetadataDto?,
         decks: List<DeckEntity>,
@@ -707,7 +900,7 @@ object HierarchyCategorizer {
         now: Long = System.currentTimeMillis()
     ): HierarchicalCategorizationMetadataDto {
         val keptLocked = existing?.records?.filterValues {
-            it.source == SOURCE_MANUAL
+            it.source == SOURCE_MANUAL || isExcludedFromCategorization(it)
         }.orEmpty()
         return reconcileMetadata(
             decks = decks,
@@ -888,6 +1081,29 @@ object HierarchyCategorizer {
         val updatedDecksById = LinkedHashMap<String, DeckEntity>()
         activeDecks.forEach { deck ->
             val rec = baseMeta.records[deck.id]
+            // Never auto-create categories or promote decks that are uncategorized / normal.
+            if (isExcludedFromCategorization(rec)) {
+                val clearedProg = if (isUserCategoryId(deck.programCategoryId)) validCatId(deck.programCategoryId) else null
+                val clearedCourse = if (isUserCategoryId(deck.courseCategoryId)) validCatId(deck.courseCategoryId) else null
+                val clearedTopic = if (isUserCategoryId(deck.topicCategoryId)) validCatId(deck.topicCategoryId) else null
+                val clearedLegacy = if (isUserCategoryId(deck.categoryId)) validCatId(deck.categoryId) else null
+                if (
+                    clearedProg != deck.programCategoryId ||
+                    clearedCourse != deck.courseCategoryId ||
+                    clearedTopic != deck.topicCategoryId ||
+                    clearedLegacy != deck.categoryId
+                ) {
+                    updatedDecksById[deck.id] = deck.copy(
+                        categoryId = clearedLegacy,
+                        programCategoryId = clearedProg,
+                        courseCategoryId = clearedCourse,
+                        topicCategoryId = clearedTopic,
+                        updatedAt = now
+                    )
+                }
+                return@forEach
+            }
+
             val isManual = rec?.source == SOURCE_MANUAL
             val progNode = rec?.hierarchy?.get(HierarchyLevel.PROGRAM.key)
             val courseNode = rec?.hierarchy?.get(HierarchyLevel.COURSE.key)

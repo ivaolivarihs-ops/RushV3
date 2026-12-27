@@ -887,7 +887,48 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             if (_analyticsDashboard.value != null) {
                 refreshAnalyticsDashboardIfNeeded(force = true)
             }
-            _statusMessage.value = "Reset hierarchy to automatic detection"
+            _statusMessage.value = "Automatic hierarchy applied"
+        }
+    }
+
+    fun uncategorizeDeck(deckId: String) {
+        viewModelScope.launch {
+            val updated = repo.uncategorizeDeck(deckId)
+            _categorizationMetadata.value = updated
+            analyticsDirty = true
+            _hierarchyChildrenByParent.value = emptyMap()
+            if (_analyticsDashboard.value != null) {
+                refreshAnalyticsDashboardIfNeeded(force = true)
+            }
+            _statusMessage.value = "Category removed"
+        }
+    }
+
+    fun setDeckAsNormal(deckId: String) {
+        viewModelScope.launch {
+            val updated = repo.setDeckAsNormal(deckId)
+            _categorizationMetadata.value = updated
+            analyticsDirty = true
+            _hierarchyChildrenByParent.value = emptyMap()
+            if (_analyticsDashboard.value != null) {
+                refreshAnalyticsDashboardIfNeeded(force = true)
+            }
+            _statusMessage.value = "Set as normal deck"
+        }
+    }
+
+    fun createCategoryForDeck(deckId: String, name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        viewModelScope.launch {
+            val (created, updated) = repo.createCategoryForDeck(deckId, cleanName)
+            _categorizationMetadata.value = updated
+            analyticsDirty = true
+            _hierarchyChildrenByParent.value = emptyMap()
+            if (_analyticsDashboard.value != null) {
+                refreshAnalyticsDashboardIfNeeded(force = true)
+            }
+            _statusMessage.value = "Created category \"${created.name}\""
         }
     }
 

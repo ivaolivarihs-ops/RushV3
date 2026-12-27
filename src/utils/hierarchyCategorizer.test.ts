@@ -12,12 +12,18 @@ import {
 import {
   formatHierarchyPath,
   inferCategoryLevelForParent,
+  inferCategoryTargetForDeck,
   inferHierarchyLevelForCategoryParent,
+  markDecksUncategorized,
   reconcileCategorizationMetadata,
   resetDeckCategorizationToAuto,
+  setDeckAsNormal,
   setManualDeckCategorization,
   syncDetectedCategoriesIntoCollection,
+  uncategorizeDeck,
 } from './hierarchyCategorizer';
+import { buildCollectionAnalyticsReport } from './analyticsEngine';
+import { createQuickDeckEntity } from './quickDeck';
 import { wouldCreateDeckCycle } from './deckOrganizer';
 import {
   applyImportPayloadToCollection,
@@ -318,4 +324,190 @@ test('syncDetectedCategoriesIntoCollection is idempotent and inferCategoryLevelF
   assert.equal(inferCategoryLevelForParent(courseCat), 'TOPIC');
   assert.equal(inferHierarchyLevelForCategoryParent(courseCat, catMap), 'MAJOR_TOPIC');
   assert.equal(inferHierarchyLevelForCategoryParent(topicCat, catMap), 'SUBTOPIC');
+});
+
+test('Quick Flashcards and uncategorized/normal decks stay out of auto-categories and Categorical Learning Progress until categorized or moved under a categorized parent', () => {
+  const nursing = makeDeck({ id: 'd-nursing', title: 'NURSING' });
+  const quickDeck = createQuickDeckEntity([nursing], new Date('2026-12-27T09:15:00'));
+  const manualChild = makeDeck({
+    id: 'd-manual',
+    title: 'Special Lab Values',
+    parentDeckId: quickDeck.id,
+  });
+  const quickCard = makeCard({
+    id: 'c-quick',
+    deckId: quickDeck.id,
+    front: 'Normal serum potassium?',
+    back: '3.5 - 5.0 mEq/L',
+  });
+  const nursingCard = makeCard({
+    id: 'c-nursing',
+    deckId: 'd-nursing',
+    front: 'Priority ABC?',
+    back: 'Airway',
+  });
+
+  let collection = makeBaseCollection([nursing, quickDeck, manualChild], [nursingCard, quickCard]);
+  collection = {
+    ...collection,
+    categorizationMetadata: markDecksUncategorized(
+      collection.categorizationMetadata,
+      [quickDeck.id],
+      collection.decks,
+    ),
+  };
+  collection = syncDetectedCategoriesIntoCollection(collection);
+
+  // Quick deck stays uncategorized with no auto-cat row created for its timestamp name
+  assert.equal(collection.categorizationMetadata?.records[quickDeck.id].assignedLevel, 'UNCLASSIFIED');
+  assert.equal(collection.categorizationMetadata?.records[quickDeck.id].source, 'UNCATEGORIZED');
+  assert.equal(
+    collection.categories.some((c) => c.name === quickDeck.title),
+    false,
+  );
+  // Child of uncategorized deck without explicit category also stays uncategorized (not promoted to Program)
+  assert.equal(collection.categorizationMetadata?.records['d-manual'].assignedLevel, 'UNCLASSIFIED');
+
+  // Categorical Learning Progress excludes quickDeck & its cards, while keeping overall card count = 2
+  const reportBefore = buildCollectionAnalyticsReport(collection);
+  assert.equal(reportBefore.overall.totalCards, 2);
+  assert.equal(
+    reportBefore.hierarchyRoots.some((node) => node.label === quickDeck.title),
+    false,
+  );
+  assert.equal(
+    reportBefore.topicsOverview.some((item) => item.deckId === quickDeck.id),
+    false,
+  );
+  assert.equal(
+    reportBefore.hierarchyRoots.some((node) => node.label === 'NURSING'),
+    true,
+  );
+
+  // Move quick deck under categorized NURSING deck -> inherits COURSE & child cascades to MAJOR_TOPIC
+  const moved = syncDetectedCategoriesIntoCollection({
+    ...collection,
+    decks: collection.decks.map((d) =>
+      d.id === quickDeck.id ? { ...d, parentDeckId: 'd-nursing', isMainDeck: false } : d,
+    ),
+  });
+  assert.equal(moved.categorizationMetadata?.records[quickDeck.id].assignedLevel, 'COURSE');
+  assert.equal(moved.categorizationMetadata?.records['d-manual'].assignedLevel, 'MAJOR_TOPIC');
+  const reportAfterMove = buildCollectionAnalyticsReport(moved);
+  assert.equal(
+    reportAfterMove.coursesOverview.some((item) => item.deckId === quickDeck.id),
+    true,
+  );
+
+  // Direct Normal Deck action removes deck from Categorical Learning Progress without deleting cards
+  const normalMeta = setDeckAsNormal(
+    {
+      ...moved,
+      decks: moved.decks.map((d) =>
+        d.id === 'd-nursing'
+          ? {
+              ...d,
+              categoryId: null,
+              programCategoryId: null,
+              courseCategoryId: null,
+              topicCategoryId: null,
+            }
+          : d,
+      ),
+    },
+    'd-nursing',
+  );
+  const afterNormal = syncDetectedCategoriesIntoCollection({
+    ...moved,
+    decks: moved.decks.map((d) =>
+      d.id === 'd-nursing'
+        ? {
+            ...d,
+            categoryId: null,
+            programCategoryId: null,
+            courseCategoryId: null,
+            topicCategoryId: null,
+          }
+        : d,
+    ),
+    categorizationMetadata: normalMeta,
+  });
+  assert.equal(afterNormal.categorizationMetadata?.records['d-nursing'].source, 'NORMAL');
+  assert.equal(afterNormal.categorizationMetadata?.records['d-nursing'].assignedLevel, 'UNCLASSIFIED');
+  assert.equal(afterNormal.cards.filter((c) => !c.deletedAt).length, 2);
+
+  // Automatic re-enables hierarchy detection immediately
+  const reAuto = syncDetectedCategoriesIntoCollection({
+    ...afterNormal,
+    categorizationMetadata: resetDeckCategorizationToAuto(afterNormal, 'd-nursing'),
+  });
+  assert.equal(reAuto.categorizationMetadata?.records['d-nursing'].assignedLevel, 'PROGRAM');
+
+  // Uncategorize removes deck from Categorical Learning Progress
+  const uncatMeta = uncategorizeDeck(
+    {
+      ...reAuto,
+      decks: reAuto.decks.map((d) =>
+        d.id === quickDeck.id
+          ? {
+              ...d,
+              categoryId: null,
+              programCategoryId: null,
+              courseCategoryId: null,
+              topicCategoryId: null,
+            }
+          : d,
+      ),
+    },
+    quickDeck.id,
+  );
+  assert.equal(uncatMeta.records[quickDeck.id].source, 'UNCATEGORIZED');
+  assert.equal(uncatMeta.records[quickDeck.id].assignedLevel, 'UNCLASSIFIED');
+
+  // inferCategoryTargetForDeck infers level automatically from deck position without parent picker
+  assert.deepEqual(
+    inferCategoryTargetForDeck('d-nursing', reAuto.decks, reAuto.categories, reAuto.categorizationMetadata).level,
+    'PROGRAM',
+  );
+  assert.deepEqual(
+    inferCategoryTargetForDeck(quickDeck.id, reAuto.decks, reAuto.categories, reAuto.categorizationMetadata).level,
+    'COURSE',
+  );
+  assert.deepEqual(
+    inferCategoryTargetForDeck('d-manual', reAuto.decks, reAuto.categories, reAuto.categorizationMetadata).level,
+    'TOPIC',
+  );
+});
+
+test('Importing a .rush archive without categorization metadata leaves imported decks uncategorized', async () => {
+  const deck = makeDeck({ id: 'd-plain', title: 'Pharmacology Notes' });
+  const card = makeCard({ id: 'c-plain', deckId: 'd-plain', front: 'Q', back: 'A' });
+  const sourceCol = makeBaseCollection([deck], [card]);
+
+  const { blobBytes } = await buildRushFileArchive({
+    collection: sourceCol,
+    deckIds: null,
+    includeProgress: false,
+    readAttachment: async () => null,
+  });
+  const inspected = await inspectRushFileArchive(blobBytes);
+  // Simulate a file without RUSH categorization metadata
+  const strippedPayload = {
+    ...inspected.payload,
+    categorizationMetadata: undefined,
+  };
+  const { nextCollection } = await applyImportPayloadToCollection({
+    existing: makeBaseCollection([]),
+    payload: strippedPayload,
+    strategy: 'MERGE',
+    includeCategorization: true,
+    attachmentCount: 0,
+  });
+
+  assert.equal(nextCollection.categorizationMetadata?.records['d-plain'].assignedLevel, 'UNCLASSIFIED');
+  assert.equal(nextCollection.categorizationMetadata?.records['d-plain'].source, 'UNCATEGORIZED');
+  assert.equal(nextCollection.categories.length, 0);
+  const report = buildCollectionAnalyticsReport(nextCollection);
+  assert.equal(report.hierarchyRoots.length, 0);
+  assert.equal(report.overall.totalCards, 1);
 });

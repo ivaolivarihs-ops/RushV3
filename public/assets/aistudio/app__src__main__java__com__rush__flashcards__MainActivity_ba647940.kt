@@ -745,7 +745,10 @@ fun RushAppShell(vm: RushViewModel) {
                                 newParentDeckId = newParentId,
                                 updateParentDeck = updateParent
                             )
-                        }
+                        },
+                        onUncategorizeDeck = vm::uncategorizeDeck,
+                        onSetDeckAsNormal = vm::setDeckAsNormal,
+                        onCreateCategoryForDeck = vm::createCategoryForDeck
                     )
                 }
                 composable(RushRoutes.IMPORT) {
@@ -1093,7 +1096,10 @@ fun RushAppShell(vm: RushViewModel) {
                                 newParentDeckId = newParentId,
                                 updateParentDeck = updateParent
                             )
-                        }
+                        },
+                        onUncategorizeDeck = { vm.uncategorizeDeck(deckId) },
+                        onSetDeckAsNormal = { vm.setDeckAsNormal(deckId) },
+                        onCreateCategoryForDeck = { name -> vm.createCategoryForDeck(deckId, name) }
                     )
                 }
                 composable(

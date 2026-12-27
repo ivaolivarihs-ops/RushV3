@@ -1777,6 +1777,57 @@ export async function applyImportPayloadToCollection(params: {
     }
   }
 
+  // Any imported deck without valid incoming RUSH categorization metadata or category assignment
+  // stays uncategorized (never auto-promoted from its deck name).
+  const uncategorizedImportedIds: string[] = [];
+  const existingDeckIdSet = new Set(existing.decks.map((d) => d.id));
+  for (const deck of decks) {
+    if (deck.deletedAt || existingDeckIdSet.has(deck.id)) continue;
+    const rec = mergedCatRecords[deck.id];
+    const hasValidMeta = Boolean(
+      rec &&
+        rec.assignedLevel !== 'UNCLASSIFIED' &&
+        rec.source !== 'UNCATEGORIZED' &&
+        rec.source !== 'NORMAL',
+    );
+    const hasValidCat = Boolean(
+      includeCategorization &&
+        (deck.categoryId ||
+          deck.programCategoryId ||
+          deck.courseCategoryId ||
+          deck.topicCategoryId),
+    );
+    if (!hasValidMeta && !hasValidCat) {
+      uncategorizedImportedIds.push(deck.id);
+    }
+  }
+  const nowImportMs = Date.now();
+  for (const deckId of uncategorizedImportedIds) {
+    const deck = decks.find((d) => d.id === deckId);
+    if (!deck) continue;
+    mergedCatRecords[deckId] = {
+      deckId,
+      assignedLevel: 'UNCLASSIFIED',
+      parentDeckId: deck.parentDeckId ?? null,
+      source: 'UNCATEGORIZED',
+      isManualOverride: false,
+      confidence: 1.0,
+      reason: 'No category assigned',
+      program: null,
+      course: null,
+      majorTopic: null,
+      subtopic: null,
+      specificLearningArea: null,
+      categoryIds: {
+        categoryId: null,
+        programCategoryId: null,
+        courseCategoryId: null,
+        topicCategoryId: null,
+      },
+      updatedAt: nowImportMs,
+    };
+  }
+
   const preReconciledCollection: RushCollection = {
     ...existing,
     categories,
@@ -1788,7 +1839,7 @@ export async function applyImportPayloadToCollection(params: {
     fsrsParameterSets,
     categorizationMetadata: {
       schemaVersion: HIERARCHY_METADATA_SCHEMA_VERSION,
-      generatedAt: Date.now(),
+      generatedAt: nowImportMs,
       records: mergedCatRecords,
     },
   };

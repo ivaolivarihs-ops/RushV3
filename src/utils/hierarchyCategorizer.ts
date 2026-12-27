@@ -15,6 +15,34 @@ import { resolveDeckCategorizationIds } from './deckOrganizer';
 
 type ConcreteHierarchyLevel = Exclude<HierarchyLevel, 'UNCLASSIFIED'>;
 
+export function isExcludedFromCategorization(
+  record: DeckCategorizationRecord | null | undefined,
+): boolean {
+  return Boolean(
+    record &&
+      (record.source === 'UNCATEGORIZED' ||
+        record.source === 'NORMAL' ||
+        record.assignedLevel === 'UNCLASSIFIED'),
+  );
+}
+
+function hasValidUserCategoryId(
+  deck: DeckEntity,
+  categoriesById: ReadonlyMap<string, CategoryEntity>,
+): boolean {
+  const ids = [
+    deck.programCategoryId,
+    deck.courseCategoryId,
+    deck.topicCategoryId,
+    deck.categoryId,
+  ];
+  return ids.some((id) => {
+    if (!id || id.startsWith('auto-cat:')) return false;
+    const cat = categoriesById.get(id);
+    return Boolean(cat && !cat.deletedAt && cat.name.trim());
+  });
+}
+
 function slugifyId(prefix: string, label: string): string {
   const clean = label
     .trim()
@@ -237,6 +265,7 @@ export function reconcileCategorizationMetadata(
   // Pass 1: Top-down structural assignment — roots are PROGRAM, children strictly cascade +1 tier down.
   const topDownDecks = [...activeDecks].sort((a, b) => getDepth(a.id) - getDepth(b.id));
   const finalAssignedLevel = new Map<string, ConcreteHierarchyLevel>();
+  const excludedSourceByDeck = new Map<string, 'UNCATEGORIZED' | 'NORMAL'>();
   const finalConfidence = new Map<string, number>();
   const finalReason = new Map<string, string>();
   const manualPreservedIds = new Set<string>();
@@ -245,6 +274,7 @@ export function reconcileCategorizationMetadata(
     const existing = existingRecords[deck.id];
     const parentDeck = deck.parentDeckId ? deckById.get(deck.parentDeckId) : undefined;
     const parentLevel = parentDeck ? finalAssignedLevel.get(parentDeck.id) : undefined;
+    const parentIsExcluded = Boolean(parentDeck && excludedSourceByDeck.has(parentDeck.id));
     const parentChanged = Boolean(
       existing && (existing.parentDeckId ?? null) !== (deck.parentDeckId ?? null),
     );
@@ -254,6 +284,33 @@ export function reconcileCategorizationMetadata(
         existing.assignedLevel !== 'UNCLASSIFIED' &&
         !parentChanged,
     );
+
+    const isExcluded = isExcludedFromCategorization(existing);
+    const isExplicitNormal = existing?.source === 'NORMAL';
+    const parentWasExcluded = Boolean(
+      parentDeck && isExcludedFromCategorization(existingRecords[parentDeck.id]),
+    );
+    const parentBecameCategorized = Boolean(
+      parentDeck && parentWasExcluded && !parentIsExcluded && parentLevel,
+    );
+    const hasValidCat = hasValidUserCategoryId(deck, categoriesById);
+    const keepExcluded =
+      (isExcluded &&
+        (!parentChanged || !parentLevel) &&
+        !(parentBecameCategorized && !isExplicitNormal)) ||
+      (Boolean(parentDeck) && parentIsExcluded && !hasValidCat && !isManualLocked);
+
+    if (keepExcluded) {
+      const keptSource: 'UNCATEGORIZED' | 'NORMAL' =
+        existing?.source === 'NORMAL' ? 'NORMAL' : 'UNCATEGORIZED';
+      excludedSourceByDeck.set(deck.id, keptSource);
+      finalConfidence.set(deck.id, 1.0);
+      finalReason.set(
+        deck.id,
+        keptSource === 'NORMAL' ? 'Normal deck (no categorical role)' : 'No category assigned',
+      );
+      continue;
+    }
 
     if (isManualLocked && existing && existing.assignedLevel !== 'UNCLASSIFIED') {
       finalAssignedLevel.set(deck.id, existing.assignedLevel);
@@ -274,11 +331,41 @@ export function reconcileCategorizationMetadata(
     );
   }
 
-  // Pass 2: Assemble final records, preserving manual overrides and migrating legacy v1 records cleanly.
+  // Pass 2: Assemble final records, preserving manual overrides & excluded decks cleanly.
   const records: Record<string, DeckCategorizationRecord> = {};
   for (const deck of topDownDecks) {
     const existing = existingRecords[deck.id];
     const resolvedCats = resolveDeckCategorizationIds(deck, categoriesById);
+    const excludedSource = excludedSourceByDeck.get(deck.id);
+
+    if (excludedSource) {
+      records[deck.id] = {
+        deckId: deck.id,
+        assignedLevel: 'UNCLASSIFIED',
+        parentDeckId: deck.parentDeckId ?? null,
+        source: excludedSource,
+        isManualOverride: false,
+        confidence: 1.0,
+        reason:
+          excludedSource === 'NORMAL'
+            ? 'Normal deck (no categorical role)'
+            : 'No category assigned',
+        program: null,
+        course: null,
+        majorTopic: null,
+        subtopic: null,
+        specificLearningArea: null,
+        categoryIds: {
+          categoryId: null,
+          programCategoryId: null,
+          courseCategoryId: null,
+          topicCategoryId: null,
+        },
+        updatedAt: existing?.updatedAt ?? nowMs,
+      };
+      continue;
+    }
+
     const expectedLevel = finalAssignedLevel.get(deck.id) ?? 'PROGRAM';
 
     if (manualPreservedIds.has(deck.id) && existing) {
@@ -570,6 +657,165 @@ export function resetDeckCategorizationToAuto(
   );
 }
 
+function setExcludedDeckState(
+  collection: RushCollection,
+  deckId: string,
+  source: 'UNCATEGORIZED' | 'NORMAL',
+  nowMs: number,
+): HierarchicalCategorizationMetadata {
+  const deck = collection.decks.find((d) => d.id === deckId);
+  const existing = collection.categorizationMetadata?.records ?? {};
+  if (!deck) {
+    return reconcileCategorizationMetadata(collection, { nowMs });
+  }
+  const excludedRecord: DeckCategorizationRecord = {
+    deckId,
+    assignedLevel: 'UNCLASSIFIED',
+    parentDeckId: deck.parentDeckId ?? null,
+    source,
+    isManualOverride: false,
+    confidence: 1.0,
+    reason: source === 'NORMAL' ? 'Normal deck (no categorical role)' : 'No category assigned',
+    program: null,
+    course: null,
+    majorTopic: null,
+    subtopic: null,
+    specificLearningArea: null,
+    categoryIds: {
+      categoryId: null,
+      programCategoryId: null,
+      courseCategoryId: null,
+      topicCategoryId: null,
+    },
+    updatedAt: nowMs,
+  };
+  return reconcileCategorizationMetadata(
+    {
+      ...collection,
+      categorizationMetadata: {
+        schemaVersion: HIERARCHY_METADATA_SCHEMA_VERSION,
+        generatedAt: nowMs,
+        records: {
+          ...existing,
+          [deckId]: excludedRecord,
+        },
+      },
+    },
+    { nowMs },
+  );
+}
+
+export function uncategorizeDeck(
+  collection: RushCollection,
+  deckId: string,
+  nowMs = Date.now(),
+): HierarchicalCategorizationMetadata {
+  return setExcludedDeckState(collection, deckId, 'UNCATEGORIZED', nowMs);
+}
+
+export function setDeckAsNormal(
+  collection: RushCollection,
+  deckId: string,
+  nowMs = Date.now(),
+): HierarchicalCategorizationMetadata {
+  return setExcludedDeckState(collection, deckId, 'NORMAL', nowMs);
+}
+
+export function markDecksUncategorized(
+  existing: HierarchicalCategorizationMetadata | undefined,
+  deckIds: readonly string[],
+  decks: readonly DeckEntity[],
+  nowMs = Date.now(),
+): HierarchicalCategorizationMetadata {
+  const nextRecords: Record<string, DeckCategorizationRecord> = {
+    ...(existing?.records ?? {}),
+  };
+  const decksById = new Map(decks.map((d) => [d.id, d]));
+  for (const deckId of deckIds) {
+    const deck = decksById.get(deckId);
+    if (!deck) continue;
+    nextRecords[deckId] = {
+      deckId,
+      assignedLevel: 'UNCLASSIFIED',
+      parentDeckId: deck.parentDeckId ?? null,
+      source: 'UNCATEGORIZED',
+      isManualOverride: false,
+      confidence: 1.0,
+      reason: 'No category assigned',
+      program: null,
+      course: null,
+      majorTopic: null,
+      subtopic: null,
+      specificLearningArea: null,
+      categoryIds: {
+        categoryId: null,
+        programCategoryId: null,
+        courseCategoryId: null,
+        topicCategoryId: null,
+      },
+      updatedAt: nowMs,
+    };
+  }
+  return {
+    schemaVersion: HIERARCHY_METADATA_SCHEMA_VERSION,
+    generatedAt: nowMs,
+    records: nextRecords,
+  };
+}
+
+export function inferCategoryTargetForDeck(
+  deckId: string,
+  decks: readonly DeckEntity[],
+  categories: readonly CategoryEntity[],
+  existingMetadata?: HierarchicalCategorizationMetadata,
+): { level: 'PROGRAM' | 'COURSE' | 'TOPIC'; parentCategoryId: string | null } {
+  const activeDecksById = new Map(decks.filter((d) => !d.deletedAt).map((d) => [d.id, d]));
+  const activeCatsById = new Map(categories.filter((c) => !c.deletedAt).map((c) => [c.id, c]));
+  const deck = activeDecksById.get(deckId);
+  if (!deck || !deck.parentDeckId) {
+    return { level: 'PROGRAM', parentCategoryId: null };
+  }
+  const parentDeck = activeDecksById.get(deck.parentDeckId);
+  if (!parentDeck) {
+    return { level: 'PROGRAM', parentCategoryId: null };
+  }
+  const parentRec = existingMetadata?.records[parentDeck.id];
+  const parentLvl =
+    parentRec && !isExcludedFromCategorization(parentRec) ? parentRec.assignedLevel : null;
+  const parentValidProg =
+    parentDeck.programCategoryId && activeCatsById.has(parentDeck.programCategoryId)
+      ? parentDeck.programCategoryId
+      : null;
+  const parentValidCourse =
+    parentDeck.courseCategoryId && activeCatsById.has(parentDeck.courseCategoryId)
+      ? parentDeck.courseCategoryId
+      : null;
+  const parentValidTopic =
+    parentDeck.topicCategoryId && activeCatsById.has(parentDeck.topicCategoryId)
+      ? parentDeck.topicCategoryId
+      : null;
+
+  if (parentLvl === 'PROGRAM') {
+    return { level: 'COURSE', parentCategoryId: parentValidProg };
+  }
+  if (parentLvl === 'COURSE') {
+    return { level: 'TOPIC', parentCategoryId: parentValidCourse ?? parentValidProg };
+  }
+  if (
+    parentLvl === 'MAJOR_TOPIC' ||
+    parentLvl === 'SUBTOPIC' ||
+    parentLvl === 'SPECIFIC_LEARNING_AREA'
+  ) {
+    return {
+      level: 'TOPIC',
+      parentCategoryId: parentValidTopic ?? parentValidCourse ?? parentValidProg,
+    };
+  }
+  if (parentValidCourse) return { level: 'TOPIC', parentCategoryId: parentValidCourse };
+  if (parentValidProg) return { level: 'COURSE', parentCategoryId: parentValidProg };
+  return { level: 'PROGRAM', parentCategoryId: null };
+}
+
 /**
  * Formats the non-null tiers of a deck's 5-level hierarchy path cleanly (skipping absent levels).
  */
@@ -751,6 +997,31 @@ export function syncDetectedCategoriesIntoCollection(
     if (deck.deletedAt) return deck;
     const rec = metadata.records[deck.id];
     if (!rec) return deck;
+    if (isExcludedFromCategorization(rec)) {
+      const isUserCat = (id: string | null | undefined) =>
+        Boolean(id && byId.has(id) && !id.startsWith('auto-cat:'));
+      const clearedProg = isUserCat(deck.programCategoryId) ? deck.programCategoryId ?? null : null;
+      const clearedCourse = isUserCat(deck.courseCategoryId) ? deck.courseCategoryId ?? null : null;
+      const clearedTopic = isUserCat(deck.topicCategoryId) ? deck.topicCategoryId ?? null : null;
+      const clearedLegacy = isUserCat(deck.categoryId) ? deck.categoryId ?? null : null;
+      if (
+        clearedProg !== (deck.programCategoryId ?? null) ||
+        clearedCourse !== (deck.courseCategoryId ?? null) ||
+        clearedTopic !== (deck.topicCategoryId ?? null) ||
+        clearedLegacy !== (deck.categoryId ?? null)
+      ) {
+        decksChanged = true;
+        return {
+          ...deck,
+          programCategoryId: clearedProg,
+          courseCategoryId: clearedCourse,
+          topicCategoryId: clearedTopic,
+          categoryId: clearedLegacy,
+          updatedAt: Math.max(deck.updatedAt, nowMs),
+        };
+      }
+      return deck;
+    }
 
     const currentResolved = resolveDeckCategorizationIds(deck, byId);
     const isManualDeck = rec.isManualOverride || rec.source === 'MANUAL';

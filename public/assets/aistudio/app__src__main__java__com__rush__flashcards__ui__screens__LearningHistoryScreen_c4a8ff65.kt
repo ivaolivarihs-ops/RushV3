@@ -135,7 +135,10 @@ fun LearningHistoryScreen(
     onTogglePinDeck: (String, Boolean) -> Unit = { _, _ -> },
     onTogglePinCategory: (String, Boolean) -> Unit = { _, _ -> },
     onCreateCategoryWithLevel: ((String, String?, CategoryLevel) -> Unit)? = null,
-    onUpdateDeckCategoryAndHierarchy: ((String, String?, String?, String?, HierarchyLevel?, Map<HierarchyLevel, String>, String?, Boolean) -> Unit)? = null
+    onUpdateDeckCategoryAndHierarchy: ((String, String?, String?, String?, HierarchyLevel?, Map<HierarchyLevel, String>, String?, Boolean) -> Unit)? = null,
+    onUncategorizeDeck: ((String) -> Unit)? = null,
+    onSetDeckAsNormal: ((String) -> Unit)? = null,
+    onCreateCategoryForDeck: ((String, String) -> Unit)? = null
 ) {
     LaunchedEffect(Unit) {
         onRequestRefreshDashboard()
@@ -709,6 +712,28 @@ fun LearningHistoryScreen(
                 },
                 onResetToAuto = {
                     onResetDeckHierarchy(targetId)
+                    editingHierarchyDeckId = null
+                },
+                onUncategorize = {
+                    onUncategorizeDeck?.invoke(targetId)
+                    editingHierarchyDeckId = null
+                },
+                onSetNormal = {
+                    onSetDeckAsNormal?.invoke(targetId)
+                    editingHierarchyDeckId = null
+                },
+                onCreateCategory = { name ->
+                    if (onCreateCategoryForDeck != null) {
+                        onCreateCategoryForDeck(targetId, name)
+                    } else if (onCreateCategoryWithLevel != null) {
+                        val (lvl, parentId) = HierarchyCategorizer.inferCategoryTargetForDeck(
+                            deckId = targetId,
+                            decks = allDeckEntities,
+                            categories = categories,
+                            existingMetadata = dashboard.categorizationMetadata
+                        )
+                        onCreateCategoryWithLevel(name, parentId, lvl)
+                    }
                     editingHierarchyDeckId = null
                 },
                 onDismiss = { editingHierarchyDeckId = null }
@@ -3266,80 +3291,122 @@ internal fun DeckCategoryUnifiedDialog(
         customNodeNames: Map<HierarchyLevel, String>,
         newParentDeckId: String?,
         updateParentDeck: Boolean
-    ) -> Unit,
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onResetToAuto: () -> Unit,
+    onUncategorize: () -> Unit = {},
+    onSetNormal: () -> Unit = {},
+    onCreateCategory: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val activeDecks = remember(allDecks) { allDecks.filter { it.deletedAt == null } }
-    val activeCategories = remember(categories) {
-        categories.filter { it.deletedAt == null }.sortedBy { it.name.lowercase() }
-    }
-    val categoriesById = remember(activeCategories) { activeCategories.associateBy { it.id } }
+    var showCreateCategoryPrompt by remember(deck.id) { mutableStateOf(false) }
+    var newCategoryName by remember(deck.id) { mutableStateOf("") }
 
-    // Strictly exclude self and descendants to prevent circular parent-child references
-    val validParentDecks = remember(activeDecks, deck.id) {
-        activeDecks
-            .filter { candidate ->
-                candidate.id != deck.id && !DeckOrganizer.wouldCreateCycle(deck.id, candidate.id, activeDecks)
-            }
-            .sortedBy { it.title.lowercase() }
-    }
+    val assignedLevel = HierarchyCategorizer.getAssignedLevel(record)
+    val isExcluded = HierarchyCategorizer.isExcludedFromCategorization(record)
+    val isNormalDeck = record?.source == HierarchyCategorizer.SOURCE_NORMAL
+    val isCategorized = assignedLevel != null && !isExcluded
 
-    var selectedParentDeckId by remember(deck.id, deck.parentDeckId) { mutableStateOf(deck.parentDeckId) }
-    val parentChanged = selectedParentDeckId != deck.parentDeckId
-
-    val autoStructuralLevel = remember(selectedParentDeckId, allRecords, activeDecks, deck.id) {
-        val pid = selectedParentDeckId
+    val autoLevelFromHierarchy = remember(deck.parentDeckId, allRecords, activeDecks, deck.id) {
+        val pid = deck.parentDeckId
         if (pid == null) {
             HierarchyLevel.PROGRAM
         } else {
-            val parentRec = allRecords[pid]
-            val parentLvl = HierarchyCategorizer.getAssignedLevel(parentRec)
+            val parentLvl = HierarchyCategorizer.getAssignedLevel(allRecords[pid])
             if (parentLvl != null) {
                 HierarchyCategorizer.nextLevelDown(parentLvl)
             } else {
-                val byId = activeDecks.associateBy { it.id }
-                var depth = 1
-                var cur = byId[pid]?.parentDeckId
-                val seen = HashSet<String>().apply { add(deck.id); add(pid) }
-                while (cur != null && cur in byId && seen.add(cur)) {
-                    depth += 1
-                    cur = byId[cur]?.parentDeckId
-                }
-                when (depth) {
-                    1 -> HierarchyLevel.COURSE
-                    2 -> HierarchyLevel.MAJOR_TOPIC
-                    3 -> HierarchyLevel.SUBTOPIC
-                    else -> HierarchyLevel.SPECIFIC_LEARNING_AREA
-                }
+                HierarchyLevel.PROGRAM
             }
         }
     }
 
-    val isCurrentlyManual = record?.source == HierarchyCategorizer.SOURCE_MANUAL
-    var manualLevelOverride by remember(deck.id, record) {
-        mutableStateOf(
-            if (isCurrentlyManual) HierarchyCategorizer.getAssignedLevel(record) else null
-        )
-    }
-    val effectiveLevel = manualLevelOverride ?: autoStructuralLevel
-    val effectiveAccent = hierarchyLevelColor(effectiveLevel)
-
-    var selectedCategoryId by remember(deck.id, deck.topicCategoryId, deck.courseCategoryId, deck.programCategoryId, deck.categoryId) {
-        mutableStateOf(
-            deck.topicCategoryId ?: deck.courseCategoryId ?: deck.programCategoryId ?: deck.categoryId
-        )
+    val currentPath = remember(record, isCategorized) {
+        if (isCategorized) HierarchyCategorizer.formatHierarchyPath(record) else ""
     }
 
-    val currentPath = remember(record, deck.title) {
-        HierarchyCategorizer.formatHierarchyPath(record).ifBlank { deck.title }
+    val accentColor = if (assignedLevel != null) {
+        hierarchyLevelColor(assignedLevel)
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+
+    if (showCreateCategoryPrompt) {
+        val inferredTarget = remember(deck.id, activeDecks, categories, allRecords) {
+            val pid = deck.parentDeckId
+            if (pid == null) {
+                "Program"
+            } else {
+                val parentLvl = HierarchyCategorizer.getAssignedLevel(allRecords[pid])
+                when (parentLvl) {
+                    HierarchyLevel.PROGRAM -> "Course"
+                    HierarchyLevel.COURSE -> "Topic"
+                    null -> "Program"
+                    else -> "Topic"
+                }
+            }
+        }
+        RushDialog(
+            onDismissRequest = {
+                showCreateCategoryPrompt = false
+                newCategoryName = ""
+            },
+            title = {
+                Text(
+                    text = "Create New Category",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newCategoryName,
+                        onValueChange = { newCategoryName = it },
+                        label = { Text("Category name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Automatically saved as $inferredTarget for \"${deck.title}\".",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newCategoryName.isNotBlank(),
+                    onClick = {
+                        val trimmed = newCategoryName.trim()
+                        if (trimmed.isNotEmpty()) {
+                            showCreateCategoryPrompt = false
+                            onCreateCategory(trimmed)
+                        }
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showCreateCategoryPrompt = false
+                        newCategoryName = ""
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+        return
     }
 
     RushDialog(
         onDismissRequest = onDismiss,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Deck Category", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Category", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
                     text = deck.title,
                     style = MaterialTheme.typography.labelSmall,
@@ -3351,284 +3418,155 @@ internal fun DeckCategoryUnifiedDialog(
         },
         text = {
             Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState())
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                // Current Position + Automatic vs Manual Badge
-                Surface(
-                    color = effectiveAccent.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, effectiveAccent.copy(alpha = 0.35f)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(10.dp)
+                if (isCategorized && currentPath.isNotBlank()) {
+                    Surface(
+                        color = accentColor.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Surface(
-                                    color = if (isCurrentlyManual) Color(0x2EF59E0B) else effectiveAccent.copy(alpha = 0.22f),
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text(
-                                        text = if (isCurrentlyManual) "MANUAL OVERRIDE" else "AUTOMATIC",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isCurrentlyManual) Color(0xFFF59E0B) else effectiveAccent,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                                Text(
-                                    text = effectiveLevel.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = effectiveAccent
-                                )
-                            }
-                            if (isCurrentlyManual) {
-                                TextButton(
-                                    onClick = onResetToAuto,
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(26.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
-                                    Spacer(Modifier.width(3.dp))
-                                    Text("Reset", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                        Text(
-                            text = currentPath,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // 1. Parent Deck (Move Deck in Hierarchy — cycle-safe)
-                if (activeDecks.size > 1) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Parent Deck (Position in Hierarchy)",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier
-                                .heightIn(max = 136.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        selectedParentDeckId = null
-                                        if (deck.parentDeckId != null) manualLevelOverride = null
-                                    }
-                                    .padding(vertical = 2.dp)
-                            ) {
-                                RadioButton(
-                                    selected = selectedParentDeckId == null,
-                                    onClick = {
-                                        selectedParentDeckId = null
-                                        if (deck.parentDeckId != null) manualLevelOverride = null
-                                    }
-                                )
-                                Text("Top Level (Program)", style = MaterialTheme.typography.bodySmall)
-                            }
-                            validParentDecks.forEach { candidate ->
-                                val path = DeckOrganizer.buildBreadcrumbs(candidate.id, activeDecks)
-                                    .joinToString(" › ") { it.title }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            selectedParentDeckId = candidate.id
-                                            if (candidate.id != deck.parentDeckId) manualLevelOverride = null
-                                        }
-                                        .padding(vertical = 2.dp)
-                                ) {
-                                    RadioButton(
-                                        selected = selectedParentDeckId == candidate.id,
-                                        onClick = {
-                                            selectedParentDeckId = candidate.id
-                                            if (candidate.id != deck.parentDeckId) manualLevelOverride = null
-                                        }
-                                    )
-                                    Text(
-                                        text = path,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                        if (parentChanged) {
+                            Icon(
+                                imageVector = Icons.Rounded.Category,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Text(
-                                text = "Moving updates this deck to ${autoStructuralLevel.label} and cascades to subdecks.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
+                                text = currentPath,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
 
-                // 2. Unified Category Level (Automatic or Manual Override)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Category Level",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                    ) {
-                        FilterChip(
-                            selected = manualLevelOverride == null,
-                            onClick = { manualLevelOverride = null },
-                            label = {
-                                Text(
-                                    "Auto (${hierarchyLevelShortLabel(autoStructuralLevel)})",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        )
-                        HierarchyLevel.ORDERED.forEach { lvl ->
-                            FilterChip(
-                                selected = manualLevelOverride == lvl,
-                                onClick = { manualLevelOverride = lvl },
-                                label = {
-                                    Text(
-                                        hierarchyLevelShortLabel(lvl),
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            )
-                        }
+                CategoryActionRow(
+                    icon = Icons.Rounded.Add,
+                    title = "Create New Category",
+                    subtitle = "Create a category and assign it to this deck",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = { showCreateCategoryPrompt = true }
+                )
+                CategoryActionRow(
+                    icon = Icons.Rounded.Close,
+                    title = "Uncategorize",
+                    subtitle = "Remove category assignment from this deck",
+                    tint = MaterialTheme.colorScheme.error,
+                    selected = isExcluded && !isNormalDeck,
+                    onClick = {
+                        onUncategorize()
+                        onDismiss()
                     }
-                    Text(
-                        text = "Manual overrides persist across restarts and backups. Subdecks cascade beneath this level.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                // 3. Optional Category Group (Single unified list — no search-or-create)
-                if (activeCategories.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Category Group (optional)",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier
-                                .heightIn(max = 128.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { selectedCategoryId = null }
-                                    .padding(vertical = 2.dp)
-                            ) {
-                                RadioButton(
-                                    selected = selectedCategoryId == null,
-                                    onClick = { selectedCategoryId = null }
-                                )
-                                Text("Automatic from Deck Hierarchy", style = MaterialTheme.typography.bodySmall)
-                            }
-                            activeCategories.forEach { cat ->
-                                val lvlTag = when (cat.level) {
-                                    CategoryLevel.PROGRAM -> "Program"
-                                    CategoryLevel.COURSE -> "Course"
-                                    else -> "Topic"
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { selectedCategoryId = cat.id }
-                                        .padding(vertical = 2.dp)
-                                ) {
-                                    RadioButton(
-                                        selected = selectedCategoryId == cat.id,
-                                        onClick = { selectedCategoryId = cat.id }
-                                    )
-                                    Text(
-                                        text = "${cat.name} ($lvlTag)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
+                )
+                CategoryActionRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Automatic",
+                    subtitle = "Use deck hierarchy (${autoLevelFromHierarchy.label})",
+                    tint = accentColor,
+                    selected = isCategorized && record?.source != HierarchyCategorizer.SOURCE_MANUAL,
+                    onClick = {
+                        onResetToAuto()
+                        onDismiss()
                     }
-                }
+                )
+                CategoryActionRow(
+                    icon = Icons.Rounded.AccountTree,
+                    title = "Normal Deck",
+                    subtitle = "Keep as an ordinary deck without a category role",
+                    tint = MaterialTheme.colorScheme.secondary,
+                    selected = isNormalDeck,
+                    onClick = {
+                        onSetNormal()
+                        onDismiss()
+                    }
+                )
             }
         },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val chosen = selectedCategoryId?.let { categoriesById[it] }
-                    var programId: String? = null
-                    var courseId: String? = null
-                    var topicId: String? = null
-                    if (chosen != null) {
-                        when (chosen.level) {
-                            CategoryLevel.PROGRAM -> programId = chosen.id
-                            CategoryLevel.COURSE -> {
-                                courseId = chosen.id
-                                programId = chosen.parentCategoryId
-                            }
-                            CategoryLevel.TOPIC, CategoryLevel.GENERAL -> {
-                                topicId = chosen.id
-                                courseId = chosen.parentCategoryId
-                                programId = courseId?.let { categoriesById[it]?.parentCategoryId }
-                            }
-                        }
-                    }
-                    onSave(
-                        programId,
-                        courseId,
-                        topicId,
-                        manualLevelOverride,
-                        emptyMap(),
-                        selectedParentDeckId,
-                        parentChanged
-                    )
-                }
-            ) {
-                Text("Save")
-            }
-        },
+        confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
+}
+
+@Composable
+private fun CategoryActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    tint: Color,
+    selected: Boolean = false,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (selected) tint.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) tint.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        ),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
 }

@@ -85,6 +85,9 @@ interface DeckDetailViewProps {
   ) => void;
   onConfirmDeckHierarchy?: (deckId: string) => void;
   onResetDeckHierarchy?: (deckId: string) => void;
+  onUncategorizeDeck?: (deckId: string) => void;
+  onSetDeckAsNormal?: (deckId: string) => void;
+  onCreateCategoryForDeck?: (deckId: string, name: string) => void;
   onCreateCategoryQuick: (name: string, level: CategoryLevel, parentId: string | null) => CategoryEntity;
   onMoveDecks: (deckIds: readonly string[], targetParentId: string | null) => void;
   onDeleteDecks: (deckIds: readonly string[]) => void;
@@ -112,6 +115,9 @@ export function DeckDetailView({
   onCategorizeDeck,
   onConfirmDeckHierarchy,
   onResetDeckHierarchy,
+  onUncategorizeDeck,
+  onSetDeckAsNormal,
+  onCreateCategoryForDeck,
   onCreateCategoryQuick,
   onMoveDecks,
   onDeleteDecks,
@@ -527,21 +533,29 @@ export function DeckDetailView({
           </div>
         </div>
 
-        {/* Unified Deck Category summary button directly below Recall/Cram */}
+        {/* Clean Deck Category action button (no "Uncategorized" or fake roles on uncategorized decks) */}
         {(() => {
           const rec = categorizationMetadata?.records[deck.id] ?? null;
+          const isCategorized = Boolean(
+            rec &&
+              rec.assignedLevel !== 'UNCLASSIFIED' &&
+              rec.source !== 'UNCATEGORIZED' &&
+              rec.source !== 'NORMAL',
+          );
           const roleLabel =
-            rec && rec.assignedLevel !== 'UNCLASSIFIED'
+            isCategorized && rec && rec.assignedLevel !== 'UNCLASSIFIED'
               ? HIERARCHY_LEVEL_LABELS[rec.assignedLevel]
-              : 'Program';
-          const hierarchyPath = formatHierarchyPath(rec);
+              : null;
+          const hierarchyPath = isCategorized ? formatHierarchyPath(rec) : '';
           const sourceBadge = rec?.source === 'MANUAL' ? 'Manual' : 'Automatic';
-          const primaryLine = `${roleLabel} · ${sourceBadge}`;
+          const primaryLine = roleLabel ? `${roleLabel} · ${sourceBadge}` : 'Category';
           const normalizedDeckTitle = deck.title.trim().toLowerCase();
           const showPath =
+            isCategorized &&
             Boolean(hierarchyPath) &&
             hierarchyPath.trim().toLowerCase() !== normalizedDeckTitle;
           const fallbackCategory =
+            isCategorized &&
             !showPath &&
             categorizationLabel &&
             categorizationLabel.trim().toLowerCase() !== normalizedDeckTitle
@@ -553,13 +567,21 @@ export function DeckDetailView({
               type="button"
               data-testid="deck-detail-categorize-btn"
               onClick={() => setCategorizingDeckTarget(deck)}
-              aria-label="Edit deck category"
+              aria-label="Category options"
               className="w-full rounded-[14px] px-3.5 py-2.5 text-left flex items-center justify-between gap-2.5 transition-opacity hover:opacity-90 rush-gloss-btn"
             >
               <div className="flex items-center gap-2 min-w-0 flex-1">
-                <Tags className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-primary)' }} />
+                <Tags
+                  className="w-4 h-4 shrink-0"
+                  style={{ color: isCategorized ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
+                />
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold truncate" style={{ color: 'var(--rush-on-surface)' }}>
+                  <div
+                    className="text-xs font-bold truncate"
+                    style={{
+                      color: isCategorized ? 'var(--rush-on-surface)' : 'var(--rush-on-muted)',
+                    }}
+                  >
                     {primaryLine}
                   </div>
                   {subtitleLine && (
@@ -571,10 +593,10 @@ export function DeckDetailView({
               </div>
               <span
                 className="inline-flex items-center gap-1 text-xs font-semibold shrink-0"
-                style={{ color: 'var(--rush-primary)' }}
+                style={{ color: isCategorized ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
               >
                 <Pencil className="w-3.5 h-3.5" />
-                <span>Edit</span>
+                <span>{isCategorized ? 'Edit' : 'Set'}</span>
               </span>
             </button>
           );
@@ -808,6 +830,21 @@ export function DeckDetailView({
           onResetAuto={
             onResetDeckHierarchy
               ? () => onResetDeckHierarchy(categorizingDeckTarget.id)
+              : undefined
+          }
+          onUncategorize={
+            onUncategorizeDeck
+              ? () => onUncategorizeDeck(categorizingDeckTarget.id)
+              : undefined
+          }
+          onSetNormal={
+            onSetDeckAsNormal
+              ? () => onSetDeckAsNormal(categorizingDeckTarget.id)
+              : undefined
+          }
+          onCreateCategoryForDeck={
+            onCreateCategoryForDeck
+              ? (name) => onCreateCategoryForDeck(categorizingDeckTarget.id, name)
               : undefined
           }
           onClose={() => setCategorizingDeckTarget(null)}

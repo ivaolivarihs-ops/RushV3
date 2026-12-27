@@ -38,9 +38,13 @@ import {
 } from './utils/deckOrganizer';
 import {
   confirmDeckCategorization,
+  inferCategoryTargetForDeck,
+  markDecksUncategorized,
   resetDeckCategorizationToAuto,
+  setDeckAsNormal,
   setManualDeckCategorization,
   syncDetectedCategoriesIntoCollection,
+  uncategorizeDeck,
   type ManualCategorizationInput,
 } from './utils/hierarchyCategorizer';
 import { buildUniqueQuickDeckTitle, createQuickDeckEntity } from './utils/quickDeck';
@@ -235,10 +239,17 @@ export default function App() {
           updatedAt: now.getTime(),
           deletedAt: null,
         };
+        const nextDecks = [...prev.decks, quickDeck];
         return {
           ...prev,
-          decks: [...prev.decks, quickDeck],
+          decks: nextDecks,
           cards: [...prev.cards, assignedCard],
+          categorizationMetadata: markDecksUncategorized(
+            prev.categorizationMetadata,
+            [quickDeck.id],
+            nextDecks,
+            now.getTime(),
+          ),
         };
       });
       setShowQuickCardEditor(false);
@@ -384,11 +395,138 @@ export default function App() {
 
   const handleResetDeckHierarchy = useCallback(
     (deckId: string) => {
-      commit((prev) => ({
-        ...prev,
-        categorizationMetadata: resetDeckCategorizationToAuto(prev, deckId),
-      }));
-      notify('Reset to automatic detection');
+      const now = Date.now();
+      commit((prev) => {
+        const nextMeta = resetDeckCategorizationToAuto(prev, deckId, now);
+        return syncDetectedCategoriesIntoCollection(
+          { ...prev, categorizationMetadata: nextMeta },
+          { nowMs: now },
+        );
+      });
+      notify('Automatic hierarchy applied');
+    },
+    [commit, notify],
+  );
+
+  const handleUncategorizeDeck = useCallback(
+    (deckId: string) => {
+      const now = Date.now();
+      commit((prev) => {
+        const clearedDecks = prev.decks.map((d) =>
+          d.id === deckId
+            ? {
+                ...d,
+                categoryId: null,
+                programCategoryId: null,
+                courseCategoryId: null,
+                topicCategoryId: null,
+                updatedAt: now,
+              }
+            : d,
+        );
+        const cleared = { ...prev, decks: clearedDecks };
+        return {
+          ...cleared,
+          categorizationMetadata: uncategorizeDeck(cleared, deckId, now),
+        };
+      });
+      notify('Category removed');
+    },
+    [commit, notify],
+  );
+
+  const handleSetDeckAsNormal = useCallback(
+    (deckId: string) => {
+      const now = Date.now();
+      commit((prev) => {
+        const clearedDecks = prev.decks.map((d) =>
+          d.id === deckId
+            ? {
+                ...d,
+                categoryId: null,
+                programCategoryId: null,
+                courseCategoryId: null,
+                topicCategoryId: null,
+                updatedAt: now,
+              }
+            : d,
+        );
+        const cleared = { ...prev, decks: clearedDecks };
+        return {
+          ...cleared,
+          categorizationMetadata: setDeckAsNormal(cleared, deckId, now),
+        };
+      });
+      notify('Set as normal deck');
+    },
+    [commit, notify],
+  );
+
+  const handleCreateCategoryForDeck = useCallback(
+    (deckId: string, name: string) => {
+      const cleanName = name.trim();
+      if (!cleanName) return;
+      const now = Date.now();
+      commit((prev) => {
+        const target = inferCategoryTargetForDeck(
+          deckId,
+          prev.decks,
+          prev.categories,
+          prev.categorizationMetadata,
+        );
+        const existingMatch = prev.categories.find(
+          (c) =>
+            !c.deletedAt &&
+            c.level === target.level &&
+            (c.parentCategoryId ?? null) === (target.parentCategoryId ?? null) &&
+            c.name.trim().toLowerCase() === cleanName.toLowerCase(),
+        );
+        const cat: CategoryEntity = existingMatch ?? {
+          id: createUuid(),
+          name: cleanName,
+          parentCategoryId: target.level === 'PROGRAM' ? null : target.parentCategoryId,
+          level: target.level,
+          description: '',
+          colorHex: '#A53860',
+          sortOrder: prev.categories.length,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        };
+        const nextCategories = existingMatch ? prev.categories : [...prev.categories, cat];
+        const catsById = new Map(nextCategories.filter((c) => !c.deletedAt).map((c) => [c.id, c]));
+        const resolved = resolveDeckCategorizationIds(
+          {
+            categoryId: cat.id,
+            programCategoryId: cat.level === 'PROGRAM' ? cat.id : null,
+            courseCategoryId: cat.level === 'COURSE' ? cat.id : null,
+            topicCategoryId: cat.level === 'TOPIC' ? cat.id : null,
+          },
+          catsById,
+        );
+        const updatedCollection: RushCollection = {
+          ...prev,
+          categories: nextCategories,
+          decks: prev.decks.map((d) =>
+            d.id === deckId
+              ? {
+                  ...d,
+                  categoryId: resolved.categoryId,
+                  programCategoryId: resolved.programCategoryId,
+                  courseCategoryId: resolved.courseCategoryId,
+                  topicCategoryId: resolved.topicCategoryId,
+                  updatedAt: now,
+                }
+              : d,
+          ),
+        };
+        const nextMeta = resetDeckCategorizationToAuto(updatedCollection, deckId, now);
+        return syncDetectedCategoriesIntoCollection(
+          { ...updatedCollection, categorizationMetadata: nextMeta },
+          { nowMs: now },
+        );
+      });
+      notify(`Created category "${cleanName}"`);
     },
     [commit, notify],
   );
@@ -691,6 +829,9 @@ export default function App() {
       onCategorizeDeck={handleCategorizeDeck}
       onConfirmDeckHierarchy={handleConfirmDeckHierarchy}
       onResetDeckHierarchy={handleResetDeckHierarchy}
+      onUncategorizeDeck={handleUncategorizeDeck}
+      onSetDeckAsNormal={handleSetDeckAsNormal}
+      onCreateCategoryForDeck={handleCreateCategoryForDeck}
       onCreateCategoryQuick={handleCreateCategoryQuick}
       onMoveDecks={handleMoveDecks}
       onDeleteDecks={handleDeleteDecks}
@@ -764,6 +905,9 @@ export default function App() {
           onCategorizeDeck={handleCategorizeDeck}
           onConfirmDeckHierarchy={handleConfirmDeckHierarchy}
           onResetDeckHierarchy={handleResetDeckHierarchy}
+          onUncategorizeDeck={handleUncategorizeDeck}
+          onSetDeckAsNormal={handleSetDeckAsNormal}
+          onCreateCategoryForDeck={handleCreateCategoryForDeck}
           onCreateCategoryQuick={handleCreateCategoryQuick}
           onMoveDecks={handleMoveDecks}
           onDeleteDecks={handleDeleteDecks}
@@ -1414,6 +1558,11 @@ export default function App() {
           }
           onConfirmAuto={() => handleConfirmDeckHierarchy(globalCategorizingDeck.id)}
           onResetAuto={() => handleResetDeckHierarchy(globalCategorizingDeck.id)}
+          onUncategorize={() => handleUncategorizeDeck(globalCategorizingDeck.id)}
+          onSetNormal={() => handleSetDeckAsNormal(globalCategorizingDeck.id)}
+          onCreateCategoryForDeck={(name) =>
+            handleCreateCategoryForDeck(globalCategorizingDeck.id, name)
+          }
           onClose={() => setGlobalCategorizingDeckId(null)}
         />
       )}

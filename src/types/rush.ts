@@ -32,7 +32,7 @@ export type HierarchyLevel =
   | 'SPECIFIC_LEARNING_AREA'
   | 'UNCLASSIFIED';
 
-export type CategorizationSource = 'AUTO' | 'MANUAL' | 'CONFIRMED';
+export type CategorizationSource = 'AUTO' | 'MANUAL' | 'CONFIRMED' | 'UNCATEGORIZED' | 'NORMAL';
 
 export const HIERARCHY_METADATA_SCHEMA_VERSION = 2;
 

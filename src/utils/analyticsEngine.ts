@@ -559,10 +559,18 @@ export function buildCollectionAnalyticsReport(
   const topicsOverview: DeckMasteryOverviewItem[] = [];
   const representedCourseGroupIds = new Set<string>();
 
-  // First, include every actual deck classified as COURSE
+  // First, include every categorized deck (strictly skip UNCLASSIFIED / normal decks)
   for (const deck of activeDecks) {
     const rec = categorizationMetadata.records[deck.id] ?? null;
-    const lvl = rec?.assignedLevel ?? 'MAJOR_TOPIC';
+    if (
+      !rec ||
+      rec.assignedLevel === 'UNCLASSIFIED' ||
+      rec.source === 'UNCATEGORIZED' ||
+      rec.source === 'NORMAL'
+    ) {
+      continue;
+    }
+    const lvl = rec.assignedLevel;
     const descendantIds = collectDescendantDeckIds(deck.id, activeDecks);
     const scopeCards = cardsForDeckScope(descendantIds);
     const metrics = computeScopeMetrics({
@@ -715,6 +723,14 @@ export function buildCollectionAnalyticsReport(
 
   for (const deck of activeDecks) {
     const rec = categorizationMetadata.records[deck.id];
+    if (
+      !rec ||
+      rec.assignedLevel === 'UNCLASSIFIED' ||
+      rec.source === 'UNCATEGORIZED' ||
+      rec.source === 'NORMAL'
+    ) {
+      continue;
+    }
     const chainRefs: Array<{
       id: string;
       label: string;
@@ -761,13 +777,7 @@ export function buildCollectionAnalyticsReport(
     pushRef(rec?.specificLearningArea, 'SPECIFIC_LEARNING_AREA');
 
     if (chainRefs.length === 0) {
-      chainRefs.push({
-        id: `deck:${deck.id}`,
-        label: deck.title.trim() || 'Untitled Deck',
-        level: rec?.assignedLevel ?? 'UNCLASSIFIED',
-        deckId: deck.id,
-        categoryId: null,
-      });
+      continue;
     }
 
     const deckDescendantIds = collectDescendantDeckIds(deck.id, activeDecks);
