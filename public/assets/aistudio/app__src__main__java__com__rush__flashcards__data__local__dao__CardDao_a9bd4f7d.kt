@@ -274,4 +274,7 @@ interface CardDao {
 
     @Query("SELECT * FROM cards WHERE deckId IN (:deckIds) AND deletedAt IS NOT NULL ORDER BY sortOrder ASC, createdAt ASC")
     suspend fun getDeletedByDeckIdsOnce(deckIds: List<String>): List<CardEntity>
+
+    @Query("SELECT * FROM cards WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
+    suspend fun getDeletedOnce(): List<CardEntity>
 }
