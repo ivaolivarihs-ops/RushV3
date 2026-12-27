@@ -116,7 +116,7 @@ export function DeckGridTile({
   return (
     <div
       data-testid={`deck-tile-${item.deck.id}`}
-      className="relative rounded-[18px] p-3 rush-card h-[142px] sm:h-[148px] w-full min-w-0 flex flex-col justify-between select-none transition-transform hover:-translate-y-[1px]"
+      className="relative rounded-[18px] px-3 pt-2 pb-2.5 rush-card min-h-[112px] w-full min-w-0 flex flex-col gap-1.5 select-none transition-transform hover:-translate-y-[1px]"
       style={
         isSelected
           ? {
@@ -127,8 +127,8 @@ export function DeckGridTile({
           : undefined
       }
     >
-      {/* Top row: Subdeck badge (or folder) + Star & ⋮ menu (exact match to Android phone) */}
-      <div className="flex items-center justify-between gap-1 h-7 shrink-0">
+      {/* Compact top row: Folder/Subdeck badge + Star & ⋮ menu */}
+      <div className="flex items-center justify-between gap-1 h-6 shrink-0">
         <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
           {isSelectionMode && (
             <button
@@ -336,45 +336,37 @@ export function DeckGridTile({
         </div>
       </div>
 
-      {/* Bottom content row: adaptive title + card count + always-visible 0 / 0 / 0 beside circular ring */}
+      {/* Compact content row: readable 2-line title + card count + always-visible 0 / 0 / 0 beside centered ring */}
       <button
         type="button"
         onClick={handleTileClick}
-        className="w-full flex-1 min-h-0 flex items-end justify-between gap-2.5 text-left overflow-hidden focus:outline-none pt-1"
+        className="w-full flex-1 min-h-0 flex items-center justify-between gap-2 text-left overflow-hidden focus:outline-none"
       >
-        <div className="min-w-0 flex-1 flex flex-col justify-end gap-0.5 overflow-hidden">
-          <div className="w-full min-w-0">
-            <AdaptiveFitText
-              as="h3"
-              text={item.deck.title}
-              maxFontSize={15}
-              minFontSize={8}
-              lineHeight={1.18}
-              maxLines={2}
-              maxHeight={38}
-              className="font-bold tracking-tight"
-            />
-          </div>
-          <AdaptiveFitText
-            text={`${item.totalCards} Card${item.totalCards === 1 ? '' : 's'}`}
-            maxFontSize={12}
-            minFontSize={8}
-            maxLines={1}
-            className="font-medium tabular-nums"
+        <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5 overflow-hidden">
+          <h3
+            title={item.deck.title}
+            className="w-full min-w-0 font-bold tracking-tight text-[13.5px] leading-[1.2] line-clamp-2 min-h-[2.4em]"
+          >
+            {item.deck.title}
+          </h3>
+          <span
+            className="text-[11.5px] leading-tight font-medium tabular-nums truncate"
             style={{ color: 'var(--rush-on-muted)' }}
-          />
+          >
+            {item.totalCards} Card{item.totalCards === 1 ? '' : 's'}
+          </span>
           <AdaptiveDeckCounters
             newCards={item.newCards}
             learningCards={item.learningCards}
             reviewCards={item.reviewCards}
             maxFontSize={11.5}
-            minFontSize={7.5}
+            minFontSize={8}
           />
         </div>
 
         {/* Circular Progress Ring */}
         <div
-          className="relative shrink-0 flex items-center justify-center mb-0.5"
+          className="relative shrink-0 flex items-center justify-center"
           style={{ width: `${RING_SIZE}px`, height: `${RING_SIZE}px` }}
           aria-label={`${progress}% completed`}
         >
