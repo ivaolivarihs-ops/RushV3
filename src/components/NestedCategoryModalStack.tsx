@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp,
   ArrowLeft,
@@ -11,10 +11,12 @@ import {
 } from 'lucide-react';
 import { type DeckEntity, type HierarchyLevel } from '../types/rush';
 import {
+  findHierarchyNode,
   getHierarchyLevelPluralTitle,
   nextHierarchyChildLevel,
   type HierarchyAnalyticsNode,
   type HierarchyChildrenBatch,
+  type LazyHierarchyIndex,
 } from '../utils/analyticsEngine';
 import { AdaptiveDeckCounters, AdaptiveFitText } from './AdaptiveFitText';
 
@@ -70,13 +72,198 @@ function formatPct(val: number | null): string {
   return val === null ? '—' : `${val}%`;
 }
 
+const MAX_SEARCH_RESULTS = 60;
+
+interface CategoryModalGridCardProps {
+  node: HierarchyAnalyticsNode;
+  deckEntity: DeckEntity | null;
+  fallbackAccent: string;
+  contextSubtitle?: string;
+  canPin: boolean;
+  onPrimary: (node: HierarchyAnalyticsNode) => void;
+  onPin: (node: HierarchyAnalyticsNode) => void;
+  onCategorize: (deck: DeckEntity) => void;
+  onOpenDeckDirect: (deckId: string) => void;
+}
+
+const CategoryModalGridCard = React.memo(function CategoryModalGridCard({
+  node,
+  deckEntity,
+  fallbackAccent,
+  contextSubtitle,
+  canPin,
+  onPrimary,
+  onPin,
+  onCategorize,
+  onOpenDeckDirect,
+}: CategoryModalGridCardProps) {
+  const hasChildren = node.childCount > 0;
+  const percent = Math.max(0, Math.min(100, node.metrics.masteryPercent));
+  const nodeAccent = HIERARCHY_LEVEL_ACCENTS[node.level]?.accent ?? fallbackAccent;
+  const levelSpec = HIERARCHY_LEVEL_ACCENTS[node.level] ?? HIERARCHY_LEVEL_ACCENTS.UNCLASSIFIED;
+  const metaLabel = hasChildren
+    ? formatSubcategoryCount(node.level, node.childCount)
+    : levelSpec.shortLabel;
+
+  return (
+    <div
+      data-testid={`nested-modal-card-${slugId(node.label)}`}
+      data-level={node.level}
+      className="rush-modal-tile rush-cv-card rounded-xl p-2.5 sm:p-3 min-h-[148px] h-full w-full min-w-0 flex flex-col justify-between gap-2 transition-colors"
+      style={{
+        borderColor: node.isPinned
+          ? 'color-mix(in srgb, var(--rush-primary) 46%, var(--rush-border))'
+          : undefined,
+      }}
+    >
+      {/* Top Row: Level dot + compact count + action buttons */}
+      <div className="flex items-center justify-between gap-1 h-6 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+          <span
+            className="w-1.5 h-1.5 rounded-full shrink-0"
+            style={{ backgroundColor: nodeAccent }}
+            aria-hidden="true"
+          />
+          <AdaptiveFitText
+            as="span"
+            text={metaLabel}
+            maxFontSize={10.5}
+            minFontSize={8}
+            maxLines={1}
+            className="font-semibold tracking-tight tabular-nums"
+            style={{ color: nodeAccent }}
+          />
+        </div>
+
+        <div className="flex items-center gap-0.5 shrink-0">
+          {canPin && (
+            <button
+              type="button"
+              onClick={() => onPin(node)}
+              aria-label={node.isPinned ? `Unpin ${node.label}` : `Pin ${node.label}`}
+              title={node.isPinned ? 'Unpin' : 'Pin'}
+              className="w-6 h-6 rounded-md inline-flex items-center justify-center hover:opacity-80"
+              style={{ color: node.isPinned ? nodeAccent : 'var(--rush-on-muted)' }}
+            >
+              <Pin className={`w-3 h-3 ${node.isPinned ? 'fill-current' : ''}`} />
+            </button>
+          )}
+          {deckEntity && (
+            <>
+              <button
+                type="button"
+                onClick={() => onCategorize(deckEntity)}
+                aria-label={`Edit category for ${node.label}`}
+                title="Edit Deck Category"
+                className="w-6 h-6 rounded-md inline-flex items-center justify-center hover:opacity-80"
+                style={{ color: 'var(--rush-on-muted)' }}
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenDeckDirect(deckEntity.id)}
+                aria-label={`Open deck ${node.label}`}
+                title="Open Deck"
+                className="w-6 h-6 rounded-md inline-flex items-center justify-center hover:opacity-80"
+                style={{ color: 'var(--rush-primary)' }}
+              >
+                <FolderOpen className="w-3 h-3" />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Clickable Body: Adaptive Title + Optional Path + Card Counts + Counters + Progress Bar */}
+      <button
+        type="button"
+        onClick={() => onPrimary(node)}
+        data-testid={`nested-modal-open-${slugId(node.label)}`}
+        className="w-full flex-1 min-h-0 flex flex-col justify-between gap-2 text-left focus:outline-none group"
+      >
+        <div className="min-w-0 space-y-1">
+          <AdaptiveFitText
+            as="div"
+            text={node.label}
+            maxFontSize={13.5}
+            minFontSize={9}
+            lineHeight={1.18}
+            maxLines={2}
+            maxHeight={34}
+            className="font-bold tracking-tight"
+          />
+          {contextSubtitle && (
+            <AdaptiveFitText
+              text={contextSubtitle}
+              maxFontSize={9.5}
+              minFontSize={7.5}
+              maxLines={1}
+              className="font-medium"
+              style={{ color: 'var(--rush-on-muted)' }}
+            />
+          )}
+          <AdaptiveFitText
+            text={`${node.metrics.totalCards} ${node.metrics.totalCards === 1 ? 'card' : 'cards'} · ${node.metrics.learnedCards} mastered`}
+            maxFontSize={10.5}
+            minFontSize={8}
+            maxLines={1}
+            className="font-medium tabular-nums"
+            style={{ color: 'var(--rush-on-muted)' }}
+          />
+          <AdaptiveDeckCounters
+            newCards={node.metrics.newCards}
+            learningCards={node.metrics.learningCards}
+            reviewCards={node.metrics.learnedCards}
+            maxFontSize={10.5}
+            minFontSize={7.5}
+          />
+        </div>
+
+        <div className="space-y-1.5 pt-0.5">
+          <div
+            className="h-1.5 w-full rounded-full overflow-hidden"
+            style={{ backgroundColor: 'color-mix(in srgb, var(--rush-on-surface) 12%, transparent)' }}
+          >
+            <div
+              className="h-full rounded-full transition-all duration-200"
+              style={{ width: `${percent}%`, backgroundColor: nodeAccent }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-1 text-[11px]">
+            <span className="font-bold tabular-nums">{percent}%</span>
+            {hasChildren ? (
+              <span
+                className="inline-flex items-center gap-0.5 text-[10px] font-semibold shrink-0 transition-transform group-hover:translate-x-0.5"
+                style={{ color: nodeAccent }}
+              >
+                <span>Open</span>
+                <ChevronRight className="w-3 h-3" aria-hidden="true" />
+              </span>
+            ) : (
+              <span
+                className="text-[10px] font-medium tabular-nums truncate"
+                style={{ color: 'var(--rush-on-muted)' }}
+              >
+                Acc {formatPct(node.metrics.accuracyPercent)}
+              </span>
+            )}
+          </div>
+        </div>
+      </button>
+    </div>
+  );
+});
+
 interface NestedCategoryModalStackProps {
   modalStack: HierarchyAnalyticsNode[];
+  hierarchyIndex: LazyHierarchyIndex;
   loadedChildrenByParent: Record<string, HierarchyChildrenBatch>;
   decksById: Map<string, DeckEntity>;
   sortOrder: 'highest' | 'lowest';
   onToggleSortOrder: () => void;
   onPushNode: (node: HierarchyAnalyticsNode) => void;
+  onNavigateToPath: (nodes: HierarchyAnalyticsNode[]) => void;
   onJumpToStackIndex: (index: number) => void;
   onPopModal: () => void;
   onCloseAll: () => void;
@@ -89,11 +276,13 @@ interface NestedCategoryModalStackProps {
 
 export function NestedCategoryModalStack({
   modalStack,
+  hierarchyIndex,
   loadedChildrenByParent,
   decksById,
   sortOrder,
   onToggleSortOrder,
   onPushNode,
+  onNavigateToPath,
   onJumpToStackIndex,
   onPopModal,
   onCloseAll,
@@ -104,10 +293,11 @@ export function NestedCategoryModalStack({
   onTogglePinCategory,
 }: NestedCategoryModalStackProps) {
   const activeParent = modalStack[modalStack.length - 1];
+  const rootProgram = modalStack[0];
   const [localSearch, setLocalSearch] = useState('');
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
 
-  // Reset local modal filter and scroll position whenever switching nested modal level
+  // Reset search and scroll position when moving between hierarchy levels
   useEffect(() => {
     setLocalSearch('');
     if (scrollBodyRef.current) {
@@ -136,19 +326,127 @@ export function NestedCategoryModalStack({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onPopModal]);
 
+  // Pre-collect descendant IDs inside the active node once per level so search never rebuilds the hierarchy
+  const subtreeEntries = useMemo(() => {
+    if (!activeParent) return [];
+    const results: Array<{
+      id: string;
+      labelLower: string;
+      levelTextLower: string;
+      parentPathText: string;
+    }> = [];
+    const visited = new Set<string>([activeParent.id]);
+    const queue: string[] = [...(hierarchyIndex.entriesById.get(activeParent.id)?.childIds ?? [])];
+
+    while (queue.length > 0) {
+      const id = queue.shift()!;
+      if (visited.has(id)) continue;
+      visited.add(id);
+      const entry = hierarchyIndex.entriesById.get(id);
+      if (!entry) continue;
+      const spec = HIERARCHY_LEVEL_ACCENTS[entry.level] ?? HIERARCHY_LEVEL_ACCENTS.UNCLASSIFIED;
+      const ancestors = entry.path.slice(modalStack.length, -1).map((p) => p.label);
+      results.push({
+        id: entry.id,
+        labelLower: entry.label.toLowerCase(),
+        levelTextLower: `${spec.shortLabel} ${entry.level.replace(/_/g, ' ')}`.toLowerCase(),
+        parentPathText: ancestors.join(' › '),
+      });
+      for (const cid of entry.childIds) {
+        if (!visited.has(cid)) queue.push(cid);
+      }
+    }
+    return results;
+  }, [activeParent?.id, hierarchyIndex, modalStack.length]);
+
   const activeBatch = activeParent ? loadedChildrenByParent[activeParent.id] : undefined;
+  const trimmedSearch = localSearch.trim().toLowerCase();
+  const isSearching = trimmedSearch.length > 0;
+
+  // Efficient subtree search (categories + subdecks within the opened Program/level)
+  const searchMatches = useMemo(() => {
+    if (!isSearching || !activeParent) {
+      return { nodes: [] as HierarchyAnalyticsNode[], pathById: new Map<string, string>(), totalMatches: 0 };
+    }
+    const matchedIds: Array<{ id: string; parentPathText: string }> = [];
+    for (const item of subtreeEntries) {
+      if (
+        item.labelLower.includes(trimmedSearch) ||
+        item.levelTextLower.includes(trimmedSearch) ||
+        item.parentPathText.toLowerCase().includes(trimmedSearch)
+      ) {
+        matchedIds.push({ id: item.id, parentPathText: item.parentPathText });
+      }
+    }
+
+    const pathById = new Map<string, string>();
+    const materialized: HierarchyAnalyticsNode[] = [];
+    const slice = matchedIds.slice(0, MAX_SEARCH_RESULTS);
+    for (const match of slice) {
+      const node = findHierarchyNode(hierarchyIndex, match.id);
+      if (node) {
+        materialized.push(node);
+        if (match.parentPathText) {
+          pathById.set(node.id, match.parentPathText);
+        }
+      }
+    }
+
+    return {
+      nodes: sortCategoryNodes(materialized, sortOrder),
+      pathById,
+      totalMatches: matchedIds.length,
+    };
+  }, [activeParent, hierarchyIndex, isSearching, sortOrder, subtreeEntries, trimmedSearch]);
 
   const visibleChildren = useMemo(() => {
+    if (isSearching) return searchMatches.nodes;
     if (!activeBatch) return [];
-    const q = localSearch.trim().toLowerCase();
-    const filtered = q
-      ? activeBatch.items.filter((item) => {
-          const levelText = `${HIERARCHY_LEVEL_ACCENTS[item.level].shortLabel} ${item.level.replace(/_/g, ' ')}`.toLowerCase();
-          return item.label.toLowerCase().includes(q) || levelText.includes(q);
-        })
-      : activeBatch.items;
-    return sortCategoryNodes(filtered, sortOrder);
-  }, [activeBatch, localSearch, sortOrder]);
+    return sortCategoryNodes(activeBatch.items, sortOrder);
+  }, [activeBatch, isSearching, searchMatches.nodes, sortOrder]);
+
+  const handleOpenDeckDirect = useCallback(
+    (deckId: string) => {
+      onCloseAll();
+      onOpenDeck(deckId);
+    },
+    [onCloseAll, onOpenDeck],
+  );
+
+  const handlePrimaryClick = useCallback(
+    (node: HierarchyAnalyticsNode) => {
+      if (node.childCount > 0) {
+        if (isSearching && node.path.length > 0) {
+          const stackNodes: HierarchyAnalyticsNode[] = [];
+          for (const segment of node.path) {
+            const fresh = findHierarchyNode(hierarchyIndex, segment.id);
+            if (fresh) stackNodes.push(fresh);
+          }
+          if (stackNodes.length > 0) {
+            onNavigateToPath(stackNodes);
+            return;
+          }
+        }
+        onPushNode(node);
+      } else if (node.deckId) {
+        onCloseAll();
+        onOpenDeck(node.deckId);
+      }
+    },
+    [hierarchyIndex, isSearching, onCloseAll, onNavigateToPath, onOpenDeck, onPushNode],
+  );
+
+  const handleTogglePin = useCallback(
+    (node: HierarchyAnalyticsNode) => {
+      const deckEntity = node.deckId ? decksById.get(node.deckId) ?? null : null;
+      if (deckEntity && onTogglePinDeck) {
+        onTogglePinDeck(deckEntity.id);
+      } else if (node.categoryId && onTogglePinCategory) {
+        onTogglePinCategory(node.categoryId);
+      }
+    },
+    [decksById, onTogglePinCategory, onTogglePinDeck],
+  );
 
   if (!activeParent) return null;
 
@@ -164,7 +462,7 @@ export function NestedCategoryModalStack({
   const parentDeck = activeParent.deckId ? decksById.get(activeParent.deckId) ?? null : null;
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    if (!activeBatch?.hasMore) return;
+    if (isSearching || !activeBatch?.hasMore) return;
     const el = e.currentTarget;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 140) {
       onLoadMoreChildren(activeParent.id);
@@ -173,7 +471,7 @@ export function NestedCategoryModalStack({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2.5 sm:p-6 bg-black/75"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2.5 sm:p-6 bg-black/70 backdrop-blur-[2px]"
       onClick={onCloseAll}
       data-testid="nested-category-modal-backdrop"
     >
@@ -181,7 +479,7 @@ export function NestedCategoryModalStack({
         className="relative w-full max-w-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Lightweight stacked ancestor modal peek layers sized strictly to active modal */}
+        {/* Lightweight stacked ancestor modal peek layers inheriting the active theme */}
         {Array.from({ length: backdropLayers }, (_, idx) => {
           const layer = backdropLayers - idx;
           const scale = 1 - layer * 0.035;
@@ -190,11 +488,9 @@ export function NestedCategoryModalStack({
             <div
               key={`stack-layer-${layer}`}
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-2xl border transition-transform duration-200"
+              className="pointer-events-none absolute inset-0 rounded-2xl rush-modal-surface transition-transform duration-200"
               style={{
-                backgroundColor: 'var(--rush-surface-3)',
-                borderColor: 'var(--rush-border)',
-                opacity: Math.max(0.45, 0.85 - layer * 0.16),
+                opacity: Math.max(0.42, 0.84 - layer * 0.16),
                 transform: `translateY(${translateY}px) scale(${scale})`,
                 transformOrigin: 'top center',
               }}
@@ -202,7 +498,7 @@ export function NestedCategoryModalStack({
           );
         })}
 
-        {/* Active Top Modal (100% opaque elevated surface so underlying content never bleeds through) */}
+        {/* Active Top Modal — inherits active theme (glossy / dark / light) */}
         <div
           role="dialog"
           aria-modal="true"
@@ -210,12 +506,7 @@ export function NestedCategoryModalStack({
           data-testid="nested-category-modal"
           data-modal-depth={depthCount}
           data-level={childLevel}
-          className="relative z-10 w-full max-h-[84vh] rounded-2xl border flex flex-col overflow-hidden shadow-2xl transition-all duration-150"
-          style={{
-            backgroundColor: 'var(--rush-bg-2)',
-            borderColor: 'var(--rush-border-top)',
-            color: 'var(--rush-on-surface)',
-          }}
+          className="relative z-10 w-full max-h-[85vh] rounded-2xl rush-modal-surface flex flex-col overflow-hidden transition-all duration-150"
         >
           {/* Pinned Modal Header */}
           <header
@@ -230,12 +521,7 @@ export function NestedCategoryModalStack({
                   onClick={onPopModal}
                   aria-label={depthCount > 1 ? 'Back to previous category level' : 'Back to Statistics'}
                   data-testid="nested-modal-back"
-                  className="h-8 px-2.5 rounded-xl border inline-flex items-center gap-1.5 text-xs font-semibold hover:opacity-85 transition-opacity shrink-0"
-                  style={{
-                    borderColor: 'var(--rush-border)',
-                    backgroundColor: 'var(--rush-surface-2)',
-                    color: 'var(--rush-on-surface)',
-                  }}
+                  className="h-8 px-2.5 rounded-xl rush-gloss-btn inline-flex items-center gap-1.5 text-xs font-semibold hover:opacity-85 transition-opacity shrink-0"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Back</span>
@@ -259,15 +545,9 @@ export function NestedCategoryModalStack({
                 {parentDeck && (
                   <button
                     type="button"
-                    onClick={() => {
-                      onCloseAll();
-                      onOpenDeck(parentDeck.id);
-                    }}
-                    className="h-8 px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-85 transition-opacity"
-                    style={{
-                      backgroundColor: 'var(--rush-surface-2)',
-                      color: 'var(--rush-primary)',
-                    }}
+                    onClick={() => handleOpenDeckDirect(parentDeck.id)}
+                    className="h-8 px-2.5 rounded-xl rush-gloss-btn text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-85 transition-opacity"
+                    style={{ color: 'var(--rush-primary)' }}
                   >
                     <FolderOpen className="w-3.5 h-3.5" />
                     <span className="hidden sm:inline">Open Deck</span>
@@ -278,12 +558,8 @@ export function NestedCategoryModalStack({
                   onClick={onCloseAll}
                   aria-label="Close modal"
                   data-testid="nested-modal-close"
-                  className="w-8 h-8 rounded-xl border inline-flex items-center justify-center hover:opacity-85 transition-opacity"
-                  style={{
-                    borderColor: 'var(--rush-border)',
-                    backgroundColor: 'var(--rush-surface-2)',
-                    color: 'var(--rush-on-muted)',
-                  }}
+                  className="w-8 h-8 rounded-xl rush-gloss-btn inline-flex items-center justify-center hover:opacity-85 transition-opacity"
+                  style={{ color: 'var(--rush-on-muted)' }}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -338,7 +614,10 @@ export function NestedCategoryModalStack({
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums"
+                style={{ color: 'var(--rush-on-muted)' }}
+              >
                 <span>
                   {formatSubcategoryCount(activeParent.level, totalChildrenCount)} · {activeParent.metrics.totalCards} {activeParent.metrics.totalCards === 1 ? 'card' : 'cards'} · {activeParent.metrics.learnedCards} mastered
                 </span>
@@ -349,7 +628,7 @@ export function NestedCategoryModalStack({
 
               <div
                 className="h-1.5 w-full rounded-full overflow-hidden"
-                style={{ backgroundColor: 'color-mix(in srgb, var(--rush-on-surface) 10%, transparent)' }}
+                style={{ backgroundColor: 'color-mix(in srgb, var(--rush-on-surface) 12%, transparent)' }}
               >
                 <div
                   className="h-full rounded-full transition-all duration-200"
@@ -358,52 +637,41 @@ export function NestedCategoryModalStack({
               </div>
             </div>
 
-            {/* Modal Search (for larger lists) & Sort Row */}
+            {/* Always-Visible In-Modal Search + Sort Row */}
             <div className="flex items-center justify-between gap-2 pt-0.5">
-              {totalChildrenCount > 4 ? (
-                <div
-                  className="relative flex items-center rounded-xl border px-2.5 h-8 flex-1 min-w-0"
-                  style={{
-                    borderColor: 'var(--rush-border)',
-                    backgroundColor: 'var(--rush-surface-2)',
-                  }}
-                >
-                  <Search className="w-3.5 h-3.5 shrink-0 mr-1.5" style={{ color: 'var(--rush-on-muted)' }} />
-                  <input
-                    type="text"
-                    value={localSearch}
-                    onChange={(e) => setLocalSearch(e.target.value)}
-                    placeholder={`Filter ${childLevelTitle.toLowerCase()}...`}
-                    aria-label={`Filter ${childLevelTitle.toLowerCase()}`}
-                    data-testid="nested-modal-search"
-                    className="w-full bg-transparent text-xs outline-none"
-                  />
-                  {localSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setLocalSearch('')}
-                      aria-label="Clear modal filter"
-                      className="p-0.5 hover:opacity-75"
-                    >
-                      <X className="w-3 h-3" style={{ color: 'var(--rush-on-muted)' }} />
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <span className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
-                  Select any category to inspect deeper progress
-                </span>
-              )}
+              <div
+                className="relative flex items-center rounded-xl border px-2.5 h-8.5 flex-1 min-w-0"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface-2)',
+                }}
+              >
+                <Search className="w-3.5 h-3.5 shrink-0 mr-1.5" style={{ color: 'var(--rush-on-muted)' }} />
+                <input
+                  type="text"
+                  value={localSearch}
+                  onChange={(e) => setLocalSearch(e.target.value)}
+                  placeholder={`Search within ${activeParent.label}...`}
+                  aria-label={`Search categories and subdecks within ${activeParent.label}`}
+                  data-testid="nested-modal-search"
+                  className="w-full bg-transparent text-xs outline-none"
+                />
+                {localSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setLocalSearch('')}
+                    aria-label="Clear modal search"
+                    className="p-0.5 hover:opacity-75"
+                  >
+                    <X className="w-3 h-3" style={{ color: 'var(--rush-on-muted)' }} />
+                  </button>
+                )}
+              </div>
 
               <button
                 type="button"
                 onClick={onToggleSortOrder}
-                className="h-8 px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-85 transition-opacity shrink-0"
-                style={{
-                  borderColor: 'var(--rush-border)',
-                  backgroundColor: 'var(--rush-surface-2)',
-                  color: 'var(--rush-on-surface)',
-                }}
+                className="h-8.5 px-2.5 rounded-xl rush-gloss-btn text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-85 transition-opacity shrink-0"
               >
                 <ArrowDownUp className="w-3.5 h-3.5" style={{ color: 'var(--rush-primary)' }} />
                 <span>{sortOrder === 'highest' ? 'Highest %' : 'Lowest %'}</span>
@@ -411,202 +679,77 @@ export function NestedCategoryModalStack({
             </div>
           </header>
 
-          {/* Independently Scrollable Modal Body */}
+          {/* Independently Scrollable Two-Column Grid Body */}
           <div
             ref={scrollBodyRef}
             onScroll={handleScroll}
             data-testid="nested-modal-scroll-body"
-            className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-5 py-3.5 pb-6 space-y-2.5"
+            className="flex-1 min-h-0 overflow-y-auto overscroll-contain rush-custom-scroll px-3.5 sm:px-5 py-3.5 pb-6 space-y-3"
           >
-            {!activeBatch ? (
+            {isSearching && (
+              <div
+                className="text-[11px] font-medium tabular-nums px-0.5"
+                style={{ color: 'var(--rush-on-muted)' }}
+              >
+                {searchMatches.totalMatches === 0
+                  ? `No matches inside ${rootProgram?.id === activeParent.id ? activeParent.label : `${activeParent.label}`}`
+                  : searchMatches.totalMatches > MAX_SEARCH_RESULTS
+                    ? `Showing top ${MAX_SEARCH_RESULTS} of ${searchMatches.totalMatches} matches`
+                    : `${searchMatches.totalMatches} ${searchMatches.totalMatches === 1 ? 'match' : 'matches'} found`}
+              </div>
+            )}
+
+            {!isSearching && !activeBatch ? (
               <div className="py-12 text-center text-xs" style={{ color: 'var(--rush-on-muted)' }}>
                 Loading {childLevelTitle.toLowerCase()}...
               </div>
             ) : visibleChildren.length === 0 ? (
               <div
-                className="rounded-xl p-6 text-center text-xs"
-                style={{ backgroundColor: 'var(--rush-surface-2)', color: 'var(--rush-on-muted)' }}
+                className="rounded-xl p-6 text-center text-xs border"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface-2)',
+                  color: 'var(--rush-on-muted)',
+                }}
               >
-                {localSearch.trim()
-                  ? `No ${childLevelTitle.toLowerCase()} match "${localSearch.trim()}".`
+                {isSearching
+                  ? `No categories or subdecks match "${localSearch.trim()}".`
                   : `No subcategories found under ${activeParent.label}.`}
               </div>
             ) : (
               <>
-                {visibleChildren.map((node) => {
-                  const hasChildren = node.childCount > 0;
-                  const percent = Math.max(0, Math.min(100, node.metrics.masteryPercent));
-                  const nodeAccent = HIERARCHY_LEVEL_ACCENTS[node.level]?.accent ?? childAccent;
-                  const deckEntity = node.deckId ? decksById.get(node.deckId) ?? null : null;
-                  const canPinDeck = Boolean(deckEntity && onTogglePinDeck);
-                  const canPinCat = Boolean(!canPinDeck && node.categoryId && onTogglePinCategory);
-                  const canPin = canPinDeck || canPinCat;
-                  const metaPrefix = hasChildren
-                    ? formatSubcategoryCount(node.level, node.childCount)
-                    : HIERARCHY_LEVEL_ACCENTS[node.level].shortLabel;
+                <div
+                  data-testid="nested-modal-grid"
+                  className="grid grid-cols-2 gap-2.5 sm:gap-3"
+                >
+                  {visibleChildren.map((node) => {
+                    const deckEntity = node.deckId ? decksById.get(node.deckId) ?? null : null;
+                    const canPin = Boolean(
+                      (deckEntity && onTogglePinDeck) || (node.categoryId && onTogglePinCategory),
+                    );
+                    return (
+                      <CategoryModalGridCard
+                        key={node.id}
+                        node={node}
+                        deckEntity={deckEntity}
+                        fallbackAccent={childAccent}
+                        contextSubtitle={isSearching ? searchMatches.pathById.get(node.id) : undefined}
+                        canPin={canPin}
+                        onPrimary={handlePrimaryClick}
+                        onPin={handleTogglePin}
+                        onCategorize={onCategorizeDeck}
+                        onOpenDeckDirect={handleOpenDeckDirect}
+                      />
+                    );
+                  })}
+                </div>
 
-                  const handlePrimary = () => {
-                    if (hasChildren) {
-                      onPushNode(node);
-                    } else if (deckEntity) {
-                      onCloseAll();
-                      onOpenDeck(deckEntity.id);
-                    }
-                  };
-
-                  const handlePin = () => {
-                    if (deckEntity && onTogglePinDeck) {
-                      onTogglePinDeck(deckEntity.id);
-                    } else if (node.categoryId && onTogglePinCategory) {
-                      onTogglePinCategory(node.categoryId);
-                    }
-                  };
-
-                  return (
-                    <div
-                      key={node.id}
-                      data-testid={`nested-modal-card-${slugId(node.label)}`}
-                      data-level={node.level}
-                      className="rounded-xl border transition-colors"
-                      style={{
-                        borderColor: node.isPinned
-                          ? 'color-mix(in srgb, var(--rush-primary) 42%, var(--rush-border))'
-                          : 'var(--rush-border)',
-                        backgroundColor: 'var(--rush-surface-3)',
-                      }}
-                    >
-                      <div className="p-3 sm:p-3.5 space-y-2.5">
-                        {/* Primary clickable area */}
-                        <button
-                          type="button"
-                          onClick={handlePrimary}
-                          data-testid={`nested-modal-open-${slugId(node.label)}`}
-                          className="w-full text-left focus:outline-none space-y-2"
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <AdaptiveFitText
-                                as="div"
-                                text={node.label}
-                                maxFontSize={14.5}
-                                minFontSize={10.5}
-                                maxLines={2}
-                                className="font-bold tracking-tight"
-                              />
-                              <div
-                                className="text-xs tabular-nums truncate"
-                                style={{ color: 'var(--rush-on-muted)' }}
-                              >
-                                {metaPrefix} · {node.metrics.totalCards} {node.metrics.totalCards === 1 ? 'card' : 'cards'} · {node.metrics.learnedCards} mastered
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-1 shrink-0 pt-0.5">
-                              <span
-                                className="text-sm font-bold tabular-nums"
-                                style={{ color: nodeAccent }}
-                              >
-                                {percent}%
-                              </span>
-                              {hasChildren && (
-                                <ChevronRight
-                                  className="w-4 h-4 shrink-0"
-                                  style={{ color: nodeAccent }}
-                                  aria-hidden="true"
-                                />
-                              )}
-                            </div>
-                          </div>
-
-                          <div
-                            className="h-1.5 w-full rounded-full overflow-hidden"
-                            style={{ backgroundColor: 'color-mix(in srgb, var(--rush-on-surface) 10%, transparent)' }}
-                          >
-                            <div
-                              className="h-full rounded-full transition-all duration-200"
-                              style={{ width: `${percent}%`, backgroundColor: nodeAccent }}
-                            />
-                          </div>
-                        </button>
-
-                        {/* Footer: Always-visible 0/0/0 + Accuracy/Retention + Quick Actions */}
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <div className="flex items-center gap-2.5 min-w-0 flex-1 overflow-hidden">
-                            <div className="shrink-0">
-                              <AdaptiveDeckCounters
-                                newCards={node.metrics.newCards}
-                                learningCards={node.metrics.learningCards}
-                                reviewCards={node.metrics.learnedCards}
-                                maxFontSize={11}
-                                minFontSize={8.5}
-                              />
-                            </div>
-                            <span
-                              className="text-[11px] tabular-nums truncate"
-                              style={{ color: 'var(--rush-on-muted)' }}
-                            >
-                              Acc {formatPct(node.metrics.accuracyPercent)} · Ret {formatPct(node.metrics.retentionPercent)}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            {canPin && (
-                              <button
-                                type="button"
-                                onClick={handlePin}
-                                aria-label={node.isPinned ? `Unpin ${node.label}` : `Pin ${node.label}`}
-                                title={node.isPinned ? 'Unpin' : 'Pin'}
-                                className="w-7 h-7 rounded-lg inline-flex items-center justify-center hover:opacity-80"
-                                style={{ color: node.isPinned ? nodeAccent : 'var(--rush-on-muted)' }}
-                              >
-                                <Pin className={`w-3.5 h-3.5 ${node.isPinned ? 'fill-current' : ''}`} />
-                              </button>
-                            )}
-                            {deckEntity && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => onCategorizeDeck(deckEntity)}
-                                  aria-label={`Edit category for ${node.label}`}
-                                  title="Edit Deck Category"
-                                  className="w-7 h-7 rounded-lg inline-flex items-center justify-center hover:opacity-80"
-                                  style={{ color: 'var(--rush-on-muted)' }}
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onCloseAll();
-                                    onOpenDeck(deckEntity.id);
-                                  }}
-                                  aria-label={`Open deck ${node.label}`}
-                                  title="Open Deck"
-                                  className="w-7 h-7 rounded-lg inline-flex items-center justify-center hover:opacity-80"
-                                  style={{ color: 'var(--rush-primary)' }}
-                                >
-                                  <FolderOpen className="w-3.5 h-3.5" />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {activeBatch.hasMore && (
+                {!isSearching && activeBatch?.hasMore && (
                   <button
                     type="button"
                     data-testid="nested-modal-load-more"
                     onClick={() => onLoadMoreChildren(activeParent.id)}
-                    className="w-full py-2.5 px-4 rounded-xl border text-xs font-semibold hover:opacity-85 transition-opacity tabular-nums"
-                    style={{
-                      borderColor: 'var(--rush-border)',
-                      backgroundColor: 'var(--rush-surface-2)',
-                      color: 'var(--rush-on-surface)',
-                    }}
+                    className="w-full py-2.5 px-4 rounded-xl rush-gloss-btn text-xs font-semibold hover:opacity-85 transition-opacity tabular-nums"
                   >
                     Load more ({remainingCount} remaining)
                   </button>

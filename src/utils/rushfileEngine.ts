@@ -1562,6 +1562,7 @@ export async function applyImportPayloadToCollection(params: {
       courseCategoryId: mappedCourseId,
       topicCategoryId: mappedTopicId,
       isPinned: Boolean(incomingDeck.isPinned),
+      isFavorite: false,
       deletedAt: null,
     };
     decks.push(nextDeck);

@@ -266,7 +266,7 @@ export function HomeView({
   );
 
   return (
-    <div className="px-4 py-4 sm:px-6 sm:py-5 max-w-5xl mx-auto space-y-4 pb-16">
+    <div className="px-4 py-4 sm:px-6 sm:py-5 max-w-5xl mx-auto space-y-4 pb-24">
       {/* 1. Study Activity Heatmap (tap title to open Stats, matching Android HomeScreen) */}
       <StudyHeatmap
         reviewHistory={collection.reviewHistory}

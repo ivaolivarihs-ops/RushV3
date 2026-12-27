@@ -854,16 +854,18 @@ export function DeckDetailView({
   );
 }
 
-function CardEditorModal({
+export function CardEditorModal({
   deckId,
   categoryId,
   initialCard,
+  subtitle,
   onClose,
   onSave,
 }: {
   deckId: string;
   categoryId: string | null;
   initialCard: CardEntity | null;
+  subtitle?: string;
   onClose: () => void;
   onSave: (card: CardEntity) => void;
 }) {
@@ -952,9 +954,24 @@ function CardEditorModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
-      <form onSubmit={handleSubmit} className="w-full max-w-lg rounded-2xl p-6 space-y-4 rush-card max-h-[90vh] overflow-y-auto">
-        <h2 className="text-lg font-bold">{initialCard ? 'Edit Card' : 'New Card'}</h2>
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <form
+        onSubmit={handleSubmit}
+        onClick={(e) => e.stopPropagation()}
+        data-testid="card-editor-modal"
+        className="w-full max-w-lg rounded-2xl p-6 space-y-4 rush-modal-surface max-h-[90vh] overflow-y-auto"
+      >
+        <div className="space-y-0.5">
+          <h2 className="text-lg font-bold">{initialCard ? 'Edit Card' : 'New Card'}</h2>
+          {subtitle && (
+            <p className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+              {subtitle}
+            </p>
+          )}
+        </div>
 
         <div className="flex gap-2">
           {(['BASIC', 'CLOZE', 'MULTIPLE_CHOICE'] as CardType[]).map((t) => (
@@ -983,6 +1000,8 @@ function CardEditorModal({
             onChange={(e) => setFront(e.target.value)}
             rows={2}
             required
+            autoFocus
+            data-testid="card-editor-front"
             className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
             style={{ borderColor: 'var(--rush-border)' }}
           />

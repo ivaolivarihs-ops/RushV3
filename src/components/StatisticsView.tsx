@@ -7,10 +7,8 @@ import {
   Layers,
   Pencil,
   Pin,
-  Search,
   TrendingDown,
   TrendingUp,
-  X,
 } from 'lucide-react';
 import {
   type CategoryEntity,
@@ -134,15 +132,10 @@ function ProgramProgressCard({
     <div
       data-testid={`hierarchy-node-${slugTestId(node.label)}`}
       data-level={node.level}
-      className="relative rounded-2xl p-3 sm:p-3.5 rush-card min-h-[152px] w-full min-w-0 flex flex-col justify-between gap-2 transition-colors"
-      style={{
-        borderColor: node.isPinned
-          ? 'color-mix(in srgb, var(--rush-primary) 45%, var(--rush-border))'
-          : undefined,
-      }}
+      className="rush-program-item relative px-3.5 sm:px-4 py-3.5 w-full min-w-0 flex flex-col gap-2"
     >
       {/* Top Row: Clean unboxed level dot + subcategory count + compact icon actions */}
-      <div className="flex items-center justify-between gap-1.5 h-6 shrink-0">
+      <div className="flex items-center justify-between gap-2 h-6 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
           <span
             className="w-2 h-2 rounded-full shrink-0"
@@ -158,6 +151,14 @@ function ProgramProgressCard({
             className="font-semibold tracking-tight tabular-nums"
             style={{ color: visual.accent }}
           />
+          {node.isPinned && (
+            <span
+              className="text-[10px] font-semibold uppercase tracking-wide shrink-0"
+              style={{ color: visual.accent }}
+            >
+              · Pinned
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
@@ -167,7 +168,7 @@ function ProgramProgressCard({
               onClick={onTogglePin}
               aria-label={node.isPinned ? `Unpin ${node.label}` : `Pin ${node.label}`}
               title={node.isPinned ? 'Unpin' : 'Pin'}
-              className="w-6 h-6 rounded-md inline-flex items-center justify-center hover:opacity-80"
+              className="w-6.5 h-6.5 rounded-md inline-flex items-center justify-center hover:opacity-80"
               style={{
                 color: node.isPinned ? visual.accent : 'var(--rush-on-muted)',
               }}
@@ -182,7 +183,7 @@ function ProgramProgressCard({
                 onClick={() => onCategorizeDeck(deckEntity)}
                 aria-label={`Edit category for ${node.label}`}
                 title="Edit Deck Category"
-                className="w-6 h-6 rounded-md inline-flex items-center justify-center hover:opacity-80"
+                className="w-6.5 h-6.5 rounded-md inline-flex items-center justify-center hover:opacity-80"
                 style={{ color: 'var(--rush-on-muted)' }}
               >
                 <Pencil className="w-3.5 h-3.5" />
@@ -192,7 +193,7 @@ function ProgramProgressCard({
                 onClick={() => onOpenDeck(deckEntity.id)}
                 aria-label={`Open deck ${node.label}`}
                 title="Open Deck"
-                className="w-6 h-6 rounded-md inline-flex items-center justify-center hover:opacity-80"
+                className="w-6.5 h-6.5 rounded-md inline-flex items-center justify-center hover:opacity-80"
                 style={{ color: 'var(--rush-primary)' }}
               >
                 <FolderOpen className="w-3.5 h-3.5" />
@@ -202,44 +203,52 @@ function ProgramProgressCard({
         </div>
       </div>
 
-      {/* Primary Clickable Body: Adaptive Title + Cards & Mastered + 0/0/0 + Progress Bar */}
+      {/* Primary Clickable Body: Adaptive Title + Stats + Progress Bar */}
       <button
         type="button"
         onClick={onOpenModalOrDeck}
         data-testid={`hierarchy-open-${slugTestId(node.label)}`}
-        className="w-full flex-1 min-h-0 flex flex-col justify-between gap-2 text-left focus:outline-none group"
+        className="w-full min-h-0 flex flex-col gap-2 text-left focus:outline-none group"
       >
-        <div className="min-w-0 space-y-1">
-          <AdaptiveFitText
-            as="div"
-            text={node.label}
-            maxFontSize={14.5}
-            minFontSize={9.5}
-            lineHeight={1.18}
-            maxLines={2}
-            maxHeight={36}
-            className="font-bold tracking-tight"
-          />
-          <AdaptiveFitText
-            text={`${node.metrics.totalCards} ${node.metrics.totalCards === 1 ? 'card' : 'cards'} · ${node.metrics.learnedCards} mastered`}
-            maxFontSize={11.5}
-            minFontSize={8.5}
-            maxLines={1}
-            className="font-medium tabular-nums"
-            style={{ color: 'var(--rush-on-muted)' }}
-          />
-          <AdaptiveDeckCounters
-            newCards={node.metrics.newCards}
-            learningCards={node.metrics.learningCards}
-            reviewCards={node.metrics.learnedCards}
-            maxFontSize={11}
-            minFontSize={8}
-          />
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 min-w-0">
+          <div className="min-w-0 flex-1">
+            <AdaptiveFitText
+              as="div"
+              text={node.label}
+              maxFontSize={15}
+              minFontSize={10.5}
+              lineHeight={1.2}
+              maxLines={2}
+              maxHeight={38}
+              className="font-bold tracking-tight"
+            />
+          </div>
+          <span className="text-xs sm:text-sm font-bold tabular-nums shrink-0">
+            {percent}% mastery
+          </span>
         </div>
 
-        <div className="space-y-1.5 pt-0.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <span
+            className="text-xs font-medium tabular-nums"
+            style={{ color: 'var(--rush-on-muted)' }}
+          >
+            {node.metrics.totalCards} {node.metrics.totalCards === 1 ? 'card' : 'cards'} · {node.metrics.learnedCards} mastered
+          </span>
+          <div className="shrink-0">
+            <AdaptiveDeckCounters
+              newCards={node.metrics.newCards}
+              learningCards={node.metrics.learningCards}
+              reviewCards={node.metrics.learnedCards}
+              maxFontSize={11}
+              minFontSize={8.5}
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3 pt-0.5">
           <div
-            className="h-1.5 w-full rounded-full overflow-hidden"
+            className="h-1.5 flex-1 rounded-full overflow-hidden"
             style={{ backgroundColor: 'color-mix(in srgb, var(--rush-on-surface) 10%, transparent)' }}
           >
             <div
@@ -247,18 +256,15 @@ function ProgramProgressCard({
               style={{ width: `${percent}%`, backgroundColor: visual.accent }}
             />
           </div>
-          <div className="flex items-center justify-between gap-1.5 text-xs">
-            <span className="font-bold tabular-nums">{percent}% mastery</span>
-            {hasChildren && (
-              <span
-                className="inline-flex items-center gap-0.5 text-[11px] font-semibold shrink-0 transition-transform group-hover:translate-x-0.5"
-                style={{ color: visual.accent }}
-              >
-                <span className="hidden sm:inline">Explore</span>
-                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </span>
-            )}
-          </div>
+          {hasChildren && (
+            <span
+              className="inline-flex items-center gap-0.5 text-[11px] font-semibold shrink-0 transition-transform group-hover:translate-x-0.5"
+              style={{ color: visual.accent }}
+            >
+              <span>Explore</span>
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </span>
+          )}
         </div>
       </button>
     </div>
@@ -274,7 +280,6 @@ export function StatisticsView({
   onCreateCategory,
 }: StatisticsViewProps) {
   const [sortOrder, setSortOrder] = useState<'highest' | 'lowest'>('highest');
-  const [searchQuery, setSearchQuery] = useState('');
   const [showCreateCategory, setShowCreateCategory] = useState(false);
 
   // Nested modal drill-down navigation stack (Program -> Course -> Major Topic -> Subtopic -> Specific Learning Area)
@@ -342,6 +347,16 @@ export function StatisticsView({
     [ensureChildrenLoaded],
   );
 
+  const handleNavigateToPath = useCallback(
+    (nodes: HierarchyAnalyticsNode[]) => {
+      if (nodes.length === 0) return;
+      setModalStack(nodes);
+      const target = nodes[nodes.length - 1];
+      if (target) ensureChildrenLoaded(target.id);
+    },
+    [ensureChildrenLoaded],
+  );
+
   const handleJumpToStackIndex = useCallback(
     (targetIndex: number) => {
       setModalStack((prev) => {
@@ -397,29 +412,11 @@ export function StatisticsView({
     }
   };
 
-  // Search-only filter (checks root label and descendant entry labels cleanly) + mastery sort
-  const filteredAndSortedRoots = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const matchesSubtree = (entryId: string, visited: Set<string>): boolean => {
-      if (visited.has(entryId)) return false;
-      visited.add(entryId);
-      const entry = report.hierarchyIndex.entriesById.get(entryId);
-      if (!entry) return false;
-      const levelText = `${HIERARCHY_LEVEL_ACCENTS[entry.level].shortLabel} ${entry.level.replace(/_/g, ' ')}`.toLowerCase();
-      if (entry.label.toLowerCase().includes(q) || levelText.includes(q)) {
-        return true;
-      }
-      for (const childId of entry.childIds) {
-        if (matchesSubtree(childId, visited)) return true;
-      }
-      return false;
-    };
-
-    const filtered = q
-      ? report.hierarchyRoots.filter((root) => matchesSubtree(root.id, new Set()))
-      : report.hierarchyRoots;
-    return sortCategoryNodes(filtered, sortOrder);
-  }, [report.hierarchyRoots, report.hierarchyIndex, searchQuery, sortOrder]);
+  // Sort top-level programs by pin status and mastery (search now lives strictly inside the Program modal)
+  const sortedRoots = useMemo(
+    () => sortCategoryNodes(report.hierarchyRoots, sortOrder),
+    [report.hierarchyRoots, sortOrder],
+  );
 
   return (
     <div className="px-4 sm:px-6 py-6 max-w-5xl mx-auto space-y-6 pb-24">
@@ -591,7 +588,7 @@ export function StatisticsView({
         </section>
       )}
 
-      {/* Categorical Learning Progress — Clean Programs Grid with Nested Modal Navigation */}
+      {/* Categorical Learning Progress — Unified Container with Nested Modal Navigation */}
       <section
         aria-label="Categorical Learning Progress"
         data-testid="categorical-learning-progress-section"
@@ -606,11 +603,11 @@ export function StatisticsView({
                 className="text-xs font-semibold tabular-nums"
                 style={{ color: 'var(--rush-on-muted)' }}
               >
-                ({filteredAndSortedRoots.length})
+                ({sortedRoots.length})
               </span>
             </div>
             <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
-              Select a program to drill down through Courses, Major Topics, Subtopics, and Specific Learning Areas.
+              Select a program to search and drill down through Courses, Major Topics, Subtopics, and Specific Learning Areas.
             </p>
           </div>
 
@@ -619,12 +616,7 @@ export function StatisticsView({
               type="button"
               data-testid="categorical-sort-toggle"
               onClick={() => setSortOrder((prev) => (prev === 'highest' ? 'lowest' : 'highest'))}
-              className="h-8 px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-85 transition-opacity"
-              style={{
-                borderColor: 'var(--rush-border)',
-                backgroundColor: 'var(--rush-surface-2)',
-                color: 'var(--rush-on-surface)',
-              }}
+              className="h-8 px-2.5 rounded-xl rush-gloss-btn text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-85 transition-opacity"
               title="Toggle mastery sort order"
             >
               <ArrowDownUp className="w-3.5 h-3.5" style={{ color: 'var(--rush-primary)' }} />
@@ -649,52 +641,24 @@ export function StatisticsView({
           </div>
         </div>
 
-        {/* Search-Only Filter (never creates categories) */}
-        <div
-          className="relative flex items-center rounded-xl border px-3 h-9 w-full sm:max-w-xs"
-          style={{
-            borderColor: 'var(--rush-border)',
-            backgroundColor: 'var(--rush-surface-2)',
-          }}
-        >
-          <Search className="w-3.5 h-3.5 shrink-0 mr-2" style={{ color: 'var(--rush-on-muted)' }} />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter programs or topics..."
-            aria-label="Filter categorical learning progress"
-            data-testid="categorical-search-input"
-            className="w-full bg-transparent text-xs outline-none"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Clear filter"
-              className="p-0.5 hover:opacity-75"
-            >
-              <X className="w-3.5 h-3.5" style={{ color: 'var(--rush-on-muted)' }} />
-            </button>
-          )}
-        </div>
-
-        {/* Programs Grid */}
-        {filteredAndSortedRoots.length === 0 ? (
+        {/* All Programs inside ONE unified main container */}
+        {sortedRoots.length === 0 ? (
           <div
-            className="rounded-xl p-6 text-center text-xs"
-            style={{ backgroundColor: 'var(--rush-surface-2)', color: 'var(--rush-on-muted)' }}
+            className="rounded-xl p-6 text-center text-xs border"
+            style={{
+              borderColor: 'var(--rush-border)',
+              backgroundColor: 'var(--rush-surface-2)',
+              color: 'var(--rush-on-muted)',
+            }}
           >
-            {searchQuery.trim()
-              ? `No programs or topics match "${searchQuery.trim()}".`
-              : 'No categorized programs or courses yet. Create a category or import decks to track learning progress.'}
+            No categorized programs or courses yet. Create a category or import decks to track learning progress.
           </div>
         ) : (
           <div
             data-testid="categorical-programs-grid"
-            className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+            className="rush-unified-list rounded-xl overflow-hidden"
           >
-            {filteredAndSortedRoots.map((node) => {
+            {sortedRoots.map((node) => {
               const deckEntity = node.deckId ? decksById.get(node.deckId) ?? null : null;
               const canPinDeck = Boolean(deckEntity && onTogglePinDeck);
               const canPinCategory = Boolean(!canPinDeck && node.categoryId && onTogglePinCategory);
@@ -735,11 +699,13 @@ export function StatisticsView({
       {modalStack.length > 0 && (
         <NestedCategoryModalStack
           modalStack={modalStack}
+          hierarchyIndex={report.hierarchyIndex}
           loadedChildrenByParent={loadedChildrenByParent}
           decksById={decksById}
           sortOrder={sortOrder}
           onToggleSortOrder={() => setSortOrder((prev) => (prev === 'highest' ? 'lowest' : 'highest'))}
           onPushNode={handlePushModalNode}
+          onNavigateToPath={handleNavigateToPath}
           onJumpToStackIndex={handleJumpToStackIndex}
           onPopModal={handlePopModal}
           onCloseAll={handleCloseAllModals}

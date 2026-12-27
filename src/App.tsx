@@ -6,6 +6,7 @@ import {
   Home,
   Menu,
   Monitor,
+  Plus,
   Search,
   Settings,
   Smartphone,
@@ -41,13 +42,14 @@ import {
   syncDetectedCategoriesIntoCollection,
   type ManualCategorizationInput,
 } from './utils/hierarchyCategorizer';
+import { buildUniqueQuickDeckTitle, createQuickDeckEntity } from './utils/quickDeck';
 import { createUuid } from './utils/sha256';
 import {
   loadCollectionFromStorage,
   saveAttachment,
   saveCollectionToStorage,
 } from './utils/storage';
-import { DeckDetailView } from './components/DeckDetailView';
+import { CardEditorModal, DeckDetailView } from './components/DeckDetailView';
 import { CategorizeDeckModal } from './components/DeckModals';
 import { DeckNotesView } from './components/DeckNotesView';
 import { ExportView, ImportView } from './components/ExportImportViews';
@@ -74,6 +76,8 @@ export default function App() {
   const [globalCategorizingDeckId, setGlobalCategorizingDeckId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [phonePreviewMode, setPhonePreviewMode] = useState(false);
+  const [showQuickCardEditor, setShowQuickCardEditor] = useState(false);
+  const [quickCardDraftPreview, setQuickCardDraftPreview] = useState('');
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -186,6 +190,40 @@ export default function App() {
     setRoute({ name: 'deck', deckId: deck.id });
     notify(`Created "${deck.title}"`);
   };
+
+  const handleOpenQuickCardEditor = useCallback(() => {
+    if (!collection) return;
+    setQuickCardDraftPreview(buildUniqueQuickDeckTitle(collection.decks, new Date()));
+    setShowQuickCardEditor(true);
+  }, [collection]);
+
+  const handleSaveQuickCard = useCallback(
+    (card: CardEntity) => {
+      if (!collection) return;
+      const now = new Date();
+      const previewTitle = buildUniqueQuickDeckTitle(collection.decks, now);
+      commit((prev) => {
+        const quickDeck = createQuickDeckEntity(prev.decks, now);
+        const assignedCard: CardEntity = {
+          ...card,
+          deckId: quickDeck.id,
+          categoryId: null,
+          isFavorite: false,
+          createdAt: now.getTime(),
+          updatedAt: now.getTime(),
+          deletedAt: null,
+        };
+        return {
+          ...prev,
+          decks: [...prev.decks, quickDeck],
+          cards: [...prev.cards, assignedCard],
+        };
+      });
+      setShowQuickCardEditor(false);
+      notify(`Added flashcard to "${previewTitle}"`);
+    },
+    [collection, commit, notify],
+  );
 
   const handleCreateSubdeck = useCallback(
     (parentDeck: DeckEntity, title: string, description: string) => {
@@ -930,6 +968,24 @@ export default function App() {
           </header>
 
           <main className="flex-1 min-w-0">{renderMain()}</main>
+
+          {/* Home screen circular Quick Flashcard Creation FAB — stays fixed while scrolling */}
+          {route.name === 'home' && !showQuickCardEditor && !showCreateDeck && (
+            <button
+              type="button"
+              data-testid="home-quick-card-fab"
+              onClick={handleOpenQuickCardEditor}
+              aria-label="Quick create flashcard"
+              title="Quick create flashcard"
+              className={
+                phonePreviewMode
+                  ? 'rush-fab sticky bottom-5 self-end mr-4 mb-4 z-40 w-14 h-14 rounded-full inline-flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shrink-0'
+                  : 'rush-fab fixed right-[max(1rem,env(safe-area-inset-right))] bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-40 w-14 h-14 rounded-full inline-flex items-center justify-center hover:scale-105 active:scale-95 transition-transform'
+              }
+            >
+              <Plus className="w-6 h-6 stroke-[2.5]" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -1142,11 +1198,22 @@ export default function App() {
         />
       )}
 
+      {showQuickCardEditor && (
+        <CardEditorModal
+          deckId="__pending_quick_deck__"
+          categoryId={null}
+          initialCard={null}
+          subtitle={`Auto deck: ${quickCardDraftPreview || buildUniqueQuickDeckTitle(collection.decks, new Date())}`}
+          onClose={() => setShowQuickCardEditor(false)}
+          onSave={handleSaveQuickCard}
+        />
+      )}
+
       {/* Subtle toast feedback */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-18 md:bottom-6 right-4 z-[70] max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-xl text-xs font-medium shadow-lg pointer-events-none rush-card"
+          className="fixed bottom-20 md:bottom-6 right-4 z-[70] max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-xl text-xs font-medium shadow-lg pointer-events-none rush-card"
         >
           {toast}
         </div>
