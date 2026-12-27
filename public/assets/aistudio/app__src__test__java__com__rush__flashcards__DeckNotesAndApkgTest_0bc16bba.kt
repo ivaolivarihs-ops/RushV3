@@ -445,11 +445,11 @@ class DeckNotesAndApkgTest {
         assertEquals("Medicine", deduped[0].parentName)
         assertEquals("Nursing", deduped[1].parentName)
 
-        val encoded = com.rush.flashcards.domain.util.RushJson.encodeToString(
+        val encoded = com.rush.flashcards.domain.util.RushJson.ignoreUnknown.encodeToString(
             kotlinx.serialization.builtins.ListSerializer(com.rush.flashcards.data.export.ApkgCategoryDefinition.serializer()),
             deduped
         )
-        val decoded = com.rush.flashcards.domain.util.RushJson.decodeFromString(
+        val decoded = com.rush.flashcards.domain.util.RushJson.ignoreUnknown.decodeFromString(
             kotlinx.serialization.builtins.ListSerializer(com.rush.flashcards.data.export.ApkgCategoryDefinition.serializer()),
             encoded
         )

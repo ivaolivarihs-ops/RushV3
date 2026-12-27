@@ -532,33 +532,29 @@ class HierarchyCategorizerTest {
     fun `marking decks uncategorized after category deletion prevents auto-sync resurrection`() {
         val deck = DeckEntity(id = "d_imp", title = "Cardiology")
         val card = CardEntity(id = "c_imp", deckId = "d_imp", front = "Q", back = "A")
-        val initialPlan = HierarchyCategorizer.syncDetectedCategories(
+        val initialPlan = HierarchyCategorizer.computeAutoCategorySyncPlan(
             decks = listOf(deck),
             cards = listOf(card),
-            history = emptyList(),
-            existingCategories = emptyList(),
+            categories = emptyList(),
             existingMetadata = HierarchyCategorizer.reconcileMetadata(
-                decks = listOf(deck),
-                cards = listOf(card),
-                history = emptyList(),
-                existingMetadata = null
+                listOf(deck),
+                listOf(card),
+                emptyList(),
+                null
             )
         )
         assertEquals(1, initialPlan.categoriesToInsert.size)
 
         // Simulate deleting the category: deck loses refs and is marked UNCATEGORIZED
         val uncatMeta = HierarchyCategorizer.markDecksUncategorized(
-            existingMetadata = initialPlan.updatedMetadata,
-            decks = listOf(deck),
-            cards = listOf(card),
-            history = emptyList(),
-            deckIds = setOf("d_imp")
+            existing = initialPlan.updatedMetadata,
+            deckIds = listOf("d_imp"),
+            decks = listOf(deck)
         )
-        val afterDeleteSync = HierarchyCategorizer.syncDetectedCategories(
+        val afterDeleteSync = HierarchyCategorizer.computeAutoCategorySyncPlan(
             decks = listOf(deck),
             cards = listOf(card),
-            history = emptyList(),
-            existingCategories = emptyList(),
+            categories = emptyList(),
             existingMetadata = uncatMeta
         )
         assertTrue(afterDeleteSync.categoriesToInsert.isEmpty())
