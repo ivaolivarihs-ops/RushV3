@@ -3,7 +3,6 @@ package com.rush.flashcards
 import com.rush.flashcards.data.backup.ApkjBackupManager
 import com.rush.flashcards.data.backup.ApkjPayload
 import com.rush.flashcards.data.backup.DeckCategorizationRecordDto
-import com.rush.flashcards.data.backup.DeckDto
 import com.rush.flashcards.data.backup.ExportScope
 import com.rush.flashcards.data.backup.HierarchicalCategorizationMetadataDto
 import com.rush.flashcards.data.backup.HierarchyNodeRefDto
@@ -14,6 +13,7 @@ import com.rush.flashcards.data.local.entity.CategoryLevel
 import com.rush.flashcards.data.local.entity.DeckCategorizationEntity
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.domain.AnalyticsEngine
+import com.rush.flashcards.domain.HierarchyCategorizer
 import com.rush.flashcards.domain.HierarchyLevel
 import com.rush.flashcards.domain.UndoRedoManager
 import com.rush.flashcards.domain.UndoableAction
@@ -31,15 +31,41 @@ class LargeDatasetScalabilityTest {
     fun `DeckCategorizationEntity round-trips all hierarchy levels and metadata per normalized row`() {
         val dto = DeckCategorizationRecordDto(
             deckId = "deck-cardio-01",
-            deckTitle = "Heart Failure Pharmacology",
             parentDeckId = "deck-medsurg-01",
             assignedLevel = HierarchyLevel.MAJOR_TOPIC.key,
             hierarchy = mapOf(
-                HierarchyLevel.PROGRAM.key to HierarchyNodeRefDto("prog-nursing", "Nursing", HierarchyLevel.PROGRAM.key),
-                HierarchyLevel.COURSE.key to HierarchyNodeRefDto("course-medsurg", "Medical-Surgical Nursing", HierarchyLevel.COURSE.key),
-                HierarchyLevel.MAJOR_TOPIC.key to HierarchyNodeRefDto("topic-cardio", "Cardiology", HierarchyLevel.MAJOR_TOPIC.key),
-                HierarchyLevel.SUBTOPIC.key to HierarchyNodeRefDto("sub-hf", "Heart Failure", HierarchyLevel.SUBTOPIC.key),
-                HierarchyLevel.SPECIFIC_LEARNING_AREA.key to HierarchyNodeRefDto("area-pharm", "Beta Blockers", HierarchyLevel.SPECIFIC_LEARNING_AREA.key)
+                HierarchyLevel.PROGRAM.key to HierarchyNodeRefDto(
+                    id = "prog-nursing",
+                    level = HierarchyLevel.PROGRAM.key,
+                    name = "Nursing",
+                    categoryId = "cat-prog-1"
+                ),
+                HierarchyLevel.COURSE.key to HierarchyNodeRefDto(
+                    id = "course-medsurg",
+                    level = HierarchyLevel.COURSE.key,
+                    name = "Medical-Surgical Nursing",
+                    categoryId = "cat-course-1",
+                    parentId = "prog-nursing"
+                ),
+                HierarchyLevel.MAJOR_TOPIC.key to HierarchyNodeRefDto(
+                    id = "topic-cardio",
+                    level = HierarchyLevel.MAJOR_TOPIC.key,
+                    name = "Cardiology",
+                    categoryId = "cat-topic-1",
+                    parentId = "course-medsurg"
+                ),
+                HierarchyLevel.SUBTOPIC.key to HierarchyNodeRefDto(
+                    id = "sub-hf",
+                    level = HierarchyLevel.SUBTOPIC.key,
+                    name = "Heart Failure",
+                    parentId = "topic-cardio"
+                ),
+                HierarchyLevel.SPECIFIC_LEARNING_AREA.key to HierarchyNodeRefDto(
+                    id = "area-pharm",
+                    level = HierarchyLevel.SPECIFIC_LEARNING_AREA.key,
+                    name = "Beta Blockers",
+                    parentId = "sub-hf"
+                )
             ),
             source = "MANUAL",
             confidence = 0.98,
@@ -47,15 +73,12 @@ class LargeDatasetScalabilityTest {
         )
 
         val entity = DeckCategorizationEntity.fromDto(
-            record = dto,
-            programCategoryId = "cat-prog-1",
-            courseCategoryId = "cat-course-1",
-            majorTopicCategoryId = "cat-topic-1"
+            dto = dto,
+            schemaVersion = HierarchyCategorizer.CURRENT_SCHEMA_VERSION
         )
         val restored = entity.toDto()
 
         assertEquals(dto.deckId, restored.deckId)
-        assertEquals(dto.deckTitle, restored.deckTitle)
         assertEquals(dto.parentDeckId, restored.parentDeckId)
         assertEquals(dto.assignedLevel, restored.assignedLevel)
         assertEquals(dto.source, restored.source)
@@ -63,8 +86,11 @@ class LargeDatasetScalabilityTest {
         assertEquals(dto.updatedAt, restored.updatedAt)
         assertEquals(dto.hierarchy.keys, restored.hierarchy.keys)
         assertEquals("Nursing", restored.hierarchy[HierarchyLevel.PROGRAM.key]?.name)
+        assertEquals("cat-prog-1", restored.hierarchy[HierarchyLevel.PROGRAM.key]?.categoryId)
         assertEquals("Medical-Surgical Nursing", restored.hierarchy[HierarchyLevel.COURSE.key]?.name)
+        assertEquals("cat-course-1", restored.hierarchy[HierarchyLevel.COURSE.key]?.categoryId)
         assertEquals("Cardiology", restored.hierarchy[HierarchyLevel.MAJOR_TOPIC.key]?.name)
+        assertEquals("cat-topic-1", restored.hierarchy[HierarchyLevel.MAJOR_TOPIC.key]?.categoryId)
         assertEquals("Heart Failure", restored.hierarchy[HierarchyLevel.SUBTOPIC.key]?.name)
         assertEquals("Beta Blockers", restored.hierarchy[HierarchyLevel.SPECIFIC_LEARNING_AREA.key]?.name)
     }
@@ -115,37 +141,70 @@ class LargeDatasetScalabilityTest {
         )
 
         val cards = listOf(
-            CardEntity(id = "c1", deckId = deckNested.id, front = "Q1", back = "A1", status = CardStatus.REVIEW, stability = 12.0, intervalDays = 12.0, reviewCount = 3),
+            CardEntity(
+                id = "c1",
+                deckId = deckNested.id,
+                front = "Q1",
+                back = "A1",
+                status = CardStatus.REVIEW,
+                stability = 12.0,
+                intervalDays = 12.0,
+                reviewCount = 3
+            ),
             CardEntity(id = "c2", deckId = deckPartialRecord.id, front = "Q2", back = "A2", status = CardStatus.NEW),
             CardEntity(id = "c3", deckId = deckOrphanTopic.id, front = "Q3", back = "A3", status = CardStatus.NEW)
         )
 
         val metadata = HierarchicalCategorizationMetadataDto(
+            schemaVersion = HierarchyCategorizer.CURRENT_SCHEMA_VERSION,
             records = mapOf(
                 deckNested.id to DeckCategorizationRecordDto(
                     deckId = deckNested.id,
-                    deckTitle = deckNested.title,
                     assignedLevel = HierarchyLevel.MAJOR_TOPIC.key,
+                    source = HierarchyCategorizer.SOURCE_MANUAL,
                     hierarchy = mapOf(
-                        HierarchyLevel.PROGRAM.key to HierarchyNodeRefDto("prog:nursing", "Nursing", HierarchyLevel.PROGRAM.key),
-                        HierarchyLevel.COURSE.key to HierarchyNodeRefDto("course:medsurg", "Medical-Surgical", HierarchyLevel.COURSE.key),
-                        HierarchyLevel.MAJOR_TOPIC.key to HierarchyNodeRefDto("topic:cardiology", "Cardiology", HierarchyLevel.MAJOR_TOPIC.key)
+                        HierarchyLevel.PROGRAM.key to HierarchyNodeRefDto(
+                            id = "prog:nursing",
+                            level = HierarchyLevel.PROGRAM.key,
+                            name = "Nursing",
+                            categoryId = nursing.id
+                        ),
+                        HierarchyLevel.COURSE.key to HierarchyNodeRefDto(
+                            id = "course:medsurg",
+                            level = HierarchyLevel.COURSE.key,
+                            name = "Medical-Surgical",
+                            categoryId = medSurg.id,
+                            parentId = "prog:nursing"
+                        ),
+                        HierarchyLevel.MAJOR_TOPIC.key to HierarchyNodeRefDto(
+                            id = "topic:cardiology",
+                            level = HierarchyLevel.MAJOR_TOPIC.key,
+                            name = "Cardiology",
+                            categoryId = cardiology.id,
+                            parentId = "course:medsurg"
+                        )
                     )
                 ),
                 deckPartialRecord.id to DeckCategorizationRecordDto(
                     deckId = deckPartialRecord.id,
-                    deckTitle = deckPartialRecord.title,
                     assignedLevel = HierarchyLevel.MAJOR_TOPIC.key,
                     hierarchy = mapOf(
-                        HierarchyLevel.MAJOR_TOPIC.key to HierarchyNodeRefDto("topic:cardiology-alt", "Cardiology", HierarchyLevel.MAJOR_TOPIC.key)
+                        HierarchyLevel.MAJOR_TOPIC.key to HierarchyNodeRefDto(
+                            id = "topic:cardiology-alt",
+                            level = HierarchyLevel.MAJOR_TOPIC.key,
+                            name = "Cardiology"
+                        )
                     )
                 ),
                 deckOrphanTopic.id to DeckCategorizationRecordDto(
                     deckId = deckOrphanTopic.id,
-                    deckTitle = deckOrphanTopic.title,
                     assignedLevel = HierarchyLevel.MAJOR_TOPIC.key,
                     hierarchy = mapOf(
-                        HierarchyLevel.MAJOR_TOPIC.key to HierarchyNodeRefDto("topic:orphan", "Standalone Orphan Topic", HierarchyLevel.MAJOR_TOPIC.key)
+                        HierarchyLevel.MAJOR_TOPIC.key to HierarchyNodeRefDto(
+                            id = "topic:orphan",
+                            level = HierarchyLevel.MAJOR_TOPIC.key,
+                            name = "Standalone Orphan Topic"
+                        )
                     )
                 )
             )
@@ -168,12 +227,20 @@ class LargeDatasetScalabilityTest {
         assertEquals(2, nursingRoot.totalCards)
 
         // Drill down: Nursing -> Medical-Surgical -> Cardiology (zero duplicates)
-        val courses = AnalyticsEngine.materializeHierarchyChildren(dashboard.hierarchyIndex, nursingRoot.id, limit = 50).items
+        val courses = AnalyticsEngine.computeHierarchyChildren(
+            index = dashboard.hierarchyIndex,
+            parentId = nursingRoot.id,
+            limit = AnalyticsEngine.HIERARCHY_BATCH_SIZE
+        ).items
         assertEquals(1, courses.size)
         assertEquals(HierarchyLevel.COURSE, courses.single().level)
         assertEquals("Medical-Surgical", courses.single().name)
 
-        val topics = AnalyticsEngine.materializeHierarchyChildren(dashboard.hierarchyIndex, courses.single().id, limit = 50).items
+        val topics = AnalyticsEngine.computeHierarchyChildren(
+            index = dashboard.hierarchyIndex,
+            parentId = courses.single().id,
+            limit = AnalyticsEngine.HIERARCHY_BATCH_SIZE
+        ).items
         assertEquals(1, topics.size)
         assertEquals(HierarchyLevel.MAJOR_TOPIC, topics.single().level)
         assertEquals("Cardiology", topics.single().name)
@@ -210,7 +277,7 @@ class LargeDatasetScalabilityTest {
         val manager = ApkjBackupManager()
         val deckCount = 250
         val decks = (1..deckCount).map { idx ->
-            DeckDto(
+            DeckEntity(
                 id = "deck-$idx",
                 title = "Nursing Deck $idx",
                 isMainDeck = true
@@ -219,26 +286,42 @@ class LargeDatasetScalabilityTest {
         val records = decks.associate { deck ->
             deck.id to DeckCategorizationRecordDto(
                 deckId = deck.id,
-                deckTitle = deck.title,
                 assignedLevel = HierarchyLevel.MAJOR_TOPIC.key,
                 hierarchy = mapOf(
-                    HierarchyLevel.PROGRAM.key to HierarchyNodeRefDto("prog-bsn", "BSN Nursing", HierarchyLevel.PROGRAM.key),
-                    HierarchyLevel.COURSE.key to HierarchyNodeRefDto("course-ms", "Med-Surg", HierarchyLevel.COURSE.key),
-                    HierarchyLevel.MAJOR_TOPIC.key to HierarchyNodeRefDto("topic-${deck.id}", "Topic ${deck.id}", HierarchyLevel.MAJOR_TOPIC.key)
+                    HierarchyLevel.PROGRAM.key to HierarchyNodeRefDto(
+                        id = "prog-bsn",
+                        level = HierarchyLevel.PROGRAM.key,
+                        name = "BSN Nursing"
+                    ),
+                    HierarchyLevel.COURSE.key to HierarchyNodeRefDto(
+                        id = "course-ms",
+                        level = HierarchyLevel.COURSE.key,
+                        name = "Med-Surg",
+                        parentId = "prog-bsn"
+                    ),
+                    HierarchyLevel.MAJOR_TOPIC.key to HierarchyNodeRefDto(
+                        id = "topic-${deck.id}",
+                        level = HierarchyLevel.MAJOR_TOPIC.key,
+                        name = "Topic ${deck.id}",
+                        parentId = "course-ms"
+                    )
                 )
             )
         }
 
         val payload = ApkjPayload(
             decks = decks,
-            categorizationMetadata = HierarchicalCategorizationMetadataDto(records = records)
+            categorizationMetadata = HierarchicalCategorizationMetadataDto(
+                schemaVersion = HierarchyCategorizer.CURRENT_SCHEMA_VERSION,
+                records = records
+            )
         )
 
         val out = ByteArrayOutputStream()
         val exportPercents = mutableListOf<Int>()
         manager.writeArchive(
             payload = payload,
-            scope = ExportScope.FULL_BACKUP,
+            scope = ExportScope.FULL,
             outputStream = out,
             onProgress = { _, pct, _ -> exportPercents.add(pct) }
         )

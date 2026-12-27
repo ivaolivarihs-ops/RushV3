@@ -3,6 +3,7 @@ package com.rush.flashcards.domain
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
+import com.rush.flashcards.data.local.entity.DeckCategorizationEntity
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import kotlinx.serialization.Serializable

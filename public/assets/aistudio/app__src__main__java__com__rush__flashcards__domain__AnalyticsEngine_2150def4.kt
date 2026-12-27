@@ -2,6 +2,7 @@ package com.rush.flashcards.domain
 
 import com.rush.flashcards.data.backup.DeckCategorizationRecordDto
 import com.rush.flashcards.data.backup.HierarchicalCategorizationMetadataDto
+import com.rush.flashcards.data.backup.HierarchyNodeRefDto
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CategoryLevel
