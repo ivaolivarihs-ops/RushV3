@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Download,
@@ -11,6 +11,7 @@ import {
   Settings,
   Smartphone,
   Trash2,
+  Undo2,
   Upload,
   X,
 } from 'lucide-react';
@@ -38,20 +39,23 @@ import {
 } from './utils/deckOrganizer';
 import {
   confirmDeckCategorization,
-  deleteCategorySafely,
+  deleteCategoriesBatchSafely,
   inferCategoryTargetForDeck,
   markDecksUncategorized,
   resetDeckCategorizationToAuto,
+  restoreCategoriesBatchSnapshot,
+  restoreLatestDeletedCategoriesBatch,
   setDeckAsNormal,
   setManualDeckCategorization,
   syncDetectedCategoriesIntoCollection,
   uncategorizeDeck,
+  type CategoryBatchDeletionSnapshot,
   type ManualCategorizationInput,
 } from './utils/hierarchyCategorizer';
 import { buildUniqueQuickDeckTitle, createQuickDeckEntity } from './utils/quickDeck';
 import { createUuid } from './utils/sha256';
 import {
-  loadCollectionFromStorage,
+  loadCollectionFromIndexedDb,
   saveAttachment,
   saveCollectionToStorage,
 } from './utils/storage';
@@ -96,6 +100,7 @@ export default function App() {
   const [phonePreviewMode, setPhonePreviewMode] = useState(false);
   const [showQuickCardEditor, setShowQuickCardEditor] = useState(false);
   const [quickCardDraftPreview, setQuickCardDraftPreview] = useState('');
+  const [categoryUndoStack, setCategoryUndoStack] = useState<CategoryBatchDeletionSnapshot[]>([]);
 
   const notify = useCallback((msg: string, onUndo?: () => void) => {
     setToast({ message: msg, onUndo, token: Date.now() + Math.random() });
@@ -107,11 +112,11 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Bootstrap collection from localStorage + seed IndexedDB attachments once
+  // Bootstrap collection from normalized IndexedDB (auto-migrating legacy localStorage if present)
   useEffect(() => {
     let active = true;
     async function init() {
-      const saved = loadCollectionFromStorage();
+      const saved = await loadCollectionFromIndexedDb();
       if (saved) {
         const syncedSaved = syncDetectedCategoriesIntoCollection(saved);
         const retention = normalizeTrashRetentionDays(syncedSaved.settings.trashRetentionDays);
@@ -149,10 +154,14 @@ export default function App() {
     };
   }, []);
 
+  const collectionRef = useRef<RushCollection | null>(collection);
+  collectionRef.current = collection;
+
   const commit = useCallback((updater: (prev: RushCollection) => RushCollection) => {
     setCollection((prev) => {
       if (!prev) return prev;
       const next = updater(prev);
+      collectionRef.current = next;
       saveCollectionToStorage(next);
       return next;
     });
@@ -689,25 +698,89 @@ export default function App() {
     [commit, notify],
   );
 
-  const handleDeleteCategory = useCallback(
-    (id: string) => {
+  const handleRestoreCategorySnapshot = useCallback(
+    (snapshot: CategoryBatchDeletionSnapshot) => {
+      const current = collectionRef.current;
+      if (!current) return;
       const now = Date.now();
-      let summaryMsg = 'Category removed';
-      commit((prev) => {
-        const result = deleteCategorySafely(prev, id, now);
-        if (result.deletedCategory) {
-          const childPart =
-            result.reparentedChildCount > 0
-              ? `; ${result.reparentedChildCount} child category(ies) moved up`
-              : '';
-          summaryMsg = `Deleted "${result.deletedCategory.name}". ${result.affectedDeckCount} deck(s) kept${childPart}.`;
-        }
-        return result.nextCollection;
-      });
-      notify(summaryMsg);
+      const res = restoreCategoriesBatchSnapshot(current, snapshot, now);
+      commit(() => res.nextCollection);
+      setCategoryUndoStack((stack) => stack.filter((entry) => entry !== snapshot));
+      if (res.restoredCount === 1 && snapshot.deletedCategories.length === 1) {
+        notify(`Restored "${snapshot.deletedCategories[0].name}"`);
+      } else if (res.restoredCount > 0) {
+        notify(`Restored ${res.restoredCount} categories`);
+      } else {
+        notify('Categories already restored');
+      }
     },
     [commit, notify],
   );
+
+  const handleDeleteCategoriesBatch = useCallback(
+    (ids: readonly string[]) => {
+      const current = collectionRef.current;
+      if (!current || ids.length === 0) return;
+      const now = Date.now();
+      const result = deleteCategoriesBatchSafely(current, ids, now);
+      if (result.deletedCategories.length === 0) return;
+
+      let summaryMsg = 'Category removed';
+      if (result.deletedCategories.length === 1) {
+        const single = result.deletedCategories[0];
+        const childPart =
+          result.reparentedChildCount > 0
+            ? `; ${result.reparentedChildCount} child category(ies) moved up`
+            : '';
+        summaryMsg = `Deleted "${single.name}". ${result.affectedDeckCount} deck(s) kept${childPart}.`;
+      } else {
+        const childPart =
+          result.reparentedChildCount > 0
+            ? `; ${result.reparentedChildCount} child category(ies) moved up`
+            : '';
+        summaryMsg = `Deleted ${result.deletedCategories.length} categories. ${result.affectedDeckCount} deck(s) and all flashcards kept${childPart}.`;
+      }
+
+      commit(() => result.nextCollection);
+      if (result.snapshot) {
+        const snap = result.snapshot;
+        setCategoryUndoStack((stack) => [...stack.slice(-19), snap]);
+        notify(summaryMsg, () => handleRestoreCategorySnapshot(snap));
+      } else {
+        notify(summaryMsg);
+      }
+    },
+    [commit, handleRestoreCategorySnapshot, notify],
+  );
+
+  const handleDeleteCategory = useCallback(
+    (id: string) => {
+      handleDeleteCategoriesBatch([id]);
+    },
+    [handleDeleteCategoriesBatch],
+  );
+
+  const handleRestoreCategories = useCallback(() => {
+    if (categoryUndoStack.length > 0) {
+      const latest = categoryUndoStack[categoryUndoStack.length - 1];
+      handleRestoreCategorySnapshot(latest);
+      return;
+    }
+    const current = collectionRef.current;
+    if (!current) return;
+    const now = Date.now();
+    const res = restoreLatestDeletedCategoriesBatch(current, now);
+    if (res.restoredCategories.length > 0) {
+      commit(() => res.nextCollection);
+    }
+    if (res.restoredCategories.length === 1) {
+      notify(`Restored "${res.restoredCategories[0].name}"`);
+    } else if (res.restoredCategories.length > 1) {
+      notify(`Restored ${res.restoredCategories.length} categories`);
+    } else {
+      notify('No deleted categories to restore');
+    }
+  }, [categoryUndoStack, commit, handleRestoreCategorySnapshot, notify]);
 
   const handleRateCard = (cardId: string, rating: ReviewRating, reviewType: ReviewType = 'SCHEDULED') => {
     const now = Date.now();
@@ -961,6 +1034,8 @@ export default function App() {
     }
 
     if (route.name === 'categories') {
+      const canRestoreCategories =
+        categoryUndoStack.length > 0 || collection.categories.some((c) => c.deletedAt != null);
       return (
         <CategoriesView
           collection={collection}
@@ -969,6 +1044,9 @@ export default function App() {
             notify(`Added category "${cat.name}"`);
           }}
           onDeleteCategory={handleDeleteCategory}
+          onDeleteCategoriesBatch={handleDeleteCategoriesBatch}
+          canRestoreCategories={canRestoreCategories}
+          onRestoreCategories={handleRestoreCategories}
           onTogglePinCategory={handleTogglePinCategory}
           onOpenDeck={(id) => setRoute({ name: 'deck', deckId: id })}
           onOpenDeckNotes={(id) => setRoute({ name: 'notes', deckId: id })}
@@ -1298,6 +1376,22 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {route.name === 'categories' && (
+                <button
+                  type="button"
+                  data-testid="topbar-categories-restore-btn"
+                  disabled={
+                    categoryUndoStack.length === 0 &&
+                    !collection.categories.some((c) => c.deletedAt != null)
+                  }
+                  onClick={handleRestoreCategories}
+                  aria-label="Restore deleted categories"
+                  title="Restore recently deleted categories"
+                  className="w-10 h-10 rounded-xl flex items-center justify-center hover:opacity-80 disabled:opacity-35"
+                >
+                  <Undo2 className="w-5 h-5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleNavigateRoute({ name: 'search' })}

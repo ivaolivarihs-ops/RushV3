@@ -198,6 +198,15 @@ fun LearningHistoryScreen(
             searchQuery = ""
         )
     }
+    var visibleProgramLimit by remember(progressSortOrder) { mutableStateOf(40) }
+    val visibleProgramRoots = remember(filteredProgramRoots, visibleProgramLimit) {
+        if (filteredProgramRoots.size <= visibleProgramLimit) {
+            filteredProgramRoots
+        } else {
+            filteredProgramRoots.take(visibleProgramLimit)
+        }
+    }
+    val remainingProgramCount = (filteredProgramRoots.size - visibleProgramRoots.size).coerceAtLeast(0)
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -351,13 +360,8 @@ fun LearningHistoryScreen(
             }
         }
 
-        // Unified Categorical Learning Progress — All Programs inside ONE unified main container
-        item(key = "categorical_learning_progress_unified") {
-            val dividerColor = if (tokens.isGlossy && tokens.isDark) {
-                Color.White.copy(alpha = 0.09f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-            }
+        // Categorical Learning Progress — Lazy-rendered Program rows (strictly Programs at top level)
+        item(key = "categorical_learning_progress_header", contentType = "clp_header") {
             RushModernCard(
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
@@ -372,51 +376,72 @@ fun LearningHistoryScreen(
                         onChangeSortOrder = { progressSortOrder = it },
                         onCreateCategoryClick = { showCreateCategoryDialog = true }
                     )
-
-                    HorizontalDivider(color = dividerColor)
-
                     if (filteredProgramRoots.isEmpty()) {
+                        HorizontalDivider(
+                            color = if (tokens.isGlossy && tokens.isDark) {
+                                Color.White.copy(alpha = 0.09f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            }
+                        )
                         Text(
-                            text = "No categorized programs or decks yet. Create a category or import decks to track learning progress.",
+                            text = "No categorized programs yet. Create a Program category or import decks to track learning progress.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp)
                         )
-                    } else {
-                        filteredProgramRoots.forEachIndexed { index, node ->
-                            key(node.id) {
-                                CategoricalProgramRowItem(
-                                    node = node,
-                                    onPrimaryClick = {
-                                        if (node.childCount > 0) {
-                                            hierarchyModalStack = AnalyticsEngine.pushHierarchyModalNode(
-                                                stack = hierarchyModalStack,
-                                                node = node
-                                            )
-                                            onLoadHierarchyChildren(node.id, false)
-                                        } else {
-                                            node.primaryDeckId?.let(onOpenDeck)
-                                        }
-                                    },
-                                    onOpenDeck = onOpenDeck,
-                                    onEditDeckHierarchy = { editingHierarchyDeckId = it },
-                                    onTogglePin = {
-                                        val did = node.primaryDeckId
-                                        val cid = node.categoryId
-                                        if (did != null) {
-                                            onTogglePinDeck(did, node.isPinned)
-                                        } else if (cid != null) {
-                                            onTogglePinCategory(cid, node.isPinned)
-                                        }
-                                    }
+                    }
+                }
+            }
+        }
+
+        if (visibleProgramRoots.isNotEmpty()) {
+            items(
+                items = visibleProgramRoots,
+                key = { node -> "clp_prog_${node.id}" },
+                contentType = { "clp_program_row" }
+            ) { node ->
+                RushModernCard(
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    CategoricalProgramRowItem(
+                        node = node,
+                        onPrimaryClick = {
+                            if (node.childCount > 0) {
+                                hierarchyModalStack = AnalyticsEngine.pushHierarchyModalNode(
+                                    stack = hierarchyModalStack,
+                                    node = node
                                 )
-                                if (index < filteredProgramRoots.lastIndex) {
-                                    HorizontalDivider(
-                                        color = dividerColor,
-                                        modifier = Modifier.padding(horizontal = 14.dp)
-                                    )
-                                }
+                                onLoadHierarchyChildren(node.id, false)
+                            } else {
+                                node.primaryDeckId?.let(onOpenDeck)
                             }
+                        },
+                        onOpenDeck = onOpenDeck,
+                        onEditDeckHierarchy = { editingHierarchyDeckId = it },
+                        onTogglePin = {
+                            val did = node.primaryDeckId
+                            val cid = node.categoryId
+                            if (did != null) {
+                                onTogglePinDeck(did, node.isPinned)
+                            } else if (cid != null) {
+                                onTogglePinCategory(cid, node.isPinned)
+                            }
+                        }
+                    )
+                }
+            }
+            if (remainingProgramCount > 0) {
+                item(key = "categorical_learning_progress_load_more", contentType = "clp_footer") {
+                    Row(
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        FilledTonalButton(
+                            onClick = { visibleProgramLimit += 40 }
+                        ) {
+                            Text("Show more programs ($remainingProgramCount remaining)")
                         }
                     }
                 }
@@ -1909,9 +1934,10 @@ private fun filterAndSortProgramRoots(
     sortOrder: ProgressSortOrder,
     searchQuery: String
 ): List<HierarchyAnalyticsNode> {
+    val programOnlyRoots = roots.filter { it.level == HierarchyLevel.PROGRAM }
     val q = searchQuery.trim().lowercase()
     val filtered = if (q.isEmpty()) {
-        roots
+        programOnlyRoots
     } else {
         fun matchesSubtree(entryId: String, visited: MutableSet<String>): Boolean {
             if (!visited.add(entryId)) return false
@@ -1921,7 +1947,7 @@ private fun filterAndSortProgramRoots(
             }
             return entry.childIds.any { childId -> matchesSubtree(childId, visited) }
         }
-        roots.filter { root ->
+        programOnlyRoots.filter { root ->
             root.name.lowercase().contains(q) ||
                 root.level.label.lowercase().contains(q) ||
                 matchesSubtree(root.id, HashSet())

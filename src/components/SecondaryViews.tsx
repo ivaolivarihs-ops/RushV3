@@ -11,6 +11,7 @@ import {
   Search,
   Star,
   Trash2,
+  Undo2,
   Upload,
   X,
 } from 'lucide-react';
@@ -547,10 +548,15 @@ const LEVEL_BADGE_LABEL: Record<CategoryLevel, string> = {
 
 type PrimaryCategorySection = 'PROGRAM' | 'COURSE' | 'TOPIC';
 
+const CATEGORIES_PAGE_SIZE = 40;
+
 export function CategoriesView({
   collection,
   onAddCategory,
   onDeleteCategory,
+  onDeleteCategoriesBatch,
+  canRestoreCategories = false,
+  onRestoreCategories,
   onTogglePinCategory,
   onOpenDeck,
   onOpenDeckNotes,
@@ -560,6 +566,9 @@ export function CategoriesView({
   collection: RushCollection;
   onAddCategory: (cat: CategoryEntity) => void;
   onDeleteCategory: (id: string) => void;
+  onDeleteCategoriesBatch?: (ids: readonly string[]) => void;
+  canRestoreCategories?: boolean;
+  onRestoreCategories?: () => void;
   onTogglePinCategory?: (id: string) => void;
   onOpenDeck: (deckId: string) => void;
   onOpenDeckNotes: (deckId: string) => void;
@@ -571,6 +580,10 @@ export function CategoriesView({
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
   const [showCreateCategory, setShowCreateCategory] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CategoryEntity | null>(null);
+  const [isSelectionMode, setIsSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchDeleteIds, setBatchDeleteIds] = useState<string[] | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(CATEGORIES_PAGE_SIZE);
 
   const hierarchyMetadata = useMemo(
     () => collection.categorizationMetadata ?? reconcileCategorizationMetadata(collection),
@@ -730,30 +743,120 @@ export function CategoriesView({
     return cat;
   };
 
+  const exitSelectionMode = () => {
+    setIsSelectionMode(false);
+    setSelectedIds(new Set());
+  };
+
+  const toggleSelectCategory = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const visibleSectionIds = useMemo(
+    () => sectionCategories.map((c) => c.id),
+    [sectionCategories],
+  );
+  const allInSectionSelected =
+    visibleSectionIds.length > 0 && visibleSectionIds.every((id) => selectedIds.has(id));
+
+  const handleToggleSelectAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allInSectionSelected) {
+        for (const id of visibleSectionIds) next.delete(id);
+      } else {
+        for (const id of visibleSectionIds) next.add(id);
+      }
+      return next;
+    });
+  };
+
+  // Precompute deck & card counts per category in O(D + C) instead of O(Categories * (D + C))
+  const deckCountByCategoryId = useMemo(() => {
+    const map = new Map<string, number>();
+    const bump = (id: string | null | undefined, seen: Set<string>) => {
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      map.set(id, (map.get(id) ?? 0) + 1);
+    };
+    for (const d of activeDecks) {
+      const seen = new Set<string>();
+      bump(d.categoryId, seen);
+      bump(d.programCategoryId, seen);
+      bump(d.courseCategoryId, seen);
+      bump(d.topicCategoryId, seen);
+    }
+    return map;
+  }, [activeDecks]);
+
+  const cardCountByCategoryId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of activeCards) {
+      if (!c.categoryId) continue;
+      map.set(c.categoryId, (map.get(c.categoryId) ?? 0) + 1);
+    }
+    return map;
+  }, [activeCards]);
+
   const renderCategoryRow = (cat: CategoryEntity) => {
     const catLevel = normalizeCategoryLevel(cat.level);
     const parent = cat.parentCategoryId ? categoriesById.get(cat.parentCategoryId) : undefined;
-    const deckCount = activeDecks.filter(
-      (d) =>
-        d.categoryId === cat.id ||
-        d.programCategoryId === cat.id ||
-        d.courseCategoryId === cat.id ||
-        d.topicCategoryId === cat.id,
-    ).length;
-    const cardCount = activeCards.filter((c) => c.categoryId === cat.id).length;
-    const isSelected = selectedCategoryId === cat.id;
+    const deckCount = deckCountByCategoryId.get(cat.id) ?? 0;
+    const cardCount = cardCountByCategoryId.get(cat.id) ?? 0;
+    const isInspected = !isSelectionMode && selectedCategoryId === cat.id;
+    const isChecked = isSelectionMode && selectedIds.has(cat.id);
     const isPinned = Boolean(cat.isPinned);
 
     return (
       <div
         key={cat.id}
         data-testid={`category-row-${cat.id}`}
-        className="rounded-2xl p-4 rush-card flex items-center gap-3 transition-colors"
-        style={isSelected ? { borderColor: 'var(--rush-primary)' } : undefined}
+        data-selected={isChecked ? 'true' : 'false'}
+        className="rounded-2xl p-4 rush-card flex items-center gap-3 transition-colors border"
+        style={{
+          borderColor: isChecked
+            ? 'var(--rush-primary)'
+            : isInspected
+              ? 'var(--rush-primary)'
+              : 'var(--rush-border)',
+          backgroundColor: isChecked
+            ? 'color-mix(in srgb, var(--rush-primary-container) 35%, var(--rush-surface))'
+            : undefined,
+        }}
       >
+        {isSelectionMode && (
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={isChecked}
+            onClick={() => toggleSelectCategory(cat.id)}
+            aria-label={`Select ${cat.name}`}
+            data-testid={`category-checkbox-${cat.id}`}
+            className="w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+            style={{
+              borderColor: isChecked ? 'var(--rush-primary)' : 'var(--rush-border-strong)',
+              backgroundColor: isChecked ? 'var(--rush-primary)' : 'rgba(255,255,255,0.04)',
+              color: isChecked ? 'var(--rush-on-primary)' : 'transparent',
+            }}
+          >
+            {isChecked && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+          </button>
+        )}
+
         <button
           type="button"
-          onClick={() => setSelectedCategoryId(isSelected ? null : cat.id)}
+          onClick={() => {
+            if (isSelectionMode) {
+              toggleSelectCategory(cat.id);
+            } else {
+              setSelectedCategoryId(isInspected ? null : cat.id);
+            }
+          }}
           className="min-w-0 flex-1 text-left"
         >
           <div className="flex items-center gap-2">
@@ -783,7 +886,7 @@ export function CategoriesView({
           </div>
         </button>
 
-        {onTogglePinCategory && (
+        {!isSelectionMode && onTogglePinCategory && (
           <button
             type="button"
             data-testid={`category-pin-${cat.id}`}
@@ -800,15 +903,17 @@ export function CategoriesView({
           </button>
         )}
 
-        <button
-          type="button"
-          data-testid={`category-delete-${cat.id}`}
-          onClick={() => setDeleteTarget(cat)}
-          aria-label={`Delete ${cat.name}`}
-          className="p-2 rounded-lg text-red-500 hover:bg-red-500/10"
-        >
-          <Trash2 className="w-4 h-4" />
-        </button>
+        {!isSelectionMode && (
+          <button
+            type="button"
+            data-testid={`category-delete-${cat.id}`}
+            onClick={() => setDeleteTarget(cat)}
+            aria-label={`Delete ${cat.name}`}
+            className="p-2 rounded-lg text-red-500 hover:bg-red-500/10"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        )}
       </div>
     );
   };
@@ -823,17 +928,111 @@ export function CategoriesView({
           </p>
         </div>
 
-        <button
-          type="button"
-          data-testid="categories-create-btn"
-          onClick={() => setShowCreateCategory(true)}
-          className="min-h-[40px] inline-flex items-center gap-1.5 px-4 rounded-xl text-sm font-semibold shrink-0 hover:opacity-90 transition-opacity"
-          style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
-        >
-          <FolderPlus className="w-4 h-4" />
-          <span>Create Category</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          {onRestoreCategories && (
+            <button
+              type="button"
+              data-testid="categories-restore-btn"
+              disabled={!canRestoreCategories}
+              onClick={onRestoreCategories}
+              aria-label="Restore deleted categories"
+              title={
+                canRestoreCategories
+                  ? 'Restore recently deleted categories'
+                  : 'No deleted categories to restore'
+              }
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 rounded-xl text-xs sm:text-sm font-semibold border transition-opacity hover:opacity-85 disabled:opacity-40 disabled:cursor-not-allowed rush-gloss-btn"
+              style={{ borderColor: 'var(--rush-border)' }}
+            >
+              <Undo2 className="w-4 h-4 shrink-0" />
+              <span>Restore</span>
+            </button>
+          )}
+
+          {active.length > 0 && (
+            <button
+              type="button"
+              data-testid="categories-select-mode-btn"
+              onClick={() => {
+                if (isSelectionMode) exitSelectionMode();
+                else {
+                  setSelectedCategoryId(null);
+                  setIsSelectionMode(true);
+                }
+              }}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 sm:px-3.5 rounded-xl text-xs sm:text-sm font-semibold border transition-opacity hover:opacity-85"
+              style={{
+                borderColor: isSelectionMode ? 'var(--rush-primary)' : 'var(--rush-border)',
+                backgroundColor: isSelectionMode ? 'var(--rush-primary-container)' : 'transparent',
+                color: isSelectionMode ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
+              }}
+            >
+              <CheckSquare className="w-4 h-4 shrink-0" />
+              <span>{isSelectionMode ? 'Done' : 'Select'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="categories-create-btn"
+            onClick={() => setShowCreateCategory(true)}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 sm:px-4 rounded-xl text-xs sm:text-sm font-semibold hover:opacity-90 transition-opacity"
+            style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
+          >
+            <FolderPlus className="w-4 h-4 shrink-0" />
+            <span>Create Category</span>
+          </button>
+        </div>
       </div>
+
+      {/* Multi-select action bar */}
+      {isSelectionMode && (
+        <div
+          data-testid="categories-selection-bar"
+          className="rounded-2xl px-4 py-3 rush-card border flex flex-wrap items-center justify-between gap-2.5"
+          style={{ borderColor: 'var(--rush-primary)' }}
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="text-sm font-semibold tabular-nums" data-testid="categories-selected-count">
+              {selectedIds.size} selected
+            </span>
+            <button
+              type="button"
+              data-testid="categories-select-all-btn"
+              disabled={visibleSectionIds.length === 0}
+              onClick={handleToggleSelectAll}
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold border hover:opacity-85 disabled:opacity-40"
+              style={{
+                borderColor: 'var(--rush-border)',
+                backgroundColor: 'var(--rush-surface-2)',
+              }}
+            >
+              {allInSectionSelected ? 'Deselect All' : `Select All (${visibleSectionIds.length})`}
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="categories-cancel-select-btn"
+              onClick={exitSelectionMode}
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold hover:opacity-80"
+              style={{ backgroundColor: 'var(--rush-surface-2)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              data-testid="categories-batch-delete-btn"
+              disabled={selectedIds.size === 0}
+              onClick={() => setBatchDeleteIds(Array.from(selectedIds))}
+              className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-40 inline-flex items-center gap-1.5"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete ({selectedIds.size})</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Primary 3-Section Tabs: Programs (default), Courses, Topics + Search-Only Filter */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -861,6 +1060,7 @@ export function CategoriesView({
                 onClick={() => {
                   setActiveSection(tab.id);
                   setSelectedCategoryId(null);
+                  setVisibleLimit(CATEGORIES_PAGE_SIZE);
                 }}
                 className="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors inline-flex items-center gap-1.5"
                 style={{
@@ -878,7 +1078,10 @@ export function CategoriesView({
         <input
           type="text"
           value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
+          onChange={(e) => {
+            setSearchQuery(e.target.value);
+            setVisibleLimit(CATEGORIES_PAGE_SIZE);
+          }}
           placeholder={`Search ${activeSection.toLowerCase()}s...`}
           aria-label="Filter categories"
           className="px-3 py-2 rounded-xl border bg-transparent text-xs outline-none min-w-[190px]"
@@ -894,7 +1097,7 @@ export function CategoriesView({
           </div>
         ) : (
           <div className="space-y-4" data-testid="categories-topics-grouped">
-            {groupedTopics.map((group) => (
+            {groupedTopics.slice(0, visibleLimit).map((group) => (
               <div key={group.courseId ?? 'unassigned'} className="space-y-2">
                 <div className="flex items-center justify-between px-1">
                   <div className="flex items-center gap-1.5">
@@ -916,6 +1119,20 @@ export function CategoriesView({
                 <div className="space-y-2">{group.topics.map(renderCategoryRow)}</div>
               </div>
             ))}
+            {groupedTopics.length > visibleLimit && (
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((n) => n + CATEGORIES_PAGE_SIZE)}
+                className="w-full py-2.5 px-4 rounded-xl border text-xs font-semibold hover:opacity-85 tabular-nums"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface-2)',
+                  color: 'var(--rush-primary)',
+                }}
+              >
+                Show more topic groups ({groupedTopics.length - visibleLimit} remaining)
+              </button>
+            )}
           </div>
         )
       ) : sectionCategories.length === 0 ? (
@@ -924,12 +1141,26 @@ export function CategoriesView({
         </div>
       ) : (
         <div className="space-y-2.5" data-testid={`categories-list-${activeSection.toLowerCase()}`}>
-          {sectionCategories.map(renderCategoryRow)}
+          {sectionCategories.slice(0, visibleLimit).map(renderCategoryRow)}
+          {sectionCategories.length > visibleLimit && (
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((n) => n + CATEGORIES_PAGE_SIZE)}
+              className="w-full py-2.5 px-4 rounded-xl border text-xs font-semibold hover:opacity-85 tabular-nums"
+              style={{
+                borderColor: 'var(--rush-border)',
+                backgroundColor: 'var(--rush-surface-2)',
+                color: 'var(--rush-primary)',
+              }}
+            >
+              Show more ({sectionCategories.length - visibleLimit} remaining)
+            </button>
+          )}
         </div>
       )}
 
       {/* Decks associated with selected category */}
-      {selectedCategory && (
+      {selectedCategory && !isSelectionMode && (
         <section className="space-y-3 pt-2">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-bold">
@@ -979,13 +1210,7 @@ export function CategoriesView({
         />
       )}
       {deleteTarget && (() => {
-        const affectedDecks = activeDecks.filter(
-          (d) =>
-            d.categoryId === deleteTarget.id ||
-            d.programCategoryId === deleteTarget.id ||
-            d.courseCategoryId === deleteTarget.id ||
-            d.topicCategoryId === deleteTarget.id,
-        ).length;
+        const affectedDecks = deckCountByCategoryId.get(deleteTarget.id) ?? 0;
         const childCount = active.filter((c) => c.parentCategoryId === deleteTarget.id).length;
         const parentLabel = deleteTarget.parentCategoryId
           ? categoriesById.get(deleteTarget.parentCategoryId)?.name ?? 'top-level'
@@ -1038,6 +1263,79 @@ export function CategoriesView({
                   className="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700"
                 >
                   Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+      {batchDeleteIds && batchDeleteIds.length > 0 && (() => {
+        const batchSet = new Set(batchDeleteIds);
+        const affectedDecks = activeDecks.filter(
+          (d) =>
+            (d.categoryId != null && batchSet.has(d.categoryId)) ||
+            (d.programCategoryId != null && batchSet.has(d.programCategoryId)) ||
+            (d.courseCategoryId != null && batchSet.has(d.courseCategoryId)) ||
+            (d.topicCategoryId != null && batchSet.has(d.topicCategoryId)),
+        ).length;
+        const survivingChildren = active.filter(
+          (c) => !batchSet.has(c.id) && c.parentCategoryId != null && batchSet.has(c.parentCategoryId),
+        ).length;
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            data-testid="categories-batch-delete-confirm-modal"
+          >
+            <div className="w-full max-w-md rounded-2xl p-6 space-y-4 rush-card">
+              <div className="flex items-center gap-2.5 text-rose-500">
+                <Trash2 className="w-5 h-5 shrink-0" />
+                <h2 className="text-lg font-bold" style={{ color: 'var(--rush-on-surface)' }}>
+                  Delete {batchDeleteIds.length} Categor{batchDeleteIds.length === 1 ? 'y' : 'ies'}?
+                </h2>
+              </div>
+              <div className="space-y-2 text-sm">
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
+                  All {affectedDecks} associated deck{affectedDecks === 1 ? '' : 's'}, flashcards,
+                  and review history will be preserved safely. You can restore deleted categories
+                  anytime using the Restore button.
+                </p>
+                {survivingChildren > 0 && (
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
+                    {survivingChildren} surviving child categor
+                    {survivingChildren === 1 ? 'y' : 'ies'} will be promoted automatically.
+                  </p>
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setBatchDeleteIds(null)}
+                  className="px-4 py-2 rounded-xl text-sm font-medium"
+                  style={{ backgroundColor: 'var(--rush-surface-2)' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="categories-batch-delete-confirm-btn"
+                  onClick={() => {
+                    const idsToDelete = [...batchDeleteIds];
+                    setBatchDeleteIds(null);
+                    if (selectedCategoryId && idsToDelete.includes(selectedCategoryId)) {
+                      setSelectedCategoryId(null);
+                    }
+                    exitSelectionMode();
+                    if (onDeleteCategoriesBatch) {
+                      onDeleteCategoriesBatch(idsToDelete);
+                    } else {
+                      idsToDelete.forEach((cid) => onDeleteCategory(cid));
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700"
+                >
+                  Delete {batchDeleteIds.length}
                 </button>
               </div>
             </div>

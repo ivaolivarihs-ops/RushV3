@@ -127,7 +127,22 @@ sealed interface UndoableAction {
         val beforeAffectedDecks: List<DeckEntity> = emptyList(),
         val afterAffectedDecks: List<DeckEntity> = emptyList(),
         val beforeChildCategories: List<CategoryEntity> = emptyList(),
-        val afterChildCategories: List<CategoryEntity> = emptyList()
+        val afterChildCategories: List<CategoryEntity> = emptyList(),
+        val beforeCategorizationRecords: List<DeckCategorizationEntity> = emptyList(),
+        val afterCategorizationRecords: List<DeckCategorizationEntity> = emptyList()
+    ) : UndoableAction
+
+    @Serializable
+    data class CategoryMutationBatch(
+        override val description: String,
+        val beforeCategories: List<CategoryEntity>,
+        val afterCategories: List<CategoryEntity>,
+        val beforeAffectedDecks: List<DeckEntity> = emptyList(),
+        val afterAffectedDecks: List<DeckEntity> = emptyList(),
+        val beforeChildCategories: List<CategoryEntity> = emptyList(),
+        val afterChildCategories: List<CategoryEntity> = emptyList(),
+        val beforeCategorizationRecords: List<DeckCategorizationEntity> = emptyList(),
+        val afterCategorizationRecords: List<DeckCategorizationEntity> = emptyList()
     ) : UndoableAction
 }
 

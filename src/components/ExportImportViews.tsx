@@ -37,11 +37,11 @@ const EXPORT_DECK_BATCH_SIZE = 20;
 
 const PHASE_LABELS: Record<TransferProgressState['phase'], string> = {
   IDLE: 'Idle',
-  READING: 'Reading',
-  PROCESSING: 'Processing',
+  READING: 'Reading file',
+  PROCESSING: 'Validating data',
   IMPORTING: 'Importing',
   EXPORTING: 'Exporting',
-  FINALIZING: 'Finalizing',
+  FINALIZING: 'Finalizing import',
   COMPLETED: 'Completed',
   FAILED: 'Failed',
   CANCELLED: 'Cancelled',
@@ -719,6 +719,7 @@ export function ImportView({
   const [includeCategorization, setIncludeCategorization] = useState(true);
   const [isWorking, setIsWorking] = useState(false);
   const [summary, setSummary] = useState<ImportSummary | null>(null);
+  const [lastFile, setLastFile] = useState<File | null>(null);
   const [progress, setProgress] = useState<TransferProgressState>({
     phase: 'IDLE',
     percent: 0,
@@ -731,6 +732,7 @@ export function ImportView({
   };
 
   const inspectUploadedFile = async (file: File) => {
+    setLastFile(file);
     const controller = new AbortController();
     abortRef.current = controller;
     setError(null);
@@ -738,7 +740,7 @@ export function ImportView({
     setPendingRush(null);
     setPendingApkg(null);
     setIsWorking(true);
-    setProgress({ phase: 'READING', percent: 0, detail: `Reading ${file.name}...` });
+    setProgress({ phase: 'READING', percent: 0, detail: `Reading file: ${file.name}...` });
 
     const mapInspectProgress = (st: TransferProgressState) => {
       const scaled = 25 + Math.round((st.percent / 100) * 75);
@@ -966,15 +968,37 @@ export function ImportView({
         <div
           role="alert"
           data-testid="import-error-banner"
-          className="rounded-2xl p-4 flex items-start gap-3 bg-red-500/10 border border-red-500/30"
+          className="rounded-2xl p-4 flex items-start justify-between gap-3 bg-red-500/10 border border-red-500/30"
         >
-          <AlertCircle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <h3 className="text-sm font-semibold text-red-600 dark:text-red-400">{error.title}</h3>
-            <p className="text-xs leading-relaxed" style={{ color: 'var(--rush-on-surface)' }}>
-              {error.detail}
-            </p>
+          <div className="flex items-start gap-3 min-w-0">
+            <AlertCircle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              <h3 className="text-sm font-semibold text-red-600 dark:text-red-400">{error.title}</h3>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--rush-on-surface)' }}>
+                {error.detail}
+              </p>
+            </div>
           </div>
+          {lastFile && !isWorking && (
+            <button
+              type="button"
+              data-testid="import-retry-button"
+              onClick={() => {
+                if (pending) {
+                  handleConfirmImport();
+                } else {
+                  inspectUploadedFile(lastFile);
+                }
+              }}
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 border hover:opacity-85"
+              style={{
+                borderColor: 'var(--rush-border)',
+                backgroundColor: 'var(--rush-surface)',
+              }}
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
 

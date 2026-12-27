@@ -580,7 +580,7 @@ export async function inspectRushFileArchive(
   const onProgress = options?.onProgress;
   const signal = options?.signal;
   checkAborted(signal);
-  emitProgress(onProgress, 'READING', 8, 'Opening .rush archive...');
+  emitProgress(onProgress, 'READING', 8, 'Reading file...');
 
   let zip: JSZip;
   try {
@@ -593,7 +593,7 @@ export async function inspectRushFileArchive(
   }
 
   checkAborted(signal);
-  emitProgress(onProgress, 'READING', 18, 'Validating manifest.json...');
+  emitProgress(onProgress, 'READING', 18, 'Validating data...');
   const manifestEntry = zip.file(RUSHFILE_MANIFEST_ENTRY);
   if (!manifestEntry) {
     throw new RushFileError(
@@ -1173,7 +1173,7 @@ export async function applyImportPayloadToCollection(params: {
 }): Promise<{ nextCollection: RushCollection; summary: ImportSummary }> {
   const { existing, payload, strategy, includeCategorization, attachmentCount, onProgress, signal } = params;
   checkAborted(signal);
-  emitProgress(onProgress, 'IMPORTING', 5, 'Merging categories...');
+  emitProgress(onProgress, 'IMPORTING', 5, 'Saving categories...');
 
   const categories = [...existing.categories];
   const decks = [...existing.decks];
@@ -1183,6 +1183,10 @@ export async function applyImportPayloadToCollection(params: {
   const reviewHistory = existing.reviewHistory.map((h) =>
     typeof h.reviewType === 'string' ? { ...h, reviewType: normalizeReviewType(h.reviewType) } : h,
   );
+  const categoryIndexById = new Map<string, number>();
+  for (let i = 0; i < categories.length; i++) categoryIndexById.set(categories[i].id, i);
+  const deckIndexById = new Map<string, number>();
+  for (let i = 0; i < decks.length; i++) deckIndexById.set(decks[i].id, i);
 
   const summary: ImportSummary = {
     decksAdded: 0,
@@ -1263,7 +1267,18 @@ export async function applyImportPayloadToCollection(params: {
       }
     }
 
-    for (const cat of orderedCats) {
+    for (let catIdx = 0; catIdx < orderedCats.length; catIdx++) {
+      const cat = orderedCats[catIdx];
+      if (catIdx > 0 && catIdx % 500 === 0) {
+        checkAborted(signal);
+        emitProgress(
+          onProgress,
+          'IMPORTING',
+          5 + (catIdx / orderedCats.length) * 12,
+          `Saving categories (${catIdx}/${orderedCats.length})...`,
+        );
+        await yieldToMainThread();
+      }
       const cleanName = cat.name.trim();
       if (!cleanName) continue;
       const incomingLevel = normalizeCategoryLevel(cat.level);
@@ -1285,7 +1300,7 @@ export async function applyImportPayloadToCollection(params: {
             ? incomingLevel
             : existingLevel;
         if (cat.updatedAt > existingById.updatedAt || (existingById.level === undefined && cat.level !== undefined)) {
-          const idx = categories.findIndex((c) => c.id === existingById.id);
+          const idx = categoryIndexById.get(existingById.id) ?? -1;
           if (idx >= 0) {
             const updated: CategoryEntity = {
               ...existingById,
@@ -1309,7 +1324,7 @@ export async function applyImportPayloadToCollection(params: {
             indexActiveCategory(updated);
           }
         } else if (cat.isPinned && !existingById.isPinned) {
-          const idx = categories.findIndex((c) => c.id === existingById.id);
+          const idx = categoryIndexById.get(existingById.id) ?? -1;
           if (idx >= 0) {
             const pinnedCat: CategoryEntity = { ...existingById, isPinned: true };
             categories[idx] = pinnedCat;
@@ -1340,7 +1355,7 @@ export async function applyImportPayloadToCollection(params: {
           incomingLevel !== 'GENERAL';
         const needsPinUpgrade = Boolean(cat.isPinned) && !existingByName.isPinned;
         if (needsLevelUpgrade || needsPinUpgrade) {
-          const idx = categories.findIndex((c) => c.id === existingByName.id);
+          const idx = categoryIndexById.get(existingByName.id) ?? -1;
           if (idx >= 0) {
             const upgraded: CategoryEntity = {
               ...existingByName,
@@ -1363,7 +1378,7 @@ export async function applyImportPayloadToCollection(params: {
 
       if (existingById && existingById.deletedAt) {
         if (referencedCatIds.has(cat.id) || cat.updatedAt > existingById.updatedAt) {
-          const idx = categories.findIndex((c) => c.id === existingById.id);
+          const idx = categoryIndexById.get(existingById.id) ?? -1;
           const restored: CategoryEntity = {
             ...existingById,
             name: cleanName,
@@ -1376,8 +1391,12 @@ export async function applyImportPayloadToCollection(params: {
             updatedAt: Math.max(cat.updatedAt, Date.now()),
             deletedAt: null,
           };
-          if (idx >= 0) categories[idx] = restored;
-          else categories.push(restored);
+          if (idx >= 0) {
+            categories[idx] = restored;
+          } else {
+            categoryIndexById.set(restored.id, categories.length);
+            categories.push(restored);
+          }
           byId.set(restored.id, restored);
           indexActiveCategory(restored);
           categoryIdMap.set(cat.id, restored.id);
@@ -1396,6 +1415,7 @@ export async function applyImportPayloadToCollection(params: {
         isPinned: Boolean(cat.isPinned),
         deletedAt: null,
       };
+      categoryIndexById.set(nextCat.id, categories.length);
       categories.push(nextCat);
       byId.set(nextCat.id, nextCat);
       indexActiveCategory(nextCat);
@@ -1439,9 +1459,18 @@ export async function applyImportPayloadToCollection(params: {
   );
 
   checkAborted(signal);
-  emitProgress(onProgress, 'IMPORTING', 18, `Importing ${orderedIncomingDecks.length} deck(s)...`);
+  emitProgress(onProgress, 'IMPORTING', 18, `Processing decks (0/${orderedIncomingDecks.length})...`);
   for (let dIdx = 0; dIdx < orderedIncomingDecks.length; dIdx++) {
-    checkAborted(signal);
+    if (dIdx > 0 && dIdx % 100 === 0) {
+      checkAborted(signal);
+      emitProgress(
+        onProgress,
+        'IMPORTING',
+        18 + (dIdx / orderedIncomingDecks.length) * 14,
+        `Processing decks (${dIdx}/${orderedIncomingDecks.length})...`,
+      );
+      await yieldToMainThread();
+    }
     const incomingDeck = orderedIncomingDecks[dIdx];
     const resolvedParentId = incomingDeck.parentDeckId
       ? deckIdMap.get(incomingDeck.parentDeckId) ??
@@ -1506,7 +1535,7 @@ export async function applyImportPayloadToCollection(params: {
           nextTopicId !== dup.topicCategoryId ||
           nextPinned !== Boolean(dup.isPinned)
         ) {
-          const idx = decks.findIndex((d) => d.id === dup.id);
+          const idx = deckIndexById.get(dup.id) ?? -1;
           if (idx >= 0) {
             const updatedDup: DeckEntity = {
               ...dup,
@@ -1528,7 +1557,7 @@ export async function applyImportPayloadToCollection(params: {
 
     if (dup && strategy === 'MERGE') {
       deckIdMap.set(incomingDeck.id, dup.id);
-      const idx = decks.findIndex((d) => d.id === dup.id);
+      const idx = deckIndexById.get(dup.id) ?? -1;
       if (idx >= 0) {
         const mergedDeck: DeckEntity = {
           ...dup,
@@ -1565,42 +1594,37 @@ export async function applyImportPayloadToCollection(params: {
       isFavorite: false,
       deletedAt: null,
     };
+    deckIndexById.set(nextDeck.id, decks.length);
     decks.push(nextDeck);
     activeDecksById.set(nextDeck.id, nextDeck);
     activeDecksByParentAndTitle.set(makeDeckTitleKey(nextDeck.parentDeckId, nextDeck.title), nextDeck);
     deckIdMap.set(incomingDeck.id, newDeckId);
     summary.decksAdded++;
-
-    if (orderedIncomingDecks.length > 0 && (dIdx + 1) % 25 === 0) {
-      emitProgress(
-        onProgress,
-        'IMPORTING',
-        18 + ((dIdx + 1) / orderedIncomingDecks.length) * 14,
-        `Imported ${dIdx + 1}/${orderedIncomingDecks.length} decks...`,
-      );
-      await yieldToMainThread();
-    }
   }
 
-  // Merge cards
+  // Merge cards using O(1) index maps so 100k+ card imports stay linear
   const cardIdMap = new Map<string, string>();
-  const existingCardKeys = new Set(
-    cards.filter((c) => !c.deletedAt).map((c) => `${c.deckId}::${c.front.trim().toLowerCase()}::${c.back.trim().toLowerCase()}`),
-  );
-  const existingCardIds = new Set(cards.filter((c) => !c.deletedAt).map((c) => c.id));
+  const existingCardKeys = new Set<string>();
+  const cardIndexById = new Map<string, number>();
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    if (c.deletedAt) continue;
+    cardIndexById.set(c.id, i);
+    existingCardKeys.add(`${c.deckId}::${c.front.trim().toLowerCase()}::${c.back.trim().toLowerCase()}`);
+  }
 
   const totalIncomingCards = payload.cards.length;
-  emitProgress(onProgress, 'IMPORTING', 34, `Importing ${totalIncomingCards} card(s)...`);
+  emitProgress(onProgress, 'IMPORTING', 34, `Processing cards (0/${totalIncomingCards})...`);
 
   for (let cIdx = 0; cIdx < totalIncomingCards; cIdx++) {
     const incomingCard = payload.cards[cIdx];
-    if (cIdx > 0 && cIdx % 250 === 0) {
+    if (cIdx > 0 && cIdx % 500 === 0) {
       checkAborted(signal);
       emitProgress(
         onProgress,
         'IMPORTING',
         34 + (cIdx / totalIncomingCards) * 38,
-        `Importing cards (${cIdx}/${totalIncomingCards})...`,
+        `Processing cards (${cIdx}/${totalIncomingCards})...`,
       );
       await yieldToMainThread();
     }
@@ -1608,31 +1632,30 @@ export async function applyImportPayloadToCollection(params: {
     if (!targetDeckId) continue;
 
     const dupKey = `${targetDeckId}::${incomingCard.front.trim().toLowerCase()}::${incomingCard.back.trim().toLowerCase()}`;
-    const isDup = existingCardIds.has(incomingCard.id) || existingCardKeys.has(dupKey);
+    const existingIdx = cardIndexById.get(incomingCard.id);
+    const isDup = existingIdx !== undefined || existingCardKeys.has(dupKey);
 
     if (isDup && strategy !== 'KEEP_BOTH') {
       cardIdMap.set(incomingCard.id, incomingCard.id);
-      if (strategy === 'MERGE') {
-        const idx = cards.findIndex((c) => c.id === incomingCard.id);
-        if (idx >= 0) {
-          cards[idx] = {
-            ...cards[idx],
-            ...incomingCard,
-            id: cards[idx].id,
-            deckId: targetDeckId,
-            categoryId:
-              includeCategorization && incomingCard.categoryId
-                ? categoryIdMap.get(incomingCard.categoryId) ?? cards[idx].categoryId
-                : cards[idx].categoryId,
-            deletedAt: null,
-          };
-        }
+      if (strategy === 'MERGE' && existingIdx !== undefined) {
+        const prevCard = cards[existingIdx];
+        cards[existingIdx] = {
+          ...prevCard,
+          ...incomingCard,
+          id: prevCard.id,
+          deckId: targetDeckId,
+          categoryId:
+            includeCategorization && incomingCard.categoryId
+              ? categoryIdMap.get(incomingCard.categoryId) ?? prevCard.categoryId
+              : prevCard.categoryId,
+          deletedAt: null,
+        };
       }
       summary.cardsSkipped++;
       continue;
     }
 
-    const newCardId = existingCardIds.has(incomingCard.id) ? createUuid() : incomingCard.id;
+    const newCardId = existingIdx !== undefined ? createUuid() : incomingCard.id;
     const nextCard: CardEntity = {
       ...incomingCard,
       id: newCardId,
@@ -1643,8 +1666,8 @@ export async function applyImportPayloadToCollection(params: {
           : null,
       deletedAt: null,
     };
+    cardIndexById.set(newCardId, cards.length);
     cards.push(nextCard);
-    existingCardIds.add(newCardId);
     existingCardKeys.add(dupKey);
     cardIdMap.set(incomingCard.id, newCardId);
     summary.cardsAdded++;
@@ -1803,7 +1826,8 @@ export async function applyImportPayloadToCollection(params: {
   }
   const nowImportMs = Date.now();
   for (const deckId of uncategorizedImportedIds) {
-    const deck = decks.find((d) => d.id === deckId);
+    const idx = deckIndexById.get(deckId);
+    const deck = idx !== undefined ? decks[idx] : undefined;
     if (!deck) continue;
     mergedCatRecords[deckId] = {
       deckId,
@@ -1845,7 +1869,7 @@ export async function applyImportPayloadToCollection(params: {
   };
 
   checkAborted(signal);
-  emitProgress(onProgress, 'FINALIZING', 92, 'Reconciling hierarchy and categories...');
+  emitProgress(onProgress, 'FINALIZING', 92, 'Finalizing import...');
   const syncedCollection = syncDetectedCategoriesIntoCollection(preReconciledCollection);
 
   emitProgress(onProgress, 'COMPLETED', 100, 'Import complete.');

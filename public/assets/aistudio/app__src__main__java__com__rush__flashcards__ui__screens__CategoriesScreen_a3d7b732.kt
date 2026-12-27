@@ -9,9 +9,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DriveFileMove
@@ -57,6 +60,7 @@ fun CategoriesScreen(
     onCreateCategoryWithLevel: ((String, String?, CategoryLevel) -> Unit)? = null,
     onRenameCategory: (String, String) -> Unit,
     onDeleteCategory: (CategoryEntity) -> Unit,
+    onDeleteCategoriesBatch: (List<String>) -> Unit = {},
     onOpenDeck: (String) -> Unit,
     onStudyDeck: (String) -> Unit,
     onToggleFavorite: (String, Boolean) -> Unit,
@@ -78,6 +82,9 @@ fun CategoriesScreen(
     var selectedSection by remember { mutableStateOf(CategoriesSectionTab.PROGRAMS) }
     var selectedDeckIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
+    var isCategorySelectionMode by remember { mutableStateOf(false) }
+    var selectedCategoryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkDeleteCategoriesDialog by remember { mutableStateOf(false) }
     val categoriesById = remember(categories) { categories.associateBy { it.id } }
 
     val categoryComparator = remember {
@@ -89,6 +96,20 @@ fun CategoriesScreen(
     LaunchedEffect(isMoveModeActive, selectedCategoryId) {
         if (isMoveModeActive || selectedCategoryId == null) {
             selectedDeckIds = emptySet()
+        }
+        if (isMoveModeActive || selectedCategoryId != null) {
+            isCategorySelectionMode = false
+            selectedCategoryIds = emptySet()
+        }
+    }
+
+    LaunchedEffect(categories) {
+        if (selectedCategoryIds.isNotEmpty()) {
+            val activeIds = categories.map { it.id }.toSet()
+            val pruned = selectedCategoryIds.filterTo(LinkedHashSet()) { it in activeIds }
+            if (pruned.size != selectedCategoryIds.size) {
+                selectedCategoryIds = pruned
+            }
         }
     }
 
@@ -164,6 +185,25 @@ fun CategoriesScreen(
                 .thenBy { it.deck.title.lowercase() }
         )
     }
+    val visibleSectionCategoryIds = remember(selectedSection, programCategories, courseCategories, groupedTopics) {
+        when (selectedSection) {
+            CategoriesSectionTab.PROGRAMS -> programCategories.map { it.id }
+            CategoriesSectionTab.COURSES -> courseCategories.map { it.id }
+            CategoriesSectionTab.TOPICS -> groupedTopics.flatMap { group -> group.third.map { it.id } }
+        }
+    }
+    val allVisibleCategoriesSelected = visibleSectionCategoryIds.isNotEmpty() &&
+        visibleSectionCategoryIds.all { it in selectedCategoryIds }
+    val isCatSelectionBarActive = !isMoveModeActive && selectedCategoryId == null && isCategorySelectionMode
+
+    fun toggleCategorySelection(categoryId: String) {
+        selectedCategoryIds = if (categoryId in selectedCategoryIds) {
+            selectedCategoryIds - categoryId
+        } else {
+            selectedCategoryIds + categoryId
+        }
+    }
+
     val isDeckSelectionMode = !isMoveModeActive && selectedCategoryId != null && selectedDeckIds.isNotEmpty()
     val catDeckRows = remember(sortedCategoryDecks) { sortedCategoryDecks.chunked(2) }
 
@@ -172,7 +212,7 @@ fun CategoriesScreen(
         contentColor = MaterialTheme.colorScheme.onBackground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
-            if (!isMoveModeActive) {
+            if (!isMoveModeActive && !isCatSelectionBarActive) {
                 FloatingActionButton(
                     onClick = { showCreate = true }
                 ) {
@@ -182,6 +222,64 @@ fun CategoriesScreen(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (isCatSelectionBarActive) {
+                Surface(
+                    tonalElevation = 3.dp,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                isCategorySelectionMode = false
+                                selectedCategoryIds = emptySet()
+                            }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel Category Selection")
+                            }
+                            Text(
+                                "${selectedCategoryIds.size} selected",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = {
+                                    selectedCategoryIds = if (allVisibleCategoriesSelected) {
+                                        selectedCategoryIds - visibleSectionCategoryIds.toSet()
+                                    } else {
+                                        selectedCategoryIds + visibleSectionCategoryIds
+                                    }
+                                },
+                                enabled = visibleSectionCategoryIds.isNotEmpty()
+                            ) {
+                                Text(if (allVisibleCategoriesSelected) "Deselect All" else "Select All")
+                            }
+                            IconButton(
+                                onClick = { showBulkDeleteCategoriesDialog = true },
+                                enabled = selectedCategoryIds.isNotEmpty()
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = "Delete Selected Categories",
+                                    tint = if (selectedCategoryIds.isNotEmpty()) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if (isDeckSelectionMode) {
                 Surface(
                     tonalElevation = 3.dp,
@@ -391,6 +489,27 @@ fun CategoriesScreen(
                                     onClick = { selectedSection = CategoriesSectionTab.TOPICS },
                                     label = { Text("Topics ($totalTopicsCount)") }
                                 )
+                                if (!isMoveModeActive && categories.isNotEmpty()) {
+                                    FilterChip(
+                                        selected = isCategorySelectionMode,
+                                        onClick = {
+                                            if (isCategorySelectionMode) {
+                                                isCategorySelectionMode = false
+                                                selectedCategoryIds = emptySet()
+                                            } else {
+                                                isCategorySelectionMode = true
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Rounded.Checklist,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        label = { Text(if (isCategorySelectionMode) "Done" else "Select") }
+                                    )
+                                }
                             }
                         }
                     }
@@ -408,12 +527,27 @@ fun CategoriesScreen(
                                 items(programCategories, key = { it.id }) { cat ->
                                     val deckCount = deckCountsByCategory[cat.id] ?: 0
                                     val subtitle = if (deckCount > 0) "Program • $deckCount deck(s)" else "Program"
+                                    val isSelected = cat.id in selectedCategoryIds
                                     CategoryRowCard(
                                         cat = cat,
                                         subtitle = subtitle,
                                         isMoveModeActive = isMoveModeActive,
+                                        isSelectionMode = isCatSelectionBarActive,
+                                        isSelected = isSelected,
                                         isMenuOpen = menuCategoryId == cat.id,
-                                        onClick = { onSelectCategory(cat.id) },
+                                        onClick = {
+                                            if (isCatSelectionBarActive) {
+                                                toggleCategorySelection(cat.id)
+                                            } else {
+                                                onSelectCategory(cat.id)
+                                            }
+                                        },
+                                        onLongClick = if (isMoveModeActive) null else {
+                                            {
+                                                isCategorySelectionMode = true
+                                                toggleCategorySelection(cat.id)
+                                            }
+                                        },
                                         onOpenMenu = { menuCategoryId = cat.id },
                                         onDismissMenu = { menuCategoryId = null },
                                         onTogglePin = onTogglePinCategory?.let { h -> { h(cat.id, cat.isPinned) } },
@@ -437,12 +571,27 @@ fun CategoriesScreen(
                                     val parentName = cat.parentCategoryId?.let { categoriesById[it]?.name }
                                     val deckCount = deckCountsByCategory[cat.id] ?: 0
                                     val baseSub = if (!parentName.isNullOrBlank()) "Course • Under $parentName" else "Course"
+                                    val isSelected = cat.id in selectedCategoryIds
                                     CategoryRowCard(
                                         cat = cat,
                                         subtitle = if (deckCount > 0) "$baseSub • $deckCount deck(s)" else baseSub,
                                         isMoveModeActive = isMoveModeActive,
+                                        isSelectionMode = isCatSelectionBarActive,
+                                        isSelected = isSelected,
                                         isMenuOpen = menuCategoryId == cat.id,
-                                        onClick = { onSelectCategory(cat.id) },
+                                        onClick = {
+                                            if (isCatSelectionBarActive) {
+                                                toggleCategorySelection(cat.id)
+                                            } else {
+                                                onSelectCategory(cat.id)
+                                            }
+                                        },
+                                        onLongClick = if (isMoveModeActive) null else {
+                                            {
+                                                isCategorySelectionMode = true
+                                                toggleCategorySelection(cat.id)
+                                            }
+                                        },
                                         onOpenMenu = { menuCategoryId = cat.id },
                                         onDismissMenu = { menuCategoryId = null },
                                         onTogglePin = onTogglePinCategory?.let { h -> { h(cat.id, cat.isPinned) } },
@@ -503,12 +652,27 @@ fun CategoriesScreen(
                                             "Topic • Unassigned"
                                         }
                                         val subtitle = if (deckCount > 0) "$baseSub • $deckCount deck(s)" else baseSub
+                                        val isSelected = cat.id in selectedCategoryIds
                                         CategoryRowCard(
                                             cat = cat,
                                             subtitle = subtitle,
                                             isMoveModeActive = isMoveModeActive,
+                                            isSelectionMode = isCatSelectionBarActive,
+                                            isSelected = isSelected,
                                             isMenuOpen = menuCategoryId == cat.id,
-                                            onClick = { onSelectCategory(cat.id) },
+                                            onClick = {
+                                                if (isCatSelectionBarActive) {
+                                                    toggleCategorySelection(cat.id)
+                                                } else {
+                                                    onSelectCategory(cat.id)
+                                                }
+                                            },
+                                            onLongClick = if (isMoveModeActive) null else {
+                                                {
+                                                    isCategorySelectionMode = true
+                                                    toggleCategorySelection(cat.id)
+                                                }
+                                            },
                                             onOpenMenu = { menuCategoryId = cat.id },
                                             onDismissMenu = { menuCategoryId = null },
                                             onTogglePin = onTogglePinCategory?.let { h -> { h(cat.id, cat.isPinned) } },
@@ -569,6 +733,71 @@ fun CategoriesScreen(
                 TextButton(onClick = { onRenameCategory(target.id, newName); renameTarget = null }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showBulkDeleteCategoriesDialog && selectedCategoryIds.isNotEmpty()) {
+        val selectedCount = selectedCategoryIds.size
+        val affectedDeckEstimate = selectedCategoryIds.sumOf { deckCountsByCategory[it] ?: 0 }
+        val survivingChildCount = remember(categories, selectedCategoryIds) {
+            categories.count {
+                it.deletedAt == null &&
+                    it.id !in selectedCategoryIds &&
+                    it.parentCategoryId != null &&
+                    it.parentCategoryId in selectedCategoryIds
+            }
+        }
+        RushDialog(
+            onDismissRequest = { showBulkDeleteCategoriesDialog = false },
+            title = {
+                Text(
+                    if (selectedCount == 1) "Delete 1 Category?" else "Delete $selectedCount Categories?"
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (selectedCount == 1) {
+                            "Move the selected category to Trash? You can restore it anytime with the undo arrow or Trash."
+                        } else {
+                            "Move $selectedCount selected categories to Trash? You can restore them together with the undo arrow or Trash."
+                        }
+                    )
+                    Text(
+                        text = if (affectedDeckEstimate > 0) {
+                            "All associated decks, flashcards, and review history will be kept intact."
+                        } else {
+                            "Your decks, flashcards, and review history will not be deleted."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (survivingChildCount > 0) {
+                        Text(
+                            text = "$survivingChildCount unselected child category(ies) will be preserved and moved up to the nearest surviving parent.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toDelete = selectedCategoryIds.toList()
+                        showBulkDeleteCategoriesDialog = false
+                        isCategorySelectionMode = false
+                        selectedCategoryIds = emptySet()
+                        onDeleteCategoriesBatch(toDelete)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteCategoriesDialog = false }) { Text("Cancel") }
+            }
         )
     }
 
@@ -646,8 +875,11 @@ private fun CategoryRowCard(
     cat: CategoryEntity,
     subtitle: String,
     isMoveModeActive: Boolean,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     isMenuOpen: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     onOpenMenu: () -> Unit,
     onDismissMenu: () -> Unit,
     onTogglePin: (() -> Unit)?,
@@ -655,28 +887,52 @@ private fun CategoryRowCard(
     onDelete: () -> Unit
 ) {
     val cardShape = RoundedCornerShape(18.dp)
+    val selectedBorderColor = MaterialTheme.colorScheme.primary
     RushModernCard(
         shape = cardShape,
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
+            .then(
+                if (isSelectionMode && isSelected) {
+                    Modifier.border(BorderStroke(1.5.dp, selectedBorderColor), cardShape)
+                } else {
+                    Modifier
+                }
+            )
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = { if (!isMoveModeActive) onOpenMenu() }
+                onLongClick = {
+                    if (!isMoveModeActive) {
+                        if (onLongClick != null) {
+                            onLongClick()
+                        } else {
+                            onOpenMenu()
+                        }
+                    }
+                }
             )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp)
+                .padding(start = if (isSelectionMode) 8.dp else 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp)
                 .fillMaxWidth()
         ) {
-            Icon(
-                imageVector = if (cat.isPinned) Icons.Rounded.PushPin else Icons.Rounded.Folder,
-                contentDescription = if (cat.isPinned) "Pinned Category" else null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.width(12.dp))
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onClick() }
+                )
+                Spacer(Modifier.width(4.dp))
+            } else {
+                Icon(
+                    imageVector = if (cat.isPinned) Icons.Rounded.PushPin else Icons.Rounded.Folder,
+                    contentDescription = if (cat.isPinned) "Pinned Category" else null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(12.dp))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     cat.name,
@@ -690,7 +946,7 @@ private fun CategoryRowCard(
                     color = if (cat.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (!isMoveModeActive) {
+            if (!isMoveModeActive && !isSelectionMode) {
                 if (onTogglePin != null) {
                     IconButton(onClick = onTogglePin) {
                         Icon(

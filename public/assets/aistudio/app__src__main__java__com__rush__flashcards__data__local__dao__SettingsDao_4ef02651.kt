@@ -6,14 +6,24 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SettingsDao {
-    @Query("SELECT * FROM app_settings")
+    // Never load legacy oversized categorization blobs into CursorWindow during startup settings reads.
+    @Query("SELECT * FROM app_settings WHERE key != 'rush_hierarchy_categorization_v1'")
     fun observeAll(): Flow<List<AppSettingsEntity>>
 
-    @Query("SELECT * FROM app_settings")
+    @Query("SELECT * FROM app_settings WHERE key != 'rush_hierarchy_categorization_v1'")
     suspend fun getAllOnce(): List<AppSettingsEntity>
 
     @Query("SELECT value FROM app_settings WHERE key = :key")
     suspend fun getValue(key: String): String?
+
+    @Query("SELECT LENGTH(value) FROM app_settings WHERE key = :key")
+    suspend fun getValueLength(key: String): Int?
+
+    @Query("SELECT SUBSTR(value, :startOneBased, :length) FROM app_settings WHERE key = :key")
+    suspend fun getValueSlice(key: String, startOneBased: Int, length: Int): String?
+
+    @Query("DELETE FROM app_settings WHERE key = :key")
+    suspend fun deleteByKey(key: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun set(setting: AppSettingsEntity)

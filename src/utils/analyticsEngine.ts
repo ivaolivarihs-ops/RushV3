@@ -1,6 +1,8 @@
 import {
   HIERARCHY_LEVEL_LABELS,
+  normalizeCategoryLevel,
   type CardEntity,
+  type CategoryEntity,
   type DeckCategorizationRecord,
   type DeckEntity,
   type HierarchicalCategorizationMetadata,
@@ -720,6 +722,61 @@ export function buildCollectionAnalyticsReport(
   };
 
   const rootMap = new Map<string, MutableTreeNode>();
+  const findExistingChildByLevelAndLabel = (
+    map: Map<string, MutableTreeNode>,
+    lvl: HierarchyLevel,
+    labelLower: string,
+  ): MutableTreeNode | undefined => {
+    for (const candidate of map.values()) {
+      if (candidate.level === lvl && candidate.label.trim().toLowerCase() === labelLower) {
+        return candidate;
+      }
+    }
+    return undefined;
+  };
+
+  interface ChainStep {
+    id: string;
+    label: string;
+    level: HierarchyLevel;
+    deckId: string | null;
+    categoryId: string | null;
+  }
+
+  const resolveCategoryAncestors = (
+    catId: string | null | undefined,
+  ): {
+    program: CategoryEntity | null;
+    course: CategoryEntity | null;
+    topic: CategoryEntity | null;
+  } => {
+    let program: CategoryEntity | null = null;
+    let course: CategoryEntity | null = null;
+    let topic: CategoryEntity | null = null;
+    let curId = catId ?? null;
+    const seen = new Set<string>();
+    while (curId && !seen.has(curId)) {
+      seen.add(curId);
+      const cat = categoriesById.get(curId);
+      if (!cat) break;
+      const lvl = normalizeCategoryLevel(cat.level);
+      if (lvl === 'PROGRAM' && !program) program = cat;
+      else if (lvl === 'COURSE' && !course) course = cat;
+      else if ((lvl === 'TOPIC' || lvl === 'GENERAL') && !topic) topic = cat;
+      curId = cat.parentCategoryId ?? null;
+    }
+    return { program, course, topic };
+  };
+
+  const makeCategoryStep = (cat: CategoryEntity, lvl: HierarchyLevel): ChainStep => ({
+    id: `cat:${cat.id}`,
+    label: cat.name.trim(),
+    level: lvl,
+    deckId: null,
+    categoryId: cat.id,
+  });
+
+  const orphanDeckChains: Array<{ steps: ChainStep[]; deckDescendantIds: string[] }> = [];
 
   for (const deck of activeDecks) {
     const rec = categorizationMetadata.records[deck.id];
@@ -731,61 +788,100 @@ export function buildCollectionAnalyticsReport(
     ) {
       continue;
     }
-    const chainRefs: Array<{
-      id: string;
-      label: string;
-      level: HierarchyLevel;
-      deckId: string | null;
-      categoryId: string | null;
-    }> = [];
 
-    const pushRef = (ref: HierarchyNodeRef | null | undefined, matchLevel: HierarchyLevel) => {
-      if (!ref || !ref.label.trim()) return;
-      const isSelfDeck = rec?.assignedLevel === matchLevel && ref.id === `deck:${deck.id}`;
-      const explicitCatId = ref.id.startsWith('category:')
-        ? ref.id.slice(9)
-        : ref.id.startsWith('cat:')
-          ? ref.id.slice(4)
-          : null;
+    const extractExplicitCatId = (ref: HierarchyNodeRef | null | undefined): string | null => {
+      if (!ref) return null;
+      if (ref.id.startsWith('category:')) return ref.id.slice(9);
+      if (ref.id.startsWith('cat:')) return ref.id.slice(4);
+      return null;
+    };
+
+    const makeStepFromRef = (
+      ref: HierarchyNodeRef | null | undefined,
+      matchLevel: HierarchyLevel,
+    ): ChainStep | null => {
+      if (!ref || !ref.label.trim()) return null;
+      const isSelfDeck = rec.assignedLevel === matchLevel && ref.id === `deck:${deck.id}`;
+      const explicitCatId = extractExplicitCatId(ref);
       const catLevel = mapHierarchyToCategoryLevel(matchLevel);
       const matchedCategory =
         (explicitCatId ? categoriesById.get(explicitCatId) : null) ??
         (catLevel ? categoryByLevelAndName.get(`${catLevel}::${ref.label.trim().toLowerCase()}`) : null) ??
         null;
       const resolvedCatId = matchedCategory?.id ?? explicitCatId;
-      // Avoid duplicating identical adjacent label
-      if (chainRefs.length > 0 && chainRefs[chainRefs.length - 1].id === ref.id) {
-        if (isSelfDeck) chainRefs[chainRefs.length - 1].deckId = deck.id;
-        if (resolvedCatId && !chainRefs[chainRefs.length - 1].categoryId) {
-          chainRefs[chainRefs.length - 1].categoryId = resolvedCatId;
-        }
-        return;
-      }
-      chainRefs.push({
+      return {
         id: ref.id,
         label: ref.label.trim(),
         level: matchLevel,
         deckId: isSelfDeck ? deck.id : ref.id.startsWith('deck:') ? ref.id.slice(5) : null,
         categoryId: resolvedCatId,
-      });
+      };
     };
 
-    pushRef(rec?.program, 'PROGRAM');
-    pushRef(rec?.course, 'COURSE');
-    pushRef(rec?.majorTopic, 'MAJOR_TOPIC');
-    pushRef(rec?.subtopic, 'SUBTOPIC');
-    pushRef(rec?.specificLearningArea, 'SPECIFIC_LEARNING_AREA');
+    let programStep = makeStepFromRef(rec.program, 'PROGRAM');
+    let courseStep = makeStepFromRef(rec.course, 'COURSE');
+    const majorTopicStep = makeStepFromRef(rec.majorTopic, 'MAJOR_TOPIC');
+    const subtopicStep = makeStepFromRef(rec.subtopic, 'SUBTOPIC');
+    const specificStep = makeStepFromRef(rec.specificLearningArea, 'SPECIFIC_LEARNING_AREA');
+
+    // Backfill missing Program/Course ancestors from deck category IDs & CategoryEntity.parentCategoryId
+    if (!programStep || !courseStep) {
+      const candidateCatIds = [
+        deck.topicCategoryId,
+        deck.courseCategoryId,
+        deck.programCategoryId,
+        deck.categoryId,
+        majorTopicStep?.categoryId,
+        courseStep?.categoryId,
+        programStep?.categoryId,
+      ];
+      for (const cid of candidateCatIds) {
+        if (!cid) continue;
+        const ancestors = resolveCategoryAncestors(cid);
+        if (!programStep && ancestors.program && ancestors.program.name.trim()) {
+          programStep = makeCategoryStep(ancestors.program, 'PROGRAM');
+        }
+        if (!courseStep && ancestors.course && ancestors.course.name.trim()) {
+          courseStep = makeCategoryStep(ancestors.course, 'COURSE');
+        }
+        if (programStep && courseStep) break;
+      }
+    }
+
+    const chainRefs: ChainStep[] = [];
+    for (const candidate of [programStep, courseStep, majorTopicStep, subtopicStep, specificStep]) {
+      if (!candidate || !candidate.label) continue;
+      if (chainRefs.length > 0 && chainRefs[chainRefs.length - 1].id === candidate.id) {
+        if (candidate.deckId && !chainRefs[chainRefs.length - 1].deckId) {
+          chainRefs[chainRefs.length - 1].deckId = candidate.deckId;
+        }
+        if (candidate.categoryId && !chainRefs[chainRefs.length - 1].categoryId) {
+          chainRefs[chainRefs.length - 1].categoryId = candidate.categoryId;
+        }
+        continue;
+      }
+      chainRefs.push(candidate);
+    }
 
     if (chainRefs.length === 0) {
       continue;
     }
 
     const deckDescendantIds = collectDescendantDeckIds(deck.id, activeDecks);
+
+    // Strictly prevent non-Program items (Courses, Major Topics, Subtopics) from entering rootMap
+    if (chainRefs[0].level !== 'PROGRAM') {
+      orphanDeckChains.push({ steps: chainRefs, deckDescendantIds });
+      continue;
+    }
+
     let currentChildren = rootMap;
     for (let i = 0; i < chainRefs.length; i++) {
       const step = chainRefs[i];
       const nodeKey = `${step.level}::${step.id}`;
-      let node = currentChildren.get(nodeKey);
+      let node =
+        currentChildren.get(nodeKey) ??
+        findExistingChildByLevelAndLabel(currentChildren, step.level, step.label.toLowerCase());
       if (!node) {
         node = {
           id: nodeKey,
@@ -808,20 +904,9 @@ export function buildCollectionAnalyticsReport(
     }
   }
 
-  // Also surface user-created categories that have 0 decks yet so "+ Create Category" appears immediately
+  // Also surface user-created categories that have 0 decks yet so "+ Create Category" appears immediately,
+  // while keeping ONLY Program categories at the top level of Categorical Learning Progress.
   const userCategories = activeCategories.filter((c) => !c.id.startsWith('auto-cat:'));
-  const findExistingChildByLevelAndLabel = (
-    map: Map<string, MutableTreeNode>,
-    lvl: HierarchyLevel,
-    labelLower: string,
-  ): MutableTreeNode | undefined => {
-    for (const candidate of map.values()) {
-      if (candidate.level === lvl && candidate.label.trim().toLowerCase() === labelLower) {
-        return candidate;
-      }
-    }
-    return undefined;
-  };
   const catDepth = (c: (typeof userCategories)[number]): number => {
     let d = 0;
     let cur = c.parentCategoryId;
@@ -834,6 +919,17 @@ export function buildCollectionAnalyticsReport(
     return d;
   };
   const categoryNodeById = new Map<string, MutableTreeNode>();
+  // Pre-seed categoryNodeById with any existing tree nodes already created from deck records
+  const indexCategoryNodes = (map: Map<string, MutableTreeNode>) => {
+    for (const node of map.values()) {
+      if (node.categoryId && !categoryNodeById.has(node.categoryId)) {
+        categoryNodeById.set(node.categoryId, node);
+      }
+      indexCategoryNodes(node.children);
+    }
+  };
+  indexCategoryNodes(rootMap);
+
   for (const cat of [...userCategories].sort((a, b) => catDepth(a) - catDepth(b))) {
     const cleanName = cat.name.trim();
     if (!cleanName) continue;
@@ -853,6 +949,10 @@ export function buildCollectionAnalyticsReport(
               ? 'SUBTOPIC'
               : 'SPECIFIC_LEARNING_AREA';
     const parentNode = cat.parentCategoryId ? categoryNodeById.get(cat.parentCategoryId) : undefined;
+    // Never insert non-Program categories into rootMap; only attach them under an existing parent node
+    if (!parentNode && catLevel !== 'PROGRAM') {
+      continue;
+    }
     const targetMap = parentNode ? parentNode.children : rootMap;
     const existing = findExistingChildByLevelAndLabel(targetMap, catLevel, cleanName.toLowerCase());
     if (existing) {
@@ -872,6 +972,64 @@ export function buildCollectionAnalyticsReport(
     };
     targetMap.set(nodeKey, createdNode);
     categoryNodeById.set(cat.id, createdNode);
+  }
+
+  // Re-attach any orphan Course/Major Topic deck chains into existing nested Program subtrees
+  // when a matching (level, normalizedName) node exists (preventing both top-level leakage & duplication).
+  if (orphanDeckChains.length > 0 && rootMap.size > 0) {
+    const nestedByLevelAndLabel = new Map<string, MutableTreeNode[]>();
+    const collectNested = (
+      map: Map<string, MutableTreeNode>,
+      ancestors: MutableTreeNode[],
+    ) => {
+      for (const node of map.values()) {
+        if (ancestors.length > 0) {
+          const key = `${node.level}::${node.label.trim().toLowerCase()}`;
+          if (!nestedByLevelAndLabel.has(key)) {
+            nestedByLevelAndLabel.set(key, [...ancestors, node]);
+          }
+        }
+        collectNested(node.children, [...ancestors, node]);
+      }
+    };
+    collectNested(rootMap, []);
+
+    for (const orphan of orphanDeckChains) {
+      const first = orphan.steps[0];
+      const matchedPath = nestedByLevelAndLabel.get(
+        `${first.level}::${first.label.toLowerCase()}`,
+      );
+      if (!matchedPath) continue;
+      for (const ancestorNode of matchedPath) {
+        for (const did of orphan.deckDescendantIds) {
+          ancestorNode.deckIdSet.add(did);
+        }
+      }
+      let currentChildren = matchedPath[matchedPath.length - 1].children;
+      for (let i = 1; i < orphan.steps.length; i++) {
+        const step = orphan.steps[i];
+        const nodeKey = `${step.level}::${step.id}`;
+        let node =
+          currentChildren.get(nodeKey) ??
+          findExistingChildByLevelAndLabel(currentChildren, step.level, step.label.toLowerCase());
+        if (!node) {
+          node = {
+            id: nodeKey,
+            label: step.label,
+            level: step.level,
+            deckId: step.deckId,
+            categoryId: step.categoryId,
+            deckIdSet: new Set<string>(),
+            children: new Map<string, MutableTreeNode>(),
+          };
+          currentChildren.set(nodeKey, node);
+        }
+        for (const did of orphan.deckDescendantIds) {
+          node.deckIdSet.add(did);
+        }
+        currentChildren = node.children;
+      }
+    }
   }
 
   const historyByDeck = new Map<string, ReviewHistoryEntity[]>();
@@ -929,7 +1087,10 @@ export function buildCollectionAnalyticsReport(
     return ids;
   };
 
-  const rootIds = registerIndex(rootMap, []);
+  // Guarantee ONLY Program nodes appear at the top level of Categorical Learning Progress
+  const rootIds = registerIndex(rootMap, []).filter(
+    (id) => entriesById.get(id)?.level === 'PROGRAM',
+  );
   const hierarchyIndex: LazyHierarchyIndex = {
     entriesById,
     rootIds,

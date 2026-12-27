@@ -454,10 +454,28 @@ object HierarchyCategorizer {
                 return@forEach
             }
 
-            val expectedStructuralLevel = if (parentLevel == null) {
-                HierarchyLevel.PROGRAM
-            } else {
-                nextLevelDown(parentLevel)
+            // Resolve explicit non-auto user category hierarchy on root decks so assigning a deck
+            // to a Major Topic or Course category never promotes the deck title into a top-level Program.
+            val explicitTopicCat = deck.topicCategoryId
+                ?.takeIf { !it.startsWith("auto-cat-") }
+                ?.let { categoriesById[it] }
+                ?.takeIf { it.deletedAt == null && it.name.isNotBlank() }
+            val explicitCourseCat = deck.courseCategoryId
+                ?.takeIf { !it.startsWith("auto-cat-") }
+                ?.let { categoriesById[it] }
+                ?.takeIf { it.deletedAt == null && it.name.isNotBlank() }
+            val explicitProgCat = deck.programCategoryId
+                ?.takeIf { !it.startsWith("auto-cat-") }
+                ?.let { categoriesById[it] }
+                ?.takeIf { it.deletedAt == null && it.name.isNotBlank() }
+            val hasExplicitUserCategoryAnchor =
+                deck.parentDeckId == null && (explicitTopicCat != null || explicitCourseCat != null || explicitProgCat != null)
+
+            val expectedStructuralLevel = when {
+                parentLevel != null -> nextLevelDown(parentLevel)
+                explicitTopicCat != null -> HierarchyLevel.MAJOR_TOPIC
+                explicitCourseCat != null -> HierarchyLevel.COURSE
+                else -> HierarchyLevel.PROGRAM
             }
             val isConfirmedAndAligned =
                 !isLegacySchema &&
@@ -465,8 +483,31 @@ object HierarchyCategorizer {
                     prev.source == SOURCE_CONFIRMED &&
                     !parentChanged &&
                     getAssignedLevel(prev) == expectedStructuralLevel
+            val preserveExistingNonProgram =
+                deck.parentDeckId == null &&
+                    !isLegacySchema &&
+                    !parentChanged &&
+                    prev != null &&
+                    !hasExplicitUserCategoryAnchor &&
+                    getAssignedLevel(prev)?.let { it != HierarchyLevel.PROGRAM } == true &&
+                    prev.hierarchy.isNotEmpty()
 
             if (isManual && prev != null) {
+                val assigned = getAssignedLevel(prev) ?: expectedStructuralLevel
+                val mergedHierarchy = buildHierarchyMap(
+                    deck = deck,
+                    assignedLevel = assigned,
+                    parentRecord = parentRecord,
+                    categoriesById = categoriesById,
+                    explicitHierarchy = prev.hierarchy,
+                    preserveManualAncestors = true
+                )
+                resolvedRecords[deck.id] = prev.copy(
+                    assignedLevel = assigned.key,
+                    parentDeckId = deck.parentDeckId,
+                    hierarchy = mergedHierarchy
+                )
+            } else if (preserveExistingNonProgram && prev != null) {
                 val assigned = getAssignedLevel(prev) ?: expectedStructuralLevel
                 val mergedHierarchy = buildHierarchyMap(
                     deck = deck,
@@ -488,7 +529,7 @@ object HierarchyCategorizer {
                     parentRecord = parentRecord,
                     categoriesById = categoriesById,
                     explicitHierarchy = emptyMap(),
-                    preserveManualAncestors = false
+                    preserveManualAncestors = hasExplicitUserCategoryAnchor
                 )
                 resolvedRecords[deck.id] = prev.copy(
                     assignedLevel = expectedStructuralLevel.key,
@@ -496,14 +537,22 @@ object HierarchyCategorizer {
                     hierarchy = mergedHierarchy
                 )
             } else {
-                val (assigned, confidence, reason) = inferStructuralLevel(parentLevel)
+                val (assigned, confidence, reason) = if (hasExplicitUserCategoryAnchor && parentLevel == null) {
+                    Triple(
+                        expectedStructuralLevel,
+                        1.0,
+                        "Categorized via explicit ${expectedStructuralLevel.label} category"
+                    )
+                } else {
+                    inferStructuralLevel(parentLevel)
+                }
                 val hierarchyMap = buildHierarchyMap(
                     deck = deck,
                     assignedLevel = assigned,
                     parentRecord = parentRecord,
                     categoriesById = categoriesById,
                     explicitHierarchy = emptyMap(),
-                    preserveManualAncestors = false
+                    preserveManualAncestors = hasExplicitUserCategoryAnchor
                 )
                 val autoConfirm = hasValidCat && hierarchyMap.isNotEmpty()
                 resolvedRecords[deck.id] = DeckCategorizationRecordDto(
@@ -546,10 +595,35 @@ object HierarchyCategorizer {
             }
         }
 
-        // 2. For manual overrides (or decks without parent deck at higher tiers), allow Room ancestor categories strictly above assignedLevel
+        // Resolve full category ancestor chain (walking parentCategoryId when only topicCategoryId or courseCategoryId is set)
+        var resolvedProgCat = deck.programCategoryId?.takeIf { !it.startsWith("auto-cat-") }?.let { categoriesById[it] }
+        var resolvedCourseCat = deck.courseCategoryId?.takeIf { !it.startsWith("auto-cat-") }?.let { categoriesById[it] }
+        var resolvedTopicCat = deck.topicCategoryId?.takeIf { !it.startsWith("auto-cat-") }?.let { categoriesById[it] }
+        if (resolvedTopicCat != null) {
+            var cursor = resolvedTopicCat.parentCategoryId?.let { categoriesById[it] }
+            val seen = HashSet<String>()
+            while (cursor != null && seen.add(cursor.id)) {
+                if (cursor.level == CategoryLevel.COURSE && resolvedCourseCat == null) resolvedCourseCat = cursor
+                else if (cursor.level == CategoryLevel.PROGRAM && resolvedProgCat == null) resolvedProgCat = cursor
+                cursor = cursor.parentCategoryId?.let { categoriesById[it] }
+            }
+        }
+        if (resolvedCourseCat != null && resolvedProgCat == null) {
+            var cursor = resolvedCourseCat.parentCategoryId?.let { categoriesById[it] }
+            val seen = HashSet<String>()
+            while (cursor != null && seen.add(cursor.id)) {
+                if (cursor.level == CategoryLevel.PROGRAM) {
+                    resolvedProgCat = cursor
+                    break
+                }
+                cursor = cursor.parentCategoryId?.let { categoriesById[it] }
+            }
+        }
+
+        // 2. For manual overrides or explicit user-category anchors, populate Room category nodes up to assignedLevel
         if (preserveManualAncestors) {
-            deck.programCategoryId?.let { categoriesById[it] }?.let { prog ->
-                if (HierarchyLevel.PROGRAM.depthOrder < assignedLevel.depthOrder && HierarchyLevel.PROGRAM.key !in map) {
+            resolvedProgCat?.let { prog ->
+                if (HierarchyLevel.PROGRAM.depthOrder <= assignedLevel.depthOrder && HierarchyLevel.PROGRAM.key !in map) {
                     map[HierarchyLevel.PROGRAM.key] = HierarchyNodeRefDto(
                         id = slugId(HierarchyLevel.PROGRAM, prog.name),
                         level = HierarchyLevel.PROGRAM.key,
@@ -558,8 +632,8 @@ object HierarchyCategorizer {
                     )
                 }
             }
-            deck.courseCategoryId?.let { categoriesById[it] }?.let { crs ->
-                if (HierarchyLevel.COURSE.depthOrder < assignedLevel.depthOrder && HierarchyLevel.COURSE.key !in map) {
+            resolvedCourseCat?.let { crs ->
+                if (HierarchyLevel.COURSE.depthOrder <= assignedLevel.depthOrder && HierarchyLevel.COURSE.key !in map) {
                     map[HierarchyLevel.COURSE.key] = HierarchyNodeRefDto(
                         id = slugId(HierarchyLevel.COURSE, crs.name),
                         level = HierarchyLevel.COURSE.key,
@@ -569,8 +643,8 @@ object HierarchyCategorizer {
                     )
                 }
             }
-            deck.topicCategoryId?.let { categoriesById[it] }?.let { top ->
-                if (HierarchyLevel.MAJOR_TOPIC.depthOrder < assignedLevel.depthOrder && HierarchyLevel.MAJOR_TOPIC.key !in map) {
+            resolvedTopicCat?.let { top ->
+                if (HierarchyLevel.MAJOR_TOPIC.depthOrder <= assignedLevel.depthOrder && HierarchyLevel.MAJOR_TOPIC.key !in map) {
                     map[HierarchyLevel.MAJOR_TOPIC.key] = HierarchyNodeRefDto(
                         id = slugId(HierarchyLevel.MAJOR_TOPIC, top.name),
                         level = HierarchyLevel.MAJOR_TOPIC.key,
@@ -590,33 +664,40 @@ object HierarchyCategorizer {
             }
         }
 
-        // 4. Bind this deck's own identity at assignedLevel
-        val existingAtAssigned = if (preserveManualAncestors) explicitHierarchy[assignedLevel.key] else null
-        val nearestParentId = HierarchyLevel.ORDERED
-            .filter { it.depthOrder < assignedLevel.depthOrder }
-            .lastOrNull { it.key in map }
-            ?.let { map[it.key]?.id }
+        // 4. Bind this deck's own identity at assignedLevel unless already anchored to an explicit user category at that tier
+        val alreadyAnchoredByUserCat = preserveManualAncestors && (
+            (assignedLevel == HierarchyLevel.PROGRAM && resolvedProgCat != null && HierarchyLevel.PROGRAM.key in map) ||
+                (assignedLevel == HierarchyLevel.COURSE && resolvedCourseCat != null && HierarchyLevel.COURSE.key in map) ||
+                (assignedLevel == HierarchyLevel.MAJOR_TOPIC && resolvedTopicCat != null && HierarchyLevel.MAJOR_TOPIC.key in map)
+            )
+        if (!alreadyAnchoredByUserCat) {
+            val existingAtAssigned = if (preserveManualAncestors) explicitHierarchy[assignedLevel.key] else null
+            val nearestParentId = HierarchyLevel.ORDERED
+                .filter { it.depthOrder < assignedLevel.depthOrder }
+                .lastOrNull { it.key in map }
+                ?.let { map[it.key]?.id }
 
-        val ownCategoryId = when (assignedLevel) {
-            HierarchyLevel.PROGRAM -> deck.programCategoryId?.takeIf { cid ->
-                categoriesById[cid]?.name?.equals(deck.title.trim(), ignoreCase = true) == true
+            val ownCategoryId = when (assignedLevel) {
+                HierarchyLevel.PROGRAM -> deck.programCategoryId?.takeIf { cid ->
+                    categoriesById[cid]?.name?.equals(deck.title.trim(), ignoreCase = true) == true
+                }
+                HierarchyLevel.COURSE -> deck.courseCategoryId?.takeIf { cid ->
+                    categoriesById[cid]?.name?.equals(deck.title.trim(), ignoreCase = true) == true
+                }
+                HierarchyLevel.MAJOR_TOPIC -> deck.topicCategoryId?.takeIf { cid ->
+                    categoriesById[cid]?.name?.equals(deck.title.trim(), ignoreCase = true) == true
+                }
+                else -> null
             }
-            HierarchyLevel.COURSE -> deck.courseCategoryId?.takeIf { cid ->
-                categoriesById[cid]?.name?.equals(deck.title.trim(), ignoreCase = true) == true
-            }
-            HierarchyLevel.MAJOR_TOPIC -> deck.topicCategoryId?.takeIf { cid ->
-                categoriesById[cid]?.name?.equals(deck.title.trim(), ignoreCase = true) == true
-            }
-            else -> null
+
+            map[assignedLevel.key] = HierarchyNodeRefDto(
+                id = existingAtAssigned?.id?.takeIf { it.isNotBlank() } ?: slugId(assignedLevel, deck.title),
+                level = assignedLevel.key,
+                name = existingAtAssigned?.name?.takeIf { it.isNotBlank() } ?: deck.title.trim(),
+                categoryId = existingAtAssigned?.categoryId ?: ownCategoryId,
+                parentId = nearestParentId
+            )
         }
-
-        map[assignedLevel.key] = HierarchyNodeRefDto(
-            id = existingAtAssigned?.id?.takeIf { it.isNotBlank() } ?: slugId(assignedLevel, deck.title),
-            level = assignedLevel.key,
-            name = existingAtAssigned?.name?.takeIf { it.isNotBlank() } ?: deck.title.trim(),
-            categoryId = existingAtAssigned?.categoryId ?: ownCategoryId,
-            parentId = nearestParentId
-        )
 
         return map
     }

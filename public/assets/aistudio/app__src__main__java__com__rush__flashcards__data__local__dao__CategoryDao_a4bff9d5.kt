@@ -91,6 +91,30 @@ interface CategoryDao {
     @Query("DELETE FROM categories")
     suspend fun deleteAll()
 
+    @Query("SELECT * FROM categories WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<CategoryEntity>
+
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND parentCategoryId IN (:parentIds) ORDER BY sortOrder ASC, name ASC")
+    suspend fun getChildrenByParentIdsOnce(parentIds: List<String>): List<CategoryEntity>
+
+    @Query("UPDATE categories SET deletedAt = :deletedAt, updatedAt = :updatedAt WHERE id IN (:ids)")
+    suspend fun setDeletedAtBatch(ids: List<String>, deletedAt: Long?, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("SELECT MAX(deletedAt) FROM categories WHERE deletedAt IS NOT NULL")
+    suspend fun getLatestDeletedTimestamp(): Long?
+
+    @Query("SELECT * FROM categories WHERE deletedAt = :deletedAt ORDER BY sortOrder ASC, name ASC")
+    suspend fun getDeletedByTimestampOnce(deletedAt: Long): List<CategoryEntity>
+
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL ORDER BY isPinned DESC, sortOrder ASC, name ASC LIMIT :limit OFFSET :offset")
+    suspend fun getPagedOnce(limit: Int, offset: Int): List<CategoryEntity>
+
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND level = :level ORDER BY isPinned DESC, sortOrder ASC, name ASC LIMIT :limit OFFSET :offset")
+    suspend fun getByLevelPagedOnce(level: CategoryLevel, limit: Int, offset: Int): List<CategoryEntity>
+
+    @Query("SELECT COUNT(*) FROM categories WHERE deletedAt IS NULL")
+    suspend fun getActiveCountOnce(): Int
+
     @Query("SELECT * FROM categories WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     suspend fun getDeletedOnce(): List<CategoryEntity>
 }

@@ -379,6 +379,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val deletedCategories: StateFlow<List<CategoryEntity>> = repo.observeDeletedCategories()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val hasDeletedCategories: StateFlow<Boolean> = deletedCategories
+        .map { it.isNotEmpty() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val trashRecords: StateFlow<List<DeckOrganizer.TrashRecord>> = combine(
         allDecksIncludingDeleted,
         deletedCards,
@@ -1608,6 +1612,28 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             undoRedoManager.beginApplying()
             try {
                 repo.applyUndo(action)
+                analyticsDirty = true
+                when (action) {
+                    is UndoableAction.CategoryMutation -> {
+                        if (action.beforeCategory != null && action.afterCategory?.deletedAt != null) {
+                            _statusMessage.value = "Restored category '${action.beforeCategory.name}'"
+                        }
+                    }
+                    is UndoableAction.CategoryMutationBatch -> {
+                        val restoredCount = action.beforeCategories.count { before ->
+                            before.deletedAt == null &&
+                                action.afterCategories.any { after -> after.id == before.id && after.deletedAt != null }
+                        }
+                        if (restoredCount > 0) {
+                            _statusMessage.value = if (restoredCount == 1) {
+                                "Restored 1 category"
+                            } else {
+                                "Restored $restoredCount categories"
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
             } finally {
                 undoRedoManager.endApplying()
                 syncUndoState()
@@ -1622,6 +1648,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             undoRedoManager.beginApplying()
             try {
                 repo.applyRedo(action)
+                analyticsDirty = true
             } finally {
                 undoRedoManager.endApplying()
                 syncUndoState()
@@ -1904,10 +1931,11 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteCategory(category: CategoryEntity) {
         viewModelScope.launch {
-            val action = repo.softDeleteCategoryTracked(category.id)
+            val action = withContext(Dispatchers.IO) { repo.softDeleteCategoryTracked(category.id) }
             if (action != null) {
                 undoRedoManager.record(action)
                 syncUndoState()
+                analyticsDirty = true
                 val deckCount = action.beforeAffectedDecks.size
                 val childCount = action.beforeChildCategories.size
                 val parts = buildList {
@@ -1917,6 +1945,46 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 _statusMessage.value = "Deleted category '${category.name}'. ${parts.joinToString("; ")}."
             } else {
                 _statusMessage.value = "Category '${category.name}' was already deleted."
+            }
+        }
+    }
+
+    fun deleteCategoriesBatch(categoryIds: List<String>) {
+        val uniqueIds = categoryIds.distinct()
+        if (uniqueIds.isEmpty()) return
+        viewModelScope.launch {
+            val action = withContext(Dispatchers.IO) { repo.softDeleteCategoriesBatchTracked(uniqueIds) }
+            if (action != null) {
+                undoRedoManager.record(action)
+                syncUndoState()
+                analyticsDirty = true
+                val deletedCount = action.beforeCategories.size
+                val deckCount = action.beforeAffectedDecks.size
+                val childCount = action.beforeChildCategories.size
+                val parts = buildList {
+                    add("$deckCount deck(s) kept")
+                    if (childCount > 0) add("$childCount child category(ies) moved up")
+                }
+                val label = if (deletedCount == 1) "1 category" else "$deletedCount categories"
+                _statusMessage.value = "Deleted $label. ${parts.joinToString("; ")}."
+            } else {
+                _statusMessage.value = "Selected categories were already deleted."
+            }
+        }
+    }
+
+    fun restoreLatestDeletedCategories() {
+        viewModelScope.launch {
+            val restoredCount = withContext(Dispatchers.IO) { repo.restoreLatestDeletedCategoriesBatch() }
+            if (restoredCount > 0) {
+                analyticsDirty = true
+                _statusMessage.value = if (restoredCount == 1) {
+                    "Restored 1 deleted category"
+                } else {
+                    "Restored $restoredCount deleted categories"
+                }
+            } else {
+                _statusMessage.value = "No deleted categories to restore"
             }
         }
     }

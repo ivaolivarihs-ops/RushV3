@@ -9,6 +9,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.rush.flashcards.data.local.dao.*
 import com.rush.flashcards.data.local.entity.*
+import com.rush.flashcards.domain.HierarchyCategorizer
 
 @Database(
     entities = [
@@ -24,9 +25,10 @@ import com.rush.flashcards.data.local.entity.*
         DeckNoteEntity::class,
         CramSessionEntity::class,
         CramQuestionStateEntity::class,
-        FsrsParameterSetEntity::class
+        FsrsParameterSetEntity::class,
+        DeckCategorizationEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -42,6 +44,7 @@ abstract class RushDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
     abstract fun cramSessionDao(): CramSessionDao
     abstract fun fsrsParameterSetDao(): FsrsParameterSetDao
+    abstract fun deckCategorizationDao(): DeckCategorizationDao
 
     companion object {
         @Volatile
@@ -337,6 +340,186 @@ abstract class RushDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v15 -> v16: Eliminates the single-row 2 MB CursorWindow crash by moving per-deck
+         * categorization metadata out of `app_settings` into the normalized, indexed
+         * `deck_categorization` table and adding composite category hierarchy indexes.
+         *
+         * Legacy `app_settings` values (even when already >2 MB, e.g. 3.5 MB–100 MB) are read
+         * in 512 KB SQLite `SUBSTR()` slices so migration itself never overflows CursorWindow.
+         */
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_categories_parentCategoryId ON categories(parentCategoryId)")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_categories_parentCategoryId_deletedAt_level " +
+                        "ON categories(parentCategoryId, deletedAt, level)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_categories_deletedAt_level_isPinned_sortOrder_name " +
+                        "ON categories(deletedAt, level, isPinned, sortOrder, name)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS deck_categorization (
+                        deckId TEXT NOT NULL PRIMARY KEY,
+                        schemaVersion INTEGER NOT NULL DEFAULT 2,
+                        assignedLevel TEXT NOT NULL,
+                        source TEXT NOT NULL DEFAULT 'AUTO',
+                        confidence REAL NOT NULL DEFAULT 0.75,
+                        reason TEXT NOT NULL DEFAULT '',
+                        parentDeckId TEXT,
+                        programNodeId TEXT,
+                        programName TEXT,
+                        programCategoryId TEXT,
+                        courseNodeId TEXT,
+                        courseName TEXT,
+                        courseCategoryId TEXT,
+                        majorTopicNodeId TEXT,
+                        majorTopicName TEXT,
+                        majorTopicCategoryId TEXT,
+                        subtopicNodeId TEXT,
+                        subtopicName TEXT,
+                        subtopicCategoryId TEXT,
+                        specificAreaNodeId TEXT,
+                        specificAreaName TEXT,
+                        specificAreaCategoryId TEXT,
+                        updatedAt INTEGER NOT NULL,
+                        confirmedAt INTEGER,
+                        FOREIGN KEY(deckId) REFERENCES decks(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_categorization_assignedLevel ON deck_categorization(assignedLevel)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_categorization_source ON deck_categorization(source)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_categorization_parentDeckId ON deck_categorization(parentDeckId)")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_deck_categorization_programNodeId_courseNodeId " +
+                        "ON deck_categorization(programNodeId, courseNodeId)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_deck_categorization_courseNodeId_majorTopicNodeId " +
+                        "ON deck_categorization(courseNodeId, majorTopicNodeId)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_deck_categorization_majorTopicNodeId_subtopicNodeId " +
+                        "ON deck_categorization(majorTopicNodeId, subtopicNodeId)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_categorization_programCategoryId ON deck_categorization(programCategoryId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_categorization_courseCategoryId ON deck_categorization(courseCategoryId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_categorization_majorTopicCategoryId ON deck_categorization(majorTopicCategoryId)")
+
+                migrateLegacyCategorizationBlobInChunks(db)
+            }
+        }
+
+        private fun migrateLegacyCategorizationBlobInChunks(db: SupportSQLiteDatabase) {
+            val legacyKey = HierarchyCategorizer.SETTINGS_METADATA_KEY
+            val totalLen = db.query(
+                "SELECT LENGTH(value) FROM app_settings WHERE key = ?",
+                arrayOf(legacyKey)
+            ).use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getInt(0) else 0
+            }
+            if (totalLen <= 0) {
+                db.execSQL("DELETE FROM app_settings WHERE key = ?", arrayOf(legacyKey))
+                return
+            }
+
+            // Read in 512 KB slices so even an already-oversized >2 MB legacy JSON blob never crashes CursorWindow.
+            val chunkSize = 512 * 1024
+            val sb = StringBuilder(totalLen.coerceAtMost(8 * 1024 * 1024))
+            var offset = 1
+            while (offset <= totalLen) {
+                val slice = db.query(
+                    "SELECT SUBSTR(value, ?, ?) FROM app_settings WHERE key = ?",
+                    arrayOf<Any>(offset, chunkSize, legacyKey)
+                ).use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else ""
+                }
+                if (slice.isEmpty()) break
+                sb.append(slice)
+                offset += slice.length
+            }
+
+            val parsed = runCatching { HierarchyCategorizer.decodeMetadata(sb.toString()) }.getOrNull()
+            if (parsed == null) {
+                // Corrupt or unreadable legacy blob: remove it so startup can never crash; repository will re-reconcile from Room tables.
+                db.execSQL("DELETE FROM app_settings WHERE key = ?", arrayOf(legacyKey))
+                return
+            }
+
+            // Collect valid deck IDs so FK(deckId -> decks.id) never fails on orphaned legacy entries.
+            val existingDeckIds = HashSet<String>()
+            db.query("SELECT id FROM decks").use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (!cursor.isNull(0)) existingDeckIds.add(cursor.getString(0))
+                }
+            }
+
+            val insertStmt = db.compileStatement(
+                """
+                INSERT OR REPLACE INTO deck_categorization (
+                    deckId, schemaVersion, assignedLevel, source, confidence, reason, parentDeckId,
+                    programNodeId, programName, programCategoryId,
+                    courseNodeId, courseName, courseCategoryId,
+                    majorTopicNodeId, majorTopicName, majorTopicCategoryId,
+                    subtopicNodeId, subtopicName, subtopicCategoryId,
+                    specificAreaNodeId, specificAreaName, specificAreaCategoryId,
+                    updatedAt, confirmedAt
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent()
+            )
+
+            fun bindNullableString(idx: Int, value: String?) {
+                if (value == null) insertStmt.bindNull(idx) else insertStmt.bindString(idx, value)
+            }
+
+            try {
+                for ((keyDeckId, rawDto) in parsed.records) {
+                    val deckId = rawDto.deckId.ifBlank { keyDeckId }
+                    if (deckId !in existingDeckIds) continue
+                    val entity = DeckCategorizationEntity.fromDto(
+                        dto = rawDto.copy(deckId = deckId),
+                        schemaVersion = parsed.schemaVersion.coerceAtLeast(HierarchyCategorizer.CURRENT_SCHEMA_VERSION)
+                    )
+                    insertStmt.clearBindings()
+                    insertStmt.bindString(1, entity.deckId)
+                    insertStmt.bindLong(2, entity.schemaVersion.toLong())
+                    insertStmt.bindString(3, entity.assignedLevel)
+                    insertStmt.bindString(4, entity.source)
+                    insertStmt.bindDouble(5, entity.confidence)
+                    insertStmt.bindString(6, entity.reason)
+                    bindNullableString(7, entity.parentDeckId)
+                    bindNullableString(8, entity.programNodeId)
+                    bindNullableString(9, entity.programName)
+                    bindNullableString(10, entity.programCategoryId)
+                    bindNullableString(11, entity.courseNodeId)
+                    bindNullableString(12, entity.courseName)
+                    bindNullableString(13, entity.courseCategoryId)
+                    bindNullableString(14, entity.majorTopicNodeId)
+                    bindNullableString(15, entity.majorTopicName)
+                    bindNullableString(16, entity.majorTopicCategoryId)
+                    bindNullableString(17, entity.subtopicNodeId)
+                    bindNullableString(18, entity.subtopicName)
+                    bindNullableString(19, entity.subtopicCategoryId)
+                    bindNullableString(20, entity.specificAreaNodeId)
+                    bindNullableString(21, entity.specificAreaName)
+                    bindNullableString(22, entity.specificAreaCategoryId)
+                    insertStmt.bindLong(23, entity.updatedAt)
+                    val confirmedAt = entity.confirmedAt
+                    if (confirmedAt == null) insertStmt.bindNull(24) else insertStmt.bindLong(24, confirmedAt)
+                    insertStmt.executeInsert()
+                }
+            } finally {
+                insertStmt.close()
+            }
+
+            // Migration succeeded — remove oversized legacy blob from app_settings.
+            db.execSQL("DELETE FROM app_settings WHERE key = ?", arrayOf(legacyKey))
+        }
+
         private val DEFAULT_SEED_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -364,7 +547,8 @@ abstract class RushDatabase : RoomDatabase() {
                         MIGRATION_11_12,
                         MIGRATION_12_13,
                         MIGRATION_13_14,
-                        MIGRATION_14_15
+                        MIGRATION_14_15,
+                        MIGRATION_15_16
                     )
                     .addCallback(DEFAULT_SEED_CALLBACK)
                     .fallbackToDestructiveMigration()

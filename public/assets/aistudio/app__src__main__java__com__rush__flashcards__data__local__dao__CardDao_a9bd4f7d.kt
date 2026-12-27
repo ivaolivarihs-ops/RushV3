@@ -280,4 +280,10 @@ interface CardDao {
 
     @Query("SELECT * FROM cards WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
     suspend fun getDeletedOnce(): List<CardEntity>
+
+    @Query("SELECT id FROM cards")
+    suspend fun getAllIdsOnce(): List<String>
+
+    @Query("UPDATE cards SET categoryId = NULL, updatedAt = :updatedAt WHERE categoryId IN (:categoryIds)")
+    suspend fun clearCategoryFromCardsBatch(categoryIds: List<String>, updatedAt: Long = System.currentTimeMillis())
 }

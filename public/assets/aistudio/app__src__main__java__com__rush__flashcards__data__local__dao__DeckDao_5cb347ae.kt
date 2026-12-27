@@ -394,4 +394,32 @@ interface DeckDao {
 
     @Query("UPDATE decks SET parentDeckId = NULL, updatedAt = :updatedAt WHERE parentDeckId IN (:parentIds)")
     suspend fun clearParentDeckForChildren(parentIds: List<String>, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("SELECT id FROM decks")
+    suspend fun getAllIdsOnce(): List<String>
+
+    @Query(
+        """
+        SELECT * FROM decks
+        WHERE deletedAt IS NULL AND (
+            categoryId IN (:categoryIds) OR
+            programCategoryId IN (:categoryIds) OR
+            courseCategoryId IN (:categoryIds) OR
+            topicCategoryId IN (:categoryIds)
+        )
+        """
+    )
+    suspend fun getActiveByCategoryIdsOnce(categoryIds: List<String>): List<DeckEntity>
+
+    @Query("UPDATE decks SET categoryId = NULL, updatedAt = :updatedAt WHERE categoryId IN (:categoryIds)")
+    suspend fun clearCategoryFromDecksBatch(categoryIds: List<String>, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE decks SET programCategoryId = NULL, updatedAt = :updatedAt WHERE programCategoryId IN (:categoryIds)")
+    suspend fun clearProgramCategoryFromDecksBatch(categoryIds: List<String>, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE decks SET courseCategoryId = NULL, updatedAt = :updatedAt WHERE courseCategoryId IN (:categoryIds)")
+    suspend fun clearCourseCategoryFromDecksBatch(categoryIds: List<String>, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE decks SET topicCategoryId = NULL, updatedAt = :updatedAt WHERE topicCategoryId IN (:categoryIds)")
+    suspend fun clearTopicCategoryFromDecksBatch(categoryIds: List<String>, updatedAt: Long = System.currentTimeMillis())
 }

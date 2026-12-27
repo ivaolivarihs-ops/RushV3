@@ -9,7 +9,10 @@ import kotlinx.serialization.Serializable
 @Entity(
     tableName = "categories",
     indices = [
-        Index("isPinned")
+        Index("isPinned"),
+        Index("parentCategoryId"),
+        Index(value = ["parentCategoryId", "deletedAt", "level"]),
+        Index(value = ["deletedAt", "level", "isPinned", "sortOrder", "name"])
     ]
 )
 data class CategoryEntity(

@@ -117,6 +117,7 @@ class RushRepository(
     private val noteDao = db.noteDao()
     private val cramSessionDao = db.cramSessionDao()
     private val fsrsParameterSetDao = db.fsrsParameterSetDao()
+    private val deckCategorizationDao = db.deckCategorizationDao()
 
     suspend fun ensureDefaultFsrsParameterSet(): FsrsParameterSetEntity =
         db.withTransaction {
@@ -273,16 +274,133 @@ class RushRepository(
         return result.groupBy { it.cardId }
     }
 
+    /**
+     * Reads all normalized deck categorization rows in CursorWindow-safe 500-row pages.
+     * Falls back once to chunked 512 KB `SUBSTR` migration if a legacy `app_settings` blob
+     * is somehow still present, then deletes the legacy key so no oversized row remains.
+     */
+    private suspend fun loadStoredCategorizationMetadataPaged(): HierarchicalCategorizationMetadataDto? {
+        val pageSize = 500
+        val records = LinkedHashMap<String, DeckCategorizationRecordDto>()
+        var offset = 0
+        var maxSchemaVersion = HierarchyCategorizer.CURRENT_SCHEMA_VERSION
+        var maxUpdatedAt = 0L
+        while (true) {
+            val page = deckCategorizationDao.getPage(pageSize, offset)
+            if (page.isEmpty()) break
+            page.forEach { entity ->
+                records[entity.deckId] = entity.toDto()
+                if (entity.schemaVersion > maxSchemaVersion) maxSchemaVersion = entity.schemaVersion
+                if (entity.updatedAt > maxUpdatedAt) maxUpdatedAt = entity.updatedAt
+            }
+            if (page.size < pageSize) break
+            offset += page.size
+        }
+        if (records.isNotEmpty()) {
+            return HierarchicalCategorizationMetadataDto(
+                schemaVersion = maxSchemaVersion,
+                updatedAt = if (maxUpdatedAt > 0L) maxUpdatedAt else System.currentTimeMillis(),
+                records = records
+            )
+        }
+        // Fallback safety: if an unmigrated legacy app_settings blob exists, read it in 512 KB slices
+        // (never triggering CursorWindow >2 MB crash) and migrate it into deck_categorization.
+        val legacyLen = settingsDao.getValueLength(HierarchyCategorizer.SETTINGS_METADATA_KEY) ?: 0
+        if (legacyLen > 0) {
+            val sb = StringBuilder(legacyLen.coerceAtMost(8 * 1024 * 1024))
+            var sliceOffset = 1
+            val sliceSize = 512 * 1024
+            while (sliceOffset <= legacyLen) {
+                val slice = settingsDao.getValueSlice(HierarchyCategorizer.SETTINGS_METADATA_KEY, sliceOffset, sliceSize).orEmpty()
+                if (slice.isEmpty()) break
+                sb.append(slice)
+                sliceOffset += slice.length
+            }
+            val decoded = runCatching { HierarchyCategorizer.decodeMetadata(sb.toString()) }.getOrNull()
+            if (decoded != null) {
+                val validDeckIds = deckDao.getAllIdsOnce().toSet()
+                val entities = decoded.records.values
+                    .filter { it.deckId in validDeckIds }
+                    .map { DeckCategorizationEntity.fromDto(it, decoded.schemaVersion) }
+                entities.chunked(500).forEach { batch -> deckCategorizationDao.upsertAll(batch) }
+            }
+            settingsDao.deleteByKey(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+            if (decoded != null) return decoded
+        }
+        return null
+    }
+
+    /**
+     * Persists only changed/added/removed deck categorization rows in 500-row SQLite batches.
+     * Never writes a monolithic JSON blob into `app_settings`.
+     */
+    private suspend fun persistCategorizationMetadataDiffInTransaction(
+        previous: HierarchicalCategorizationMetadataDto?,
+        next: HierarchicalCategorizationMetadataDto,
+        replaceAll: Boolean = false
+    ) {
+        val validDeckIds = deckDao.getAllIdsOnce().toSet()
+        val prevRecords = if (replaceAll) emptyMap() else previous?.records.orEmpty()
+        val toUpsert = ArrayList<DeckCategorizationEntity>()
+        for ((deckId, nextRec) in next.records) {
+            if (deckId !in validDeckIds) continue
+            val prevRec = prevRecords[deckId]
+            if (
+                replaceAll ||
+                prevRec == null ||
+                prevRec.assignedLevel != nextRec.assignedLevel ||
+                prevRec.source != nextRec.source ||
+                prevRec.parentDeckId != nextRec.parentDeckId ||
+                prevRec.confidence != nextRec.confidence ||
+                prevRec.reason != nextRec.reason ||
+                prevRec.confirmedAt != nextRec.confirmedAt ||
+                prevRec.hierarchy != nextRec.hierarchy
+            ) {
+                toUpsert.add(
+                    DeckCategorizationEntity.fromDto(
+                        dto = nextRec.copy(deckId = deckId),
+                        schemaVersion = next.schemaVersion
+                    )
+                )
+            }
+        }
+        val toDelete = if (replaceAll) {
+            emptyList()
+        } else {
+            prevRecords.keys.filter { it !in next.records || it !in validDeckIds }
+        }
+        if (replaceAll) {
+            deckCategorizationDao.deleteAll()
+        } else if (toDelete.isNotEmpty()) {
+            toDelete.chunked(500).forEach { chunk -> deckCategorizationDao.deleteByDeckIds(chunk) }
+        }
+        if (toUpsert.isNotEmpty()) {
+            toUpsert.chunked(500).forEach { chunk -> deckCategorizationDao.upsertAll(chunk) }
+        }
+        settingsDao.deleteByKey(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+    }
+
+    private suspend fun persistCategorizationMetadataDiff(
+        previous: HierarchicalCategorizationMetadataDto?,
+        next: HierarchicalCategorizationMetadataDto,
+        replaceAll: Boolean = false
+    ) {
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                persistCategorizationMetadataDiffInTransaction(previous, next, replaceAll)
+            }
+        }
+    }
+
     suspend fun loadReconciledCategorizationMetadata(): HierarchicalCategorizationMetadataDto {
-        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+        val (decks, categories, stored) = withContext(Dispatchers.IO) {
             Triple(
                 deckDao.getAllOnce(),
                 categoryDao.getAllOnce(),
-                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+                loadStoredCategorizationMetadataPaged()
             )
         }
         val (reconciled, shouldPersist) = withContext(Dispatchers.Default) {
-            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
             val next = HierarchyCategorizer.reconcileMetadata(
                 decks = decks,
                 cards = emptyList(),
@@ -303,36 +421,29 @@ class RushRepository(
             next to changed
         }
         if (shouldPersist) {
-            val encoded = withContext(Dispatchers.Default) { HierarchyCategorizer.encodeMetadata(reconciled) }
-            withContext(Dispatchers.IO) {
-                settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
-            }
+            persistCategorizationMetadataDiff(stored, reconciled)
         }
         return reconciled
     }
 
     suspend fun confirmDeckHierarchy(deckId: String): HierarchicalCategorizationMetadataDto {
-        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+        val (decks, categories, stored) = withContext(Dispatchers.IO) {
             Triple(
                 deckDao.getAllOnce(),
                 categoryDao.getAllOnce(),
-                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+                loadStoredCategorizationMetadataPaged()
             )
         }
-        val (updated, encoded) = withContext(Dispatchers.Default) {
-            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
-            val next = HierarchyCategorizer.confirmDeckCategorization(
+        val updated = withContext(Dispatchers.Default) {
+            HierarchyCategorizer.confirmDeckCategorization(
                 existing = stored,
                 decks = decks,
                 cards = emptyList(),
                 categories = categories,
                 deckId = deckId
             )
-            next to HierarchyCategorizer.encodeMetadata(next)
         }
-        withContext(Dispatchers.IO) {
-            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
-        }
+        persistCategorizationMetadataDiff(stored, updated)
         notifyMutated()
         return updated
     }
@@ -342,16 +453,15 @@ class RushRepository(
         assignedLevel: HierarchyLevel,
         customNodeNames: Map<HierarchyLevel, String> = emptyMap()
     ): HierarchicalCategorizationMetadataDto {
-        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+        val (decks, categories, stored) = withContext(Dispatchers.IO) {
             Triple(
                 deckDao.getAllOnce(),
                 categoryDao.getAllOnce(),
-                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+                loadStoredCategorizationMetadataPaged()
             )
         }
-        val (updated, encoded) = withContext(Dispatchers.Default) {
-            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
-            val next = HierarchyCategorizer.setManualDeckCategorization(
+        val updated = withContext(Dispatchers.Default) {
+            HierarchyCategorizer.setManualDeckCategorization(
                 existing = stored,
                 decks = decks,
                 cards = emptyList(),
@@ -360,11 +470,8 @@ class RushRepository(
                 assignedLevel = assignedLevel,
                 customNodeNames = customNodeNames
             )
-            next to HierarchyCategorizer.encodeMetadata(next)
         }
-        withContext(Dispatchers.IO) {
-            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
-        }
+        persistCategorizationMetadataDiff(stored, updated)
         notifyMutated()
         return updated
     }
@@ -380,7 +487,7 @@ class RushRepository(
         updateParentDeck: Boolean = false
     ): HierarchicalCategorizationMetadataDto {
         val legacyCategoryId = topicCategoryId ?: courseCategoryId ?: programCategoryId
-        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+        val (decks, categories, stored) = withContext(Dispatchers.IO) {
             if (updateParentDeck) {
                 val currentAll = deckDao.getAllOnce()
                 val validMove = !DeckOrganizer.wouldCreateCycle(deckId, newParentDeckId, currentAll) &&
@@ -399,12 +506,11 @@ class RushRepository(
             Triple(
                 deckDao.getAllOnce(),
                 categoryDao.getAllOnce(),
-                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+                loadStoredCategorizationMetadataPaged()
             )
         }
-        val (updated, encoded) = withContext(Dispatchers.Default) {
-            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
-            val next = if (manualAssignedLevel != null) {
+        val updated = withContext(Dispatchers.Default) {
+            if (manualAssignedLevel != null) {
                 HierarchyCategorizer.setManualDeckCategorization(
                     existing = stored,
                     decks = decks,
@@ -423,45 +529,38 @@ class RushRepository(
                     deckId = deckId
                 )
             }
-            next to HierarchyCategorizer.encodeMetadata(next)
         }
-        withContext(Dispatchers.IO) {
-            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
-        }
+        persistCategorizationMetadataDiff(stored, updated)
         syncDetectedCategoriesToDatabase()
         notifyMutated()
         return loadReconciledCategorizationMetadata()
     }
 
     suspend fun resetDeckHierarchyToAuto(deckId: String): HierarchicalCategorizationMetadataDto {
-        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+        val (decks, categories, stored) = withContext(Dispatchers.IO) {
             Triple(
                 deckDao.getAllOnce(),
                 categoryDao.getAllOnce(),
-                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+                loadStoredCategorizationMetadataPaged()
             )
         }
-        val (updated, encoded) = withContext(Dispatchers.Default) {
-            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
-            val next = HierarchyCategorizer.resetDeckCategorizationToAuto(
+        val updated = withContext(Dispatchers.Default) {
+            HierarchyCategorizer.resetDeckCategorizationToAuto(
                 existing = stored,
                 decks = decks,
                 cards = emptyList(),
                 categories = categories,
                 deckId = deckId
             )
-            next to HierarchyCategorizer.encodeMetadata(next)
         }
-        withContext(Dispatchers.IO) {
-            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
-        }
+        persistCategorizationMetadataDiff(stored, updated)
         syncDetectedCategoriesToDatabase()
         notifyMutated()
         return loadReconciledCategorizationMetadata()
     }
 
     suspend fun uncategorizeDeck(deckId: String): HierarchicalCategorizationMetadataDto {
-        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+        val (decks, categories, stored) = withContext(Dispatchers.IO) {
             deckDao.assignAcademicCategorization(
                 id = deckId,
                 categoryId = null,
@@ -472,29 +571,25 @@ class RushRepository(
             Triple(
                 deckDao.getAllOnce(),
                 categoryDao.getAllOnce(),
-                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+                loadStoredCategorizationMetadataPaged()
             )
         }
-        val (updated, encoded) = withContext(Dispatchers.Default) {
-            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
-            val next = HierarchyCategorizer.uncategorizeDeck(
+        val updated = withContext(Dispatchers.Default) {
+            HierarchyCategorizer.uncategorizeDeck(
                 existing = stored,
                 decks = decks,
                 cards = emptyList(),
                 categories = categories,
                 deckId = deckId
             )
-            next to HierarchyCategorizer.encodeMetadata(next)
         }
-        withContext(Dispatchers.IO) {
-            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
-        }
+        persistCategorizationMetadataDiff(stored, updated)
         notifyMutated()
         return updated
     }
 
     suspend fun setDeckAsNormal(deckId: String): HierarchicalCategorizationMetadataDto {
-        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+        val (decks, categories, stored) = withContext(Dispatchers.IO) {
             deckDao.assignAcademicCategorization(
                 id = deckId,
                 categoryId = null,
@@ -505,23 +600,19 @@ class RushRepository(
             Triple(
                 deckDao.getAllOnce(),
                 categoryDao.getAllOnce(),
-                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+                loadStoredCategorizationMetadataPaged()
             )
         }
-        val (updated, encoded) = withContext(Dispatchers.Default) {
-            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
-            val next = HierarchyCategorizer.setDeckAsNormal(
+        val updated = withContext(Dispatchers.Default) {
+            HierarchyCategorizer.setDeckAsNormal(
                 existing = stored,
                 decks = decks,
                 cards = emptyList(),
                 categories = categories,
                 deckId = deckId
             )
-            next to HierarchyCategorizer.encodeMetadata(next)
         }
-        withContext(Dispatchers.IO) {
-            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
-        }
+        persistCategorizationMetadataDiff(stored, updated)
         notifyMutated()
         return updated
     }
@@ -532,14 +623,13 @@ class RushRepository(
     ): Pair<CategoryEntity, HierarchicalCategorizationMetadataDto> {
         val cleanName = name.trim()
         require(cleanName.isNotEmpty()) { "Category name cannot be blank" }
-        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+        val (decks, categories, stored) = withContext(Dispatchers.IO) {
             Triple(
                 deckDao.getAllOnce(),
                 categoryDao.getAllOnce(),
-                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+                loadStoredCategorizationMetadataPaged()
             )
         }
-        val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
         val (inferredLevel, inferredParentId) = HierarchyCategorizer.inferCategoryTargetForDeck(
             deckId = deckId,
             decks = decks,
@@ -582,40 +672,32 @@ class RushRepository(
 
     private suspend fun markDecksUncategorizedInDb(deckIds: Collection<String>) {
         if (deckIds.isEmpty()) return
-        val (decks, storedRaw) = withContext(Dispatchers.IO) {
-            deckDao.getAllOnce() to settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+        val (decks, stored) = withContext(Dispatchers.IO) {
+            deckDao.getAllOnce() to loadStoredCategorizationMetadataPaged()
         }
-        val encoded = withContext(Dispatchers.Default) {
-            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
-            val next = HierarchyCategorizer.markDecksUncategorized(stored, deckIds, decks)
-            HierarchyCategorizer.encodeMetadata(next)
+        val next = withContext(Dispatchers.Default) {
+            HierarchyCategorizer.markDecksUncategorized(stored, deckIds, decks)
         }
-        withContext(Dispatchers.IO) {
-            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
-        }
+        persistCategorizationMetadataDiff(stored, next)
     }
 
     suspend fun redetectUnconfirmedHierarchies(): HierarchicalCategorizationMetadataDto {
-        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+        val (decks, categories, stored) = withContext(Dispatchers.IO) {
             Triple(
                 deckDao.getAllOnce(),
                 categoryDao.getAllOnce(),
-                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+                loadStoredCategorizationMetadataPaged()
             )
         }
-        val (updated, encoded) = withContext(Dispatchers.Default) {
-            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
-            val next = HierarchyCategorizer.redetectUnconfirmed(
+        val updated = withContext(Dispatchers.Default) {
+            HierarchyCategorizer.redetectUnconfirmed(
                 existing = stored,
                 decks = decks,
                 cards = emptyList(),
                 categories = categories
             )
-            next to HierarchyCategorizer.encodeMetadata(next)
         }
-        withContext(Dispatchers.IO) {
-            settingsDao.set(AppSettingsEntity(HierarchyCategorizer.SETTINGS_METADATA_KEY, encoded))
-        }
+        persistCategorizationMetadataDiff(stored, updated)
         notifyMutated()
         return updated
     }
@@ -629,7 +711,7 @@ class RushRepository(
         val currentStored = if (replaceExisting) {
             null
         } else {
-            HierarchyCategorizer.decodeMetadata(settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY))
+            loadStoredCategorizationMetadataPaged()
         }
         val remappedIncoming = HierarchyCategorizer.remapForImport(incoming, categoryIdRemap)
         val merged = HierarchyCategorizer.mergeForRestore(
@@ -649,11 +731,10 @@ class RushRepository(
             categories = categoryDao.getAllOnce(),
             existing = withUncategorized
         )
-        settingsDao.set(
-            AppSettingsEntity(
-                HierarchyCategorizer.SETTINGS_METADATA_KEY,
-                HierarchyCategorizer.encodeMetadata(reconciled)
-            )
+        persistCategorizationMetadataDiffInTransaction(
+            previous = currentStored,
+            next = reconciled,
+            replaceAll = replaceExisting
         )
     }
 
@@ -661,55 +742,48 @@ class RushRepository(
      * Synchronizes automatically detected Programs, Courses, and Major Topics into
      * the Room categories table and deck foreign keys without creating duplicates
      * or overwriting manual user assignments. Heavy classification runs off-main on
-     * [Dispatchers.Default], and DB writes execute only when changes are detected.
+     * [Dispatchers.Default], and DB writes execute in controlled 500-row batches.
      */
     suspend fun syncDetectedCategoriesToDatabase(): Boolean {
-        val (decks, categories, storedRaw) = withContext(Dispatchers.IO) {
+        val (decks, categories, stored) = withContext(Dispatchers.IO) {
             Triple(
                 deckDao.getAllOnce(),
                 categoryDao.getAllIncludingDeletedOnce(),
-                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+                loadStoredCategorizationMetadataPaged()
             )
         }
         if (decks.none { it.deletedAt == null }) return false
 
-        val (plan, encodedMeta) = withContext(Dispatchers.Default) {
-            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
-            val computed = HierarchyCategorizer.computeAutoCategorySyncPlan(
+        val plan = withContext(Dispatchers.Default) {
+            HierarchyCategorizer.computeAutoCategorySyncPlan(
                 decks = decks,
                 cards = emptyList(),
                 categories = categories,
                 existingMetadata = stored
             )
-            val encoded = if (computed.metadataChanged || computed.categoriesToInsert.isNotEmpty() || computed.decksToUpdate.isNotEmpty()) {
-                HierarchyCategorizer.encodeMetadata(computed.updatedMetadata)
-            } else {
-                null
-            }
-            computed to encoded
         }
 
         val hasStructuralChanges = plan.categoriesToInsert.isNotEmpty() || plan.decksToUpdate.isNotEmpty()
-        if (!hasStructuralChanges && encodedMeta == null) return false
+        val hasMetaChanges = plan.metadataChanged || hasStructuralChanges
+        if (!hasMetaChanges) return false
 
         withContext(Dispatchers.IO) {
             db.withTransaction {
                 if (plan.categoriesToInsert.isNotEmpty()) {
-                    categoryDao.insertIgnore(plan.categoriesToInsert)
+                    plan.categoriesToInsert.chunked(500).forEach { batch ->
+                        categoryDao.insertIgnore(batch)
+                    }
                 }
                 if (plan.decksToUpdate.isNotEmpty()) {
-                    plan.decksToUpdate.chunked(200).forEach { batch ->
+                    plan.decksToUpdate.chunked(500).forEach { batch ->
                         deckDao.updateAll(batch)
                     }
                 }
-                if (encodedMeta != null) {
-                    settingsDao.set(
-                        AppSettingsEntity(
-                            HierarchyCategorizer.SETTINGS_METADATA_KEY,
-                            encodedMeta
-                        )
-                    )
-                }
+                persistCategorizationMetadataDiffInTransaction(
+                    previous = stored,
+                    next = plan.updatedMetadata,
+                    replaceAll = false
+                )
             }
         }
         if (hasStructuralChanges) {
@@ -723,16 +797,15 @@ class RushRepository(
         val cards: List<CardEntity>
         val history: List<ReviewHistoryEntity>
         val categories: List<CategoryEntity>
-        val storedRaw: String?
+        val stored: HierarchicalCategorizationMetadataDto?
         withContext(Dispatchers.IO) {
             decks = deckDao.getAllOnce()
             cards = cardDao.getAllOnce()
             history = historyDao.getAllOnce()
             categories = categoryDao.getAllOnce()
-            storedRaw = settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+            stored = loadStoredCategorizationMetadataPaged()
         }
-        val (dashboard, encodedToPersist) = withContext(Dispatchers.Default) {
-            val stored = HierarchyCategorizer.decodeMetadata(storedRaw)
+        val (dashboard, shouldPersist) = withContext(Dispatchers.Default) {
             val built = AnalyticsEngine.buildDashboard(
                 decks = decks,
                 cards = cards,
@@ -746,22 +819,10 @@ class RushRepository(
                     val nextRec = built.categorizationMetadata.records[id]
                     nextRec == null || prevRec.source != nextRec.source || prevRec.assignedLevel != nextRec.assignedLevel
                 }
-            val encoded = if (changed) {
-                HierarchyCategorizer.encodeMetadata(built.categorizationMetadata)
-            } else {
-                null
-            }
-            built to encoded
+            built to changed
         }
-        if (encodedToPersist != null) {
-            withContext(Dispatchers.IO) {
-                settingsDao.set(
-                    AppSettingsEntity(
-                        HierarchyCategorizer.SETTINGS_METADATA_KEY,
-                        encodedToPersist
-                    )
-                )
-            }
+        if (shouldPersist) {
+            persistCategorizationMetadataDiff(stored, dashboard.categorizationMetadata)
         }
         return dashboard
     }
@@ -1424,7 +1485,7 @@ class RushRepository(
         var firstDeckId: String? = null
         var firstDeckTitle = "RUSH Archive"
 
-        onProgress?.invoke(TransferPhase.IMPORTING, 48, "Importing ${activeDecks.size} deck(s)...")
+        onProgress?.invoke(TransferPhase.IMPORTING, 46, "Saving categories...")
         db.withTransaction {
             val now = System.currentTimeMillis()
             val categoryIdRemap = mutableMapOf<String, String>()
@@ -1439,16 +1500,26 @@ class RushRepository(
                 categoriesRestored = catMerge.categoriesAdded
             }
 
-            val allExistingDecksIncludingDeleted = deckDao.getAllOnce()
-            val usedDeckIds = allExistingDecksIncludingDeleted.map { it.id }.toMutableSet()
-            val existingActiveDecks = allExistingDecksIncludingDeleted.filter { it.deletedAt == null }.toMutableList()
-            val deckIdRemap = mutableMapOf<String, String>()
-            val uncategorizedImportedDeckIds = mutableSetOf<String>()
+            onProgress?.invoke(TransferPhase.IMPORTING, 50, "Processing decks (${activeDecks.size})...")
+            val allExistingDecksIncludingDeleted = deckDao.getAllIncludingDeletedOnce()
+            val usedDeckIds = HashSet<String>(allExistingDecksIncludingDeleted.size + activeDecks.size).apply {
+                allExistingDecksIncludingDeleted.forEach { add(it.id) }
+            }
+            val existingActiveById = HashMap<String, DeckEntity>(allExistingDecksIncludingDeleted.size)
+            val existingActiveByParentAndTitle = HashMap<Pair<String?, String>, DeckEntity>(allExistingDecksIncludingDeleted.size)
+            allExistingDecksIncludingDeleted.forEach { d ->
+                if (d.deletedAt == null) {
+                    existingActiveById[d.id] = d
+                    existingActiveByParentAndTitle[d.parentDeckId to d.title.trim().lowercase()] = d
+                }
+            }
+            val deckIdRemap = HashMap<String, String>(activeDecks.size)
+            val uncategorizedImportedDeckIds = HashSet<String>()
             val incomingCatRecords = payload.categorizationMetadata?.records.orEmpty()
 
-            // Topologically order incoming decks so parents always precede subdecks
-            val orderedDecks = mutableListOf<DeckEntity>()
-            val remaining = LinkedHashMap<String, DeckEntity>().apply {
+            // Topologically order incoming decks so parents always precede subdecks (O(V) Kahn's pass)
+            val orderedDecks = ArrayList<DeckEntity>(activeDecks.size)
+            val remaining = LinkedHashMap<String, DeckEntity>(activeDecks.size).apply {
                 activeDecks.forEach { put(it.id, it) }
             }
             while (remaining.isNotEmpty()) {
@@ -1464,17 +1535,18 @@ class RushRepository(
                 }
             }
 
-            orderedDecks.forEach { incDeck ->
+            val decksToUpsertBatch = ArrayList<DeckEntity>(orderedDecks.size)
+            orderedDecks.forEachIndexed { dIdx, incDeck ->
+                if (dIdx % 100 == 0) ctx.ensureActive()
                 val resolvedParentId = incDeck.parentDeckId?.let { deckIdRemap[it] }
                 val resolvedCatId = if (includeCategorization) incDeck.categoryId?.let { categoryIdRemap[it] } else null
                 val resolvedProgramCatId = if (includeCategorization) incDeck.programCategoryId?.let { categoryIdRemap[it] } else null
                 val resolvedCourseCatId = if (includeCategorization) incDeck.courseCategoryId?.let { categoryIdRemap[it] } else null
                 val resolvedTopicCatId = if (includeCategorization) incDeck.topicCategoryId?.let { categoryIdRemap[it] } else null
                 val resolvedEffectiveCatId = resolvedCatId ?: resolvedTopicCatId ?: resolvedCourseCatId ?: resolvedProgramCatId
-                val matchingExisting = existingActiveDecks.firstOrNull { it.id == incDeck.id }
-                    ?: existingActiveDecks.firstOrNull {
-                        it.parentDeckId == resolvedParentId && it.title.equals(incDeck.title.trim(), ignoreCase = true)
-                    }
+                val titleKey = resolvedParentId to incDeck.title.trim().lowercase()
+                val matchingExisting = existingActiveById[incDeck.id]
+                    ?: existingActiveByParentAndTitle[titleKey]
                 if (matchingExisting != null) {
                     val nextCatId = matchingExisting.categoryId ?: resolvedEffectiveCatId
                     val nextProgramId = matchingExisting.programCategoryId ?: resolvedProgramCatId
@@ -1496,7 +1568,11 @@ class RushRepository(
                             topicCategoryId = if (includeCategorization) nextTopicId else matchingExisting.topicCategoryId,
                             isPinned = nextPinned,
                             updatedAt = now
-                        ).also { deckDao.upsert(it) }
+                        ).also {
+                            decksToUpsertBatch.add(it)
+                            existingActiveById[it.id] = it
+                            existingActiveByParentAndTitle[it.parentDeckId to it.title.trim().lowercase()] = it
+                        }
                     } else {
                         matchingExisting
                     }
@@ -1522,8 +1598,9 @@ class RushRepository(
                         lastStudiedAt = if (effectiveProgress) incDeck.lastStudiedAt else null,
                         deletedAt = null
                     )
-                    deckDao.upsert(created)
-                    existingActiveDecks.add(created)
+                    decksToUpsertBatch.add(created)
+                    existingActiveById[created.id] = created
+                    existingActiveByParentAndTitle[created.parentDeckId to created.title.trim().lowercase()] = created
                     deckIdRemap[incDeck.id] = created.id
                     val incRec = incomingCatRecords[incDeck.id]
                     val hasValidIncomingMeta = includeCategorization &&
@@ -1545,12 +1622,20 @@ class RushRepository(
                     }
                 }
             }
+            if (decksToUpsertBatch.isNotEmpty()) {
+                decksToUpsertBatch.chunked(500).forEach { batch ->
+                    ctx.ensureActive()
+                    deckDao.upsertAll(batch)
+                }
+            }
 
-            val allExistingCardIds = cardDao.getAllOnce().map { it.id }.toMutableSet()
+            onProgress?.invoke(TransferPhase.IMPORTING, 56, "Processing cards (${activeCards.size})...")
+            // Load ONLY existing card IDs (never full card text/rationales) so 100k+ card imports stay low-memory.
+            val allExistingCardIds = cardDao.getAllIdsOnce().toMutableSet()
             val imagesByIncomingCardId = payload.cardImages.groupBy { it.cardId }
             val historyByIncomingCardId = payload.reviewHistory.filter { it.deletedAt == null }.groupBy { it.cardId }
             val cardsByIncomingDeckId = activeCards.groupBy { it.deckId }
-            val cardIdRemap = mutableMapOf<String, String>()
+            val cardIdRemap = HashMap<String, String>(activeCards.size)
 
             val totalDecksToProcess = activeDecks.size.coerceAtLeast(1)
             activeDecks.forEachIndexed { deckIdx, incDeck ->
@@ -1733,15 +1818,17 @@ class RushRepository(
                 if (historyToInsert.isNotEmpty()) {
                     historyToInsert.chunked(500).forEach { historyDao.upsertAll(it) }
                 }
-                val importPct = (55 + (((deckIdx + 1).toDouble() / totalDecksToProcess.toDouble()) * 35.0).toInt()).coerceIn(55, 90)
-                onProgress?.invoke(
-                    TransferPhase.IMPORTING,
-                    importPct,
-                    "Imported ${deckIdx + 1} of $totalDecksToProcess deck(s)..."
-                )
+                val importPct = (56 + (((deckIdx + 1).toDouble() / totalDecksToProcess.toDouble()) * 32.0).toInt()).coerceIn(56, 88)
+                if (deckIdx % 5 == 0 || deckIdx == totalDecksToProcess - 1) {
+                    onProgress?.invoke(
+                        TransferPhase.IMPORTING,
+                        importPct,
+                        "Processing cards (${deckIdx + 1}/$totalDecksToProcess decks, $totalCards cards)..."
+                    )
+                }
             }
 
-            onProgress?.invoke(TransferPhase.FINALIZING, 92, "Finalizing notes, settings & categories...")
+            onProgress?.invoke(TransferPhase.FINALIZING, 90, "Saving categories & notes...")
             if (effectiveProgress && payload.cramSessions.isNotEmpty()) {
                 val remappedSessions = payload.cramSessions.mapNotNull { sess ->
                     val newDeckId = deckIdRemap[sess.deckId] ?: return@mapNotNull null
@@ -1775,11 +1862,11 @@ class RushRepository(
             )
         }
 
-        onProgress?.invoke(TransferPhase.FINALIZING, 97, "Syncing detected categories...")
+        onProgress?.invoke(TransferPhase.FINALIZING, 96, "Saving categories...")
         if (includeCategorization) {
             syncDetectedCategoriesToDatabase()
         }
-        onProgress?.invoke(TransferPhase.FINALIZING, 98, "Recording import activity...")
+        onProgress?.invoke(TransferPhase.FINALIZING, 99, "Finalizing import...")
         val modeLabel = if (effectiveProgress) "with progress" else "without progress"
         val notesDetail = if (notesImported > 0) " • $notesImported note(s)" else ""
         logActivity(
@@ -2477,19 +2564,16 @@ class RushRepository(
             }
             if (uncategorizedApkgDeckIds.isNotEmpty()) {
                 val allDecksNow = deckDao.getAllOnce()
-                val existingMeta = HierarchyCategorizer.decodeMetadata(
-                    settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
-                )
+                val existingMeta = loadStoredCategorizationMetadataPaged()
                 val updatedMeta = HierarchyCategorizer.markDecksUncategorized(
                     existing = existingMeta,
                     deckIds = uncategorizedApkgDeckIds,
                     decks = allDecksNow
                 )
-                settingsDao.set(
-                    AppSettingsEntity(
-                        HierarchyCategorizer.SETTINGS_METADATA_KEY,
-                        HierarchyCategorizer.encodeMetadata(updatedMeta)
-                    )
+                persistCategorizationMetadataDiffInTransaction(
+                    previous = existingMeta,
+                    next = updatedMeta,
+                    replaceAll = false
                 )
             }
         }
@@ -3498,7 +3582,16 @@ class RushRepository(
                         targetCategory = action.beforeCategory,
                         removeCategoryId = action.afterCategory?.id,
                         affectedDecks = action.beforeAffectedDecks,
-                        childCategories = action.beforeChildCategories
+                        childCategories = action.beforeChildCategories,
+                        categorizationRecords = action.beforeCategorizationRecords
+                    )
+                }
+                is UndoableAction.CategoryMutationBatch -> {
+                    applyCategoryMutationBatchState(
+                        targetCategories = action.beforeCategories,
+                        affectedDecks = action.beforeAffectedDecks,
+                        childCategories = action.beforeChildCategories,
+                        categorizationRecords = action.beforeCategorizationRecords
                     )
                 }
             }
@@ -3589,7 +3682,16 @@ class RushRepository(
                         targetCategory = action.afterCategory,
                         removeCategoryId = action.beforeCategory?.id,
                         affectedDecks = action.afterAffectedDecks,
-                        childCategories = action.afterChildCategories
+                        childCategories = action.afterChildCategories,
+                        categorizationRecords = action.afterCategorizationRecords
+                    )
+                }
+                is UndoableAction.CategoryMutationBatch -> {
+                    applyCategoryMutationBatchState(
+                        targetCategories = action.afterCategories,
+                        affectedDecks = action.afterAffectedDecks,
+                        childCategories = action.afterChildCategories,
+                        categorizationRecords = action.afterCategorizationRecords
                     )
                 }
             }
@@ -3746,7 +3848,8 @@ class RushRepository(
         targetCategory: CategoryEntity?,
         removeCategoryId: String?,
         affectedDecks: List<DeckEntity>,
-        childCategories: List<CategoryEntity> = emptyList()
+        childCategories: List<CategoryEntity> = emptyList(),
+        categorizationRecords: List<DeckCategorizationEntity> = emptyList()
     ) {
         val now = System.currentTimeMillis()
         if (targetCategory != null) {
@@ -3773,16 +3876,96 @@ class RushRepository(
                     child.copy(parentCategoryId = validParent)
                 }
             if (sanitizedChildren.isNotEmpty()) {
-                categoryDao.updateAll(sanitizedChildren)
+                sanitizedChildren.chunked(500).forEach { categoryDao.updateAll(it) }
             }
         }
         if (affectedDecks.isNotEmpty()) {
-            val existingDeckIds = deckDao.getByIds(affectedDecks.map { it.id }.distinct())
+            val existingDeckIds = affectedDecks.map { it.id }.distinct()
+                .chunked(500)
+                .flatMap { deckDao.getByIds(it) }
                 .map { it.id }
                 .toSet()
             val decksToUpdate = affectedDecks.filter { it.id in existingDeckIds }
             if (decksToUpdate.isNotEmpty()) {
                 restoreDecksSnapshot(decksToUpdate)
+            }
+        }
+        if (categorizationRecords.isNotEmpty()) {
+            val validDeckIds = deckDao.getAllIdsOnce().toSet()
+            val toRestore = categorizationRecords.filter { it.deckId in validDeckIds }
+            if (toRestore.isNotEmpty()) {
+                toRestore.chunked(500).forEach { deckCategorizationDao.upsertAll(it) }
+            }
+        }
+    }
+
+    private suspend fun applyCategoryMutationBatchState(
+        targetCategories: List<CategoryEntity>,
+        affectedDecks: List<DeckEntity>,
+        childCategories: List<CategoryEntity>,
+        categorizationRecords: List<DeckCategorizationEntity>
+    ) {
+        // Restore/apply categories topologically (parents before children) so hierarchy links stay valid.
+        val ordered = mutableListOf<CategoryEntity>()
+        val remaining = LinkedHashMap<String, CategoryEntity>().apply {
+            targetCategories.forEach { put(it.id, it) }
+        }
+        while (remaining.isNotEmpty()) {
+            val ready = remaining.values.filter { cat ->
+                cat.parentCategoryId == null || cat.parentCategoryId !in remaining
+            }
+            if (ready.isEmpty()) {
+                ordered.addAll(remaining.values)
+                remaining.clear()
+            } else {
+                ordered.addAll(ready)
+                ready.forEach { remaining.remove(it.id) }
+            }
+        }
+
+        val knownCatIds = categoryDao.getAllIncludingDeletedOnce().map { it.id }.toMutableSet()
+        ordered.forEach { knownCatIds.add(it.id) }
+        val sanitizedTargets = ordered.map { cat ->
+            val validParent = cat.parentCategoryId?.takeIf { it in knownCatIds && it != cat.id }
+            cat.copy(parentCategoryId = validParent)
+        }
+        if (sanitizedTargets.isNotEmpty()) {
+            sanitizedTargets.chunked(500).forEach { batch ->
+                categoryDao.insertIgnore(batch)
+                categoryDao.updateAll(batch)
+            }
+        }
+
+        if (childCategories.isNotEmpty()) {
+            val existingCatIds = categoryDao.getAllIncludingDeletedOnce().map { it.id }.toSet()
+            val sanitizedChildren = childCategories
+                .filter { it.id in existingCatIds }
+                .map { child ->
+                    val validParent = child.parentCategoryId?.takeIf { it in existingCatIds && it != child.id }
+                    child.copy(parentCategoryId = validParent)
+                }
+            if (sanitizedChildren.isNotEmpty()) {
+                sanitizedChildren.chunked(500).forEach { categoryDao.updateAll(it) }
+            }
+        }
+
+        if (affectedDecks.isNotEmpty()) {
+            val existingDeckIds = affectedDecks.map { it.id }.distinct()
+                .chunked(500)
+                .flatMap { deckDao.getByIds(it) }
+                .map { it.id }
+                .toSet()
+            val decksToUpdate = affectedDecks.filter { it.id in existingDeckIds }
+            if (decksToUpdate.isNotEmpty()) {
+                restoreDecksSnapshot(decksToUpdate)
+            }
+        }
+
+        if (categorizationRecords.isNotEmpty()) {
+            val validDeckIds = deckDao.getAllIdsOnce().toSet()
+            val toRestore = categorizationRecords.filter { it.deckId in validDeckIds }
+            if (toRestore.isNotEmpty()) {
+                toRestore.chunked(500).forEach { deckCategorizationDao.upsertAll(it) }
             }
         }
     }
@@ -3808,7 +3991,7 @@ class RushRepository(
                         dueAt = null
                     )
                 }
-                cardDao.upsertAll(reset)
+                reset.chunked(500).forEach { cardDao.upsertAll(it) }
             }
         }
     }
@@ -3871,19 +4054,15 @@ class RushRepository(
         val action = db.withTransaction {
             val beforeCategory = categoryDao.getById(categoryId) ?: return@withTransaction null
             if (beforeCategory.deletedAt != null) return@withTransaction null
-            val allActiveDecks = deckDao.getAllOnce()
-            val beforeAffectedDecks = allActiveDecks.filter {
-                it.categoryId == categoryId ||
-                    it.programCategoryId == categoryId ||
-                    it.courseCategoryId == categoryId ||
-                    it.topicCategoryId == categoryId
-            }
+            val beforeAffectedDecks = deckDao.getActiveByCategoryIdsOnce(listOf(categoryId))
             val beforeChildCategories = categoryDao.getChildrenOnce(categoryId)
             val promotedParentId = beforeCategory.parentCategoryId
                 ?.takeIf { it != categoryId && categoryDao.getById(it)?.deletedAt == null }
             val afterChildCategories = beforeChildCategories.map {
                 it.copy(parentCategoryId = promotedParentId, updatedAt = now)
             }
+            val affectedDeckIds = beforeAffectedDecks.map { it.id }
+            val beforeCatRecords = affectedDeckIds.chunked(500).flatMap { deckCategorizationDao.getByDeckIds(it) }
 
             // Reparent direct children first so no child category is orphaned or silently deleted.
             if (beforeChildCategories.isNotEmpty()) {
@@ -3922,29 +4101,26 @@ class RushRepository(
                 }
                 .map { it.id }
                 .toSet()
-            val storedMeta = HierarchyCategorizer.decodeMetadata(
-                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
-            )
-            val updatedDecksById = afterAffectedDecks.associateBy { it.id }
-            val currentDecksSnapshot = allActiveDecks.map { updatedDecksById[it.id] ?: it }
+            val storedMeta = loadStoredCategorizationMetadataPaged()
+            val allActiveDecks = deckDao.getAllOnce()
             val metaAfterUncat = if (clearedDeckIds.isNotEmpty()) {
-                HierarchyCategorizer.markDecksUncategorized(storedMeta, clearedDeckIds, currentDecksSnapshot, now)
+                HierarchyCategorizer.markDecksUncategorized(storedMeta, clearedDeckIds, allActiveDecks, now)
             } else {
                 storedMeta
             }
             val reconciledMeta = HierarchyCategorizer.reconcileMetadata(
-                decks = currentDecksSnapshot,
+                decks = allActiveDecks,
                 cards = emptyList(),
                 categories = categoryDao.getAllOnce(),
                 existing = metaAfterUncat,
                 now = now
             )
-            settingsDao.set(
-                AppSettingsEntity(
-                    HierarchyCategorizer.SETTINGS_METADATA_KEY,
-                    HierarchyCategorizer.encodeMetadata(reconciledMeta)
-                )
+            persistCategorizationMetadataDiffInTransaction(
+                previous = storedMeta,
+                next = reconciledMeta,
+                replaceAll = false
             )
+            val afterCatRecords = affectedDeckIds.chunked(500).flatMap { deckCategorizationDao.getByDeckIds(it) }
 
             UndoableAction.CategoryMutation(
                 description = "Delete category '${beforeCategory.name}'",
@@ -3953,16 +4129,175 @@ class RushRepository(
                 beforeAffectedDecks = beforeAffectedDecks,
                 afterAffectedDecks = afterAffectedDecks,
                 beforeChildCategories = beforeChildCategories,
-                afterChildCategories = afterChildCategories
+                afterChildCategories = afterChildCategories,
+                beforeCategorizationRecords = beforeCatRecords,
+                afterCategorizationRecords = afterCatRecords
             )
         }
         if (action != null) notifyMutated()
         return action
     }
+
+    /**
+     * Transactionally soft-deletes a batch of selected categories (supporting individual,
+     * multi-select, and Select All deletion without deleting any flashcards or decks).
+     * Surviving child categories are safely promoted to their nearest surviving ancestor,
+     * and full before/after snapshots (including deck categorization rows) are returned
+     * so the top-bar Restore/Undo arrow can restore every deleted category cleanly.
+     */
+    suspend fun softDeleteCategoriesBatchTracked(categoryIds: List<String>): UndoableAction.CategoryMutationBatch? {
+        val distinctIds = categoryIds.distinct()
+        if (distinctIds.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        val action = db.withTransaction {
+            val allActiveCategories = categoryDao.getAllOnce()
+            val activeCatById = allActiveCategories.associateBy { it.id }
+            val targetCategories = distinctIds.mapNotNull { activeCatById[it] }
+            if (targetCategories.isEmpty()) return@withTransaction null
+            val targetIdSet = targetCategories.map { it.id }.toSet()
+
+            fun findSurvivingAncestor(startParentId: String?): String? {
+                var cur = startParentId
+                val visited = HashSet<String>()
+                while (cur != null && visited.add(cur)) {
+                    if (cur !in targetIdSet) {
+                        val ancestor = activeCatById[cur]
+                        return if (ancestor != null && ancestor.deletedAt == null) ancestor.id else null
+                    }
+                    cur = activeCatById[cur]?.parentCategoryId
+                }
+                return null
+            }
+
+            // Identify surviving children whose immediate parent is in targetIdSet and promote them safely.
+            val beforeChildCategories = allActiveCategories.filter { cat ->
+                cat.id !in targetIdSet && cat.parentCategoryId != null && cat.parentCategoryId in targetIdSet
+            }
+            val afterChildCategories = beforeChildCategories.map { child ->
+                child.copy(
+                    parentCategoryId = findSurvivingAncestor(child.parentCategoryId),
+                    updatedAt = now
+                )
+            }
+
+            val beforeAffectedDecks = targetCategories.map { it.id }
+                .chunked(500)
+                .flatMap { deckDao.getActiveByCategoryIdsOnce(it) }
+                .distinctBy { it.id }
+            val affectedDeckIds = beforeAffectedDecks.map { it.id }
+            val beforeCatRecords = affectedDeckIds.chunked(500).flatMap { deckCategorizationDao.getByDeckIds(it) }
+
+            if (afterChildCategories.isNotEmpty()) {
+                afterChildCategories.chunked(500).forEach { categoryDao.updateAll(it) }
+            }
+
+            val targetIdsList = targetCategories.map { it.id }
+            targetIdsList.chunked(500).forEach { chunk ->
+                deckDao.clearCategoryFromDecksBatch(chunk, now)
+                deckDao.clearProgramCategoryFromDecksBatch(chunk, now)
+                deckDao.clearCourseCategoryFromDecksBatch(chunk, now)
+                deckDao.clearTopicCategoryFromDecksBatch(chunk, now)
+                cardDao.clearCategoryFromCardsBatch(chunk, now)
+                categoryDao.setDeletedAtBatch(chunk, now, now)
+            }
+
+            val afterCategories = targetCategories.map { it.copy(deletedAt = now, updatedAt = now) }
+            val afterAffectedDecks = beforeAffectedDecks.map { d ->
+                val nextProg = d.programCategoryId?.takeIf { it !in targetIdSet }
+                val nextCourse = d.courseCategoryId?.takeIf { it !in targetIdSet }
+                val nextTopic = d.topicCategoryId?.takeIf { it !in targetIdSet }
+                val nextCat = d.categoryId?.takeIf { it !in targetIdSet }
+                    ?: nextTopic ?: nextCourse ?: nextProg
+                d.copy(
+                    categoryId = nextCat,
+                    programCategoryId = nextProg,
+                    courseCategoryId = nextCourse,
+                    topicCategoryId = nextTopic,
+                    updatedAt = now
+                )
+            }
+            if (afterAffectedDecks.isNotEmpty()) {
+                afterAffectedDecks.chunked(500).forEach { deckDao.updateAll(it) }
+            }
+
+            val clearedDeckIds = afterAffectedDecks
+                .filter {
+                    it.categoryId == null &&
+                        it.programCategoryId == null &&
+                        it.courseCategoryId == null &&
+                        it.topicCategoryId == null
+                }
+                .map { it.id }
+                .toSet()
+
+            val storedMeta = loadStoredCategorizationMetadataPaged()
+            val allActiveDecks = deckDao.getAllOnce()
+            val metaAfterUncat = if (clearedDeckIds.isNotEmpty()) {
+                HierarchyCategorizer.markDecksUncategorized(storedMeta, clearedDeckIds, allActiveDecks, now)
+            } else {
+                storedMeta
+            }
+            val reconciledMeta = HierarchyCategorizer.reconcileMetadata(
+                decks = allActiveDecks,
+                cards = emptyList(),
+                categories = categoryDao.getAllOnce(),
+                existing = metaAfterUncat,
+                now = now
+            )
+            persistCategorizationMetadataDiffInTransaction(
+                previous = storedMeta,
+                next = reconciledMeta,
+                replaceAll = false
+            )
+            val afterCatRecords = affectedDeckIds.chunked(500).flatMap { deckCategorizationDao.getByDeckIds(it) }
+
+            val label = if (targetCategories.size == 1) {
+                "Delete category '${targetCategories.first().name}'"
+            } else {
+                "Delete ${targetCategories.size} categories"
+            }
+            UndoableAction.CategoryMutationBatch(
+                description = label,
+                beforeCategories = targetCategories,
+                afterCategories = afterCategories,
+                beforeAffectedDecks = beforeAffectedDecks,
+                afterAffectedDecks = afterAffectedDecks,
+                beforeChildCategories = beforeChildCategories,
+                afterChildCategories = afterChildCategories,
+                beforeCategorizationRecords = beforeCatRecords,
+                afterCategorizationRecords = afterCatRecords
+            )
+        }
+        if (action != null) notifyMutated()
+        return action
+    }
+
+    /**
+     * Restores the most recently soft-deleted category (or batch sharing the same deletion
+     * timestamp) directly from the database in parent-first order. Used by the Categories
+     * Restore arrow when the in-memory undo stack is empty (e.g. after app restart).
+     */
+    suspend fun restoreLatestDeletedCategoriesBatch(): Int {
+        val restoredCount = db.withTransaction {
+            val latestTs = categoryDao.getLatestDeletedTimestamp() ?: return@withTransaction 0
+            val batch = categoryDao.getDeletedByTimestampOnce(latestTs)
+            if (batch.isEmpty()) return@withTransaction 0
+            val now = System.currentTimeMillis()
+            val batchIds = batch.map { it.id }
+            batchIds.chunked(500).forEach { chunk ->
+                categoryDao.setDeletedAtBatch(chunk, null, now)
+            }
+            batch.size
+        }
+        if (restoredCount > 0) notifyMutated()
+        return restoredCount
+    }
+
     suspend fun restoreCategory(categoryId: String) {
         categoryDao.setDeletedAt(categoryId, null)
         notifyMutated()
     }
+
     suspend fun permanentlyDeleteCategory(categoryId: String) {
         val now = System.currentTimeMillis()
         db.withTransaction {
@@ -3970,14 +4305,8 @@ class RushRepository(
             val promotedParentId = target?.parentCategoryId
                 ?.takeIf { it != categoryId && categoryDao.getById(it)?.deletedAt == null }
             categoryDao.reparentChildren(categoryId, promotedParentId, now)
-            val allActiveDecks = deckDao.getAllOnce()
-            val clearedDeckIds = allActiveDecks
-                .filter {
-                    it.categoryId == categoryId ||
-                        it.programCategoryId == categoryId ||
-                        it.courseCategoryId == categoryId ||
-                        it.topicCategoryId == categoryId
-                }
+            val affectedDecks = deckDao.getActiveByCategoryIdsOnce(listOf(categoryId))
+            val clearedDeckIds = affectedDecks
                 .filter { d ->
                     val nextProg = d.programCategoryId?.takeIf { it != categoryId }
                     val nextCourse = d.courseCategoryId?.takeIf { it != categoryId }
@@ -3995,15 +4324,12 @@ class RushRepository(
             categoryDao.permanentlyDelete(categoryId)
             if (clearedDeckIds.isNotEmpty()) {
                 val decksNow = deckDao.getAllOnce()
-                val storedMeta = HierarchyCategorizer.decodeMetadata(
-                    settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
-                )
+                val storedMeta = loadStoredCategorizationMetadataPaged()
                 val updatedMeta = HierarchyCategorizer.markDecksUncategorized(storedMeta, clearedDeckIds, decksNow, now)
-                settingsDao.set(
-                    AppSettingsEntity(
-                        HierarchyCategorizer.SETTINGS_METADATA_KEY,
-                        HierarchyCategorizer.encodeMetadata(updatedMeta)
-                    )
+                persistCategorizationMetadataDiffInTransaction(
+                    previous = storedMeta,
+                    next = updatedMeta,
+                    replaceAll = false
                 )
             }
         }
@@ -4325,7 +4651,9 @@ class RushRepository(
                     )
                 }
             val skippedDecks = scoped.decks.size - newDecks.size
-            if (newDecks.isNotEmpty()) deckDao.insertIgnore(newDecks)
+            if (newDecks.isNotEmpty()) {
+                newDecks.chunked(500).forEach { deckDao.insertIgnore(it) }
+            }
 
             // Backfill missing category/tier assignment on existing active decks
             val decksToBackfillCategory = scoped.decks.mapNotNull { incoming ->
@@ -4354,7 +4682,7 @@ class RushRepository(
                 } else null
             }
             if (decksToBackfillCategory.isNotEmpty()) {
-                deckDao.updateAll(decksToBackfillCategory)
+                decksToBackfillCategory.chunked(500).forEach { deckDao.updateAll(it) }
             }
 
             val newDeckIds = newDecks.map { it.id }.toSet()
@@ -4372,8 +4700,9 @@ class RushRepository(
 
             val notesRestored = mergeNotesInTransaction(scoped.deckNotes)
 
-            if (restoreSettings && scoped.settings.isNotEmpty()) {
-                settingsDao.insertIgnore(scoped.settings)
+            val safeSettings = scoped.settings.filterNot { it.key == HierarchyCategorizer.SETTINGS_METADATA_KEY }
+            if (restoreSettings && safeSettings.isNotEmpty()) {
+                settingsDao.insertIgnore(safeSettings)
             }
 
             if (selectedDeckIds == null && scoped.diagnosticAssessments.isNotEmpty()) {
@@ -5028,18 +5357,21 @@ class RushRepository(
         replaceExisting: Boolean = true
     ): ApkjRestoreSummary {
         val summary = db.withTransaction {
-            val userSettings = payload.settings.filterNot { it.key.startsWith("gdrive_") }
+            val userSettings = payload.settings.filterNot {
+                it.key.startsWith("gdrive_") || it.key == HierarchyCategorizer.SETTINGS_METADATA_KEY
+            }
             if (replaceExisting) {
                 noteDao.deleteAll()
                 historyDao.deleteAll()
                 cardImageDao.deleteAll()
                 cardDao.deleteAll()
+                deckCategorizationDao.deleteAll()
                 deckDao.deleteAll()
                 categoryDao.deleteAll()
                 activityLogDao.clearAll()
 
-                categoryDao.upsertAll(payload.categories)
-                deckDao.upsertAll(payload.decks)
+                payload.categories.chunked(500).forEach { categoryDao.upsertAll(it) }
+                payload.decks.chunked(500).forEach { deckDao.upsertAll(it) }
                 payload.cards.chunked(500).forEach { cardDao.upsertAll(it) }
                 payload.cardImages.chunked(500).forEach { cardImageDao.upsertAll(it) }
                 payload.reviewHistory.chunked(500).forEach { historyDao.upsertAll(it) }
@@ -5133,8 +5465,8 @@ class RushRepository(
                         else -> null
                     }
                 }
-                if (decksToInsert.isNotEmpty()) deckDao.insertIgnore(decksToInsert)
-                if (decksToUpdate.isNotEmpty()) deckDao.updateAll(decksToUpdate)
+                if (decksToInsert.isNotEmpty()) decksToInsert.chunked(500).forEach { deckDao.insertIgnore(it) }
+                if (decksToUpdate.isNotEmpty()) decksToUpdate.chunked(500).forEach { deckDao.updateAll(it) }
 
                 val cardsToInsert = payload.cards
                     .filter { it.id !in existingCards }
@@ -5294,17 +5626,20 @@ class RushRepository(
         replaceExisting: Boolean = true
     ): ApkjRestoreSummary {
         return db.withTransaction {
-            val userSettings = payload.settings.filterNot { it.key.startsWith("gdrive_") }
+            val userSettings = payload.settings.filterNot {
+                it.key.startsWith("gdrive_") || it.key == HierarchyCategorizer.SETTINGS_METADATA_KEY
+            }
             if (replaceExisting) {
                 noteDao.deleteAll()
                 historyDao.deleteAll()
                 cardImageDao.deleteAll()
                 cardDao.deleteAll()
+                deckCategorizationDao.deleteAll()
                 deckDao.deleteAll()
                 categoryDao.deleteAll()
 
-                categoryDao.upsertAll(payload.categories)
-                deckDao.upsertAll(payload.decks)
+                payload.categories.chunked(500).forEach { categoryDao.upsertAll(it) }
+                payload.decks.chunked(500).forEach { deckDao.upsertAll(it) }
                 payload.cards.chunked(500).forEach { cardDao.upsertAll(it) }
                 payload.cardImages.chunked(500).forEach { cardImageDao.upsertAll(it) }
                 payload.reviewHistory.chunked(500).forEach { historyDao.upsertAll(it) }

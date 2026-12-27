@@ -859,6 +859,9 @@ object AnalyticsEngine {
         }
 
         // 3. Build lightweight hierarchy structure graph
+        // Strict hierarchy invariant for Categorical Learning Progress:
+        //   Program -> Course -> Major Topic -> Subtopic -> Specific Learning Area -> Decks
+        // ONLY HierarchyLevel.PROGRAM nodes may appear in rootIds at the top level.
         data class MutableNode(
             val id: String,
             val level: HierarchyLevel,
@@ -870,34 +873,189 @@ object AnalyticsEngine {
         )
 
         val nodesById = LinkedHashMap<String, MutableNode>()
+        // Canonical lookup: (parentId, level, normalizedName) -> nodeId to prevent duplicate nodes
+        val nodeIdByParentLevelName = HashMap<String, String>()
+        // Secondary lookup: (level, normalizedName) -> list of nodeIds (used to merge orphaned topics under their existing course/program)
+        val nodeIdsByLevelName = HashMap<String, LinkedHashSet<String>>()
+
+        fun canonicalKey(parentId: String?, level: HierarchyLevel, name: String): String =
+            "${parentId ?: "ROOT"}::${level.name}::${name.trim().lowercase()}"
+
+        fun levelNameKey(level: HierarchyLevel, name: String): String =
+            "${level.name}::${name.trim().lowercase()}"
+
+        fun registerNode(
+            preferredId: String,
+            level: HierarchyLevel,
+            rawName: String,
+            parentId: String?
+        ): MutableNode {
+            val cleanName = rawName.trim()
+            val cKey = canonicalKey(parentId, level, cleanName)
+            nodeIdByParentLevelName[cKey]?.let { existingId ->
+                nodesById[existingId]?.let { return it }
+            }
+            val existingById = nodesById[preferredId]
+            if (existingById != null && existingById.level == level) {
+                if (existingById.parentId == null && parentId != null && parentId != existingById.id) {
+                    existingById.parentId = parentId
+                    nodesById[parentId]?.childIds?.add(existingById.id)
+                    nodeIdByParentLevelName[cKey] = existingById.id
+                }
+                return existingById
+            }
+            val finalId = if (preferredId !in nodesById) {
+                preferredId
+            } else {
+                HierarchyCategorizer.slugId(level, "${parentId ?: "root"}:$cleanName")
+            }
+            val created = MutableNode(
+                id = finalId,
+                level = level,
+                name = cleanName,
+                parentId = parentId
+            )
+            nodesById[finalId] = created
+            nodeIdByParentLevelName[cKey] = finalId
+            nodeIdsByLevelName.getOrPut(levelNameKey(level, cleanName)) { LinkedHashSet() }.add(finalId)
+            if (parentId != null && parentId != finalId) {
+                nodesById[parentId]?.childIds?.add(finalId)
+            }
+            return created
+        }
+
+        // Helper: resolve CategoryEntity ancestor chain (Program -> Course -> Topic) for any categoryId
+        fun resolveCategoryAncestors(startCatId: String?): Map<HierarchyLevel, CategoryEntity> {
+            if (startCatId.isNullOrBlank()) return emptyMap()
+            val result = LinkedHashMap<HierarchyLevel, CategoryEntity>()
+            var cur = categoriesById[startCatId]
+            val seen = HashSet<String>()
+            while (cur != null && seen.add(cur.id)) {
+                val mappedLevel = when (cur.level) {
+                    CategoryLevel.PROGRAM -> HierarchyLevel.PROGRAM
+                    CategoryLevel.COURSE -> HierarchyLevel.COURSE
+                    CategoryLevel.TOPIC -> HierarchyLevel.MAJOR_TOPIC
+                    CategoryLevel.GENERAL -> null
+                }
+                if (mappedLevel != null && mappedLevel !in result) {
+                    result[mappedLevel] = cur
+                }
+                cur = cur.parentCategoryId?.let { categoriesById[it] }
+            }
+            return result
+        }
+
+        // Pass 1: Insert all decks that have a complete or resolvable Program ancestor first
+        // so that canonical Program -> Course -> Major Topic paths are established before orphan reconciliation.
+        data class ResolvedDeckChain(
+            val deck: DeckEntity,
+            val assignedLevel: HierarchyLevel,
+            val chain: List<Pair<HierarchyLevel, HierarchyNodeRefDto>>
+        )
+
+        val resolvedDecksWithProgram = ArrayList<ResolvedDeckChain>(activeDecks.size)
+        val resolvedDecksWithoutProgram = ArrayList<ResolvedDeckChain>()
+
         activeDecks.forEach { deck ->
             val rec: DeckCategorizationRecordDto = metadata.records[deck.id] ?: return@forEach
             val assignedLevel = HierarchyCategorizer.getAssignedLevel(rec) ?: return@forEach
-            val chain = HierarchyLevel.ORDERED.mapNotNull { lvl ->
-                rec.hierarchy[lvl.key]?.takeIf { it.name.isNotBlank() }?.let { lvl to it }
+
+            val mergedHierarchy = LinkedHashMap<HierarchyLevel, HierarchyNodeRefDto>()
+            HierarchyLevel.ORDERED.forEach { lvl ->
+                rec.hierarchy[lvl.key]?.takeIf { it.name.isNotBlank() }?.let { ref ->
+                    mergedHierarchy[lvl] = ref
+                }
             }
-            var prevNodeId: String? = null
-            chain.forEach { (lvl, ref) ->
-                val nodeId = ref.id.ifBlank { HierarchyCategorizer.slugId(lvl, ref.name) }
-                val node = nodesById.getOrPut(nodeId) {
-                    MutableNode(id = nodeId, level = lvl, name = ref.name.trim(), parentId = prevNodeId)
+
+            // Backfill missing Program/Course/Topic ancestors from deck category columns & CategoryEntity parent chain
+            val candidateCatIds = listOfNotNull(
+                deck.topicCategoryId,
+                deck.courseCategoryId,
+                deck.programCategoryId,
+                deck.categoryId
+            )
+            candidateCatIds.forEach { cid ->
+                resolveCategoryAncestors(cid).forEach { (lvl, catEntity) ->
+                    if (lvl !in mergedHierarchy && catEntity.name.isNotBlank()) {
+                        mergedHierarchy[lvl] = HierarchyNodeRefDto(
+                            id = HierarchyCategorizer.slugId(lvl, catEntity.name),
+                            name = catEntity.name.trim(),
+                            level = lvl.key
+                        )
+                    }
                 }
-                if (node.parentId == null && prevNodeId != null && prevNodeId != nodeId) {
-                    node.parentId = prevNodeId
+            }
+
+            // If a COURSE or MAJOR_TOPIC is present in mergedHierarchy without a PROGRAM, try matching by CategoryEntity name
+            if (HierarchyLevel.PROGRAM !in mergedHierarchy) {
+                val topicName = mergedHierarchy[HierarchyLevel.MAJOR_TOPIC]?.name?.trim()?.lowercase()
+                val courseName = mergedHierarchy[HierarchyLevel.COURSE]?.name?.trim()?.lowercase()
+                val matchedCourse = courseName?.let { categoryByLevelAndName["${CategoryLevel.COURSE.name}::$it"] }
+                val matchedTopic = topicName?.let { categoryByLevelAndName["${CategoryLevel.TOPIC.name}::$it"] }
+                val inferredAncestors = resolveCategoryAncestors(matchedCourse?.id ?: matchedTopic?.id)
+                inferredAncestors.forEach { (lvl, catEntity) ->
+                    if (lvl !in mergedHierarchy && catEntity.name.isNotBlank()) {
+                        mergedHierarchy[lvl] = HierarchyNodeRefDto(
+                            id = HierarchyCategorizer.slugId(lvl, catEntity.name),
+                            name = catEntity.name.trim(),
+                            level = lvl.key
+                        )
+                    }
                 }
-                if (prevNodeId != null && prevNodeId != nodeId) {
-                    nodesById[prevNodeId]?.childIds?.add(nodeId)
-                }
-                node.deckIds.add(deck.id)
-                if (lvl == assignedLevel && node.primaryDeckId == null) {
-                    node.primaryDeckId = deck.id
-                }
-                prevNodeId = nodeId
+            }
+
+            val orderedChain = HierarchyLevel.ORDERED.mapNotNull { lvl ->
+                mergedHierarchy[lvl]?.let { lvl to it }
+            }
+            if (orderedChain.isEmpty()) return@forEach
+
+            val item = ResolvedDeckChain(deck, assignedLevel, orderedChain)
+            if (HierarchyLevel.PROGRAM in mergedHierarchy) {
+                resolvedDecksWithProgram.add(item)
+            } else {
+                resolvedDecksWithoutProgram.add(item)
             }
         }
 
-        // Also include user-created categories with 0 decks yet so "+ Create Category" appears immediately
-        val userCategories = activeCategories.filter { !it.id.startsWith("auto-cat") }
+        fun attachDeckChain(item: ResolvedDeckChain) {
+            var prevNodeId: String? = null
+            item.chain.forEach { (lvl, ref) ->
+                // If this is a non-Program node with no parent yet, check if an identical node
+                // already exists nested under a Program/Course so we never duplicate it as an orphan.
+                val resolvedNode = if (prevNodeId == null && lvl != HierarchyLevel.PROGRAM) {
+                    val existingNestedId = nodeIdsByLevelName[levelNameKey(lvl, ref.name)]
+                        ?.firstOrNull { candidateId -> nodesById[candidateId]?.parentId != null }
+                    if (existingNestedId != null) {
+                        nodesById[existingNestedId]!!
+                    } else {
+                        registerNode(
+                            preferredId = ref.id.ifBlank { HierarchyCategorizer.slugId(lvl, ref.name) },
+                            level = lvl,
+                            rawName = ref.name,
+                            parentId = null
+                        )
+                    }
+                } else {
+                    registerNode(
+                        preferredId = ref.id.ifBlank { HierarchyCategorizer.slugId(lvl, ref.name) },
+                        level = lvl,
+                        rawName = ref.name,
+                        parentId = prevNodeId
+                    )
+                }
+                resolvedNode.deckIds.add(item.deck.id)
+                if (lvl == item.assignedLevel && resolvedNode.primaryDeckId == null) {
+                    resolvedNode.primaryDeckId = item.deck.id
+                }
+                prevNodeId = resolvedNode.id
+            }
+        }
+
+        resolvedDecksWithProgram.forEach(::attachDeckChain)
+        resolvedDecksWithoutProgram.forEach(::attachDeckChain)
+
+        // Include active categories (including user-created categories with 0 decks yet)
+        // strictly preserving their Program -> Course -> Major Topic parent chain.
         fun catDepth(c: CategoryEntity): Int {
             var d = 0
             var cur = c.parentCategoryId
@@ -909,43 +1067,51 @@ object AnalyticsEngine {
             return d
         }
         val categoryNodeIdByCatId = HashMap<String, String>()
-        userCategories.sortedBy { catDepth(it) }.forEach { cat ->
+        activeCategories.sortedBy { catDepth(it) }.forEach { cat ->
             val cleanName = cat.name.trim()
             if (cleanName.isBlank()) return@forEach
             val depth = catDepth(cat)
-            val catLevel = when (depth) {
-                0 -> when (cat.level) {
-                    CategoryLevel.COURSE -> HierarchyLevel.COURSE
-                    CategoryLevel.TOPIC -> HierarchyLevel.MAJOR_TOPIC
-                    else -> HierarchyLevel.PROGRAM
+            val catLevel = when (cat.level) {
+                CategoryLevel.PROGRAM -> HierarchyLevel.PROGRAM
+                CategoryLevel.COURSE -> HierarchyLevel.COURSE
+                CategoryLevel.TOPIC -> HierarchyLevel.MAJOR_TOPIC
+                CategoryLevel.GENERAL -> when (depth) {
+                    0 -> HierarchyLevel.PROGRAM
+                    1 -> HierarchyLevel.COURSE
+                    2 -> HierarchyLevel.MAJOR_TOPIC
+                    3 -> HierarchyLevel.SUBTOPIC
+                    else -> HierarchyLevel.SPECIFIC_LEARNING_AREA
                 }
-                1 -> HierarchyLevel.COURSE
-                2 -> HierarchyLevel.MAJOR_TOPIC
-                3 -> HierarchyLevel.SUBTOPIC
-                else -> HierarchyLevel.SPECIFIC_LEARNING_AREA
             }
             val parentNodeId = cat.parentCategoryId?.let { categoryNodeIdByCatId[it] }
-            val existingMatch = nodesById.values.firstOrNull { candidate ->
-                candidate.parentId == parentNodeId &&
-                    candidate.level == catLevel &&
-                    candidate.name.trim().equals(cleanName, ignoreCase = true)
+            // Skip orphan auto-generated non-Program categories so they never leak to top level
+            if (cat.id.startsWith("auto-cat") && catLevel != HierarchyLevel.PROGRAM && parentNodeId == null) {
+                val existingNested = nodeIdsByLevelName[levelNameKey(catLevel, cleanName)]
+                    ?.firstOrNull { nodesById[it]?.parentId != null }
+                if (existingNested != null) {
+                    categoryNodeIdByCatId[cat.id] = existingNested
+                }
+                return@forEach
             }
+            val existingMatch = nodesById[nodeIdByParentLevelName[canonicalKey(parentNodeId, catLevel, cleanName)]]
+                ?: if (parentNodeId == null && catLevel != HierarchyLevel.PROGRAM) {
+                    nodeIdsByLevelName[levelNameKey(catLevel, cleanName)]
+                        ?.firstOrNull { nodesById[it]?.parentId != null }
+                        ?.let { nodesById[it] }
+                } else {
+                    null
+                }
             if (existingMatch != null) {
                 categoryNodeIdByCatId[cat.id] = existingMatch.id
                 return@forEach
             }
-            val nodeId = "cat:${cat.id}"
-            val created = MutableNode(
-                id = nodeId,
+            val created = registerNode(
+                preferredId = "cat:${cat.id}",
                 level = catLevel,
-                name = cleanName,
+                rawName = cleanName,
                 parentId = parentNodeId
             )
-            nodesById[nodeId] = created
-            if (parentNodeId != null) {
-                nodesById[parentNodeId]?.childIds?.add(nodeId)
-            }
-            categoryNodeIdByCatId[cat.id] = nodeId
+            categoryNodeIdByCatId[cat.id] = created.id
         }
 
         val expandedMemo = HashMap<String, Set<String>>(nodesById.size)
@@ -1012,11 +1178,12 @@ object AnalyticsEngine {
             sortedEntries[id] = entry.copy(childIds = sortedChildIds)
         }
 
+        // STRICT INVARIANT: Only HierarchyLevel.PROGRAM nodes appear at the top level of
+        // Categorical Learning Progress. Courses and Major Topics stay strictly nested underneath.
         val rootIds = sortedEntries.values
-            .filter { it.parentId == null || it.parentId !in sortedEntries }
+            .filter { it.level == HierarchyLevel.PROGRAM && (it.parentId == null || it.parentId !in sortedEntries) }
             .sortedWith(
                 compareByDescending<HierarchyIndexEntry> { it.isPinned }
-                    .thenBy { it.level.depthOrder }
                     .thenByDescending { it.totalCardsHint }
                     .thenBy { it.name.lowercase() }
             )

@@ -148,6 +148,7 @@ fun RushAppShell(vm: RushViewModel) {
     val undoToast by vm.undoToast.collectAsState()
     val canUndo by vm.canUndo.collectAsState()
     val canRedo by vm.canRedo.collectAsState()
+    val hasDeletedCategories by vm.hasDeletedCategories.collectAsState()
     val driveStatus by vm.driveBackupStatus.collectAsState()
     val appUpdateState by vm.appUpdateState.collectAsState()
     val homeDiagnosticState by vm.homeDiagnosticState.collectAsState()
@@ -291,6 +292,7 @@ fun RushAppShell(vm: RushViewModel) {
     val isOnReviewerRoute = currentRoute == RushRoutes.REVIEWER ||
         currentRoute == RushRoutes.REVIEW_MAIN_DECK ||
         currentRoute == RushRoutes.REVIEW_CRAM
+    val isOnCategoriesRoute = currentRoute == RushRoutes.CATEGORIES
     var reviewerPreviousOwner by remember { mutableStateOf<String?>(null) }
     var reviewerCanGoPrevious by remember { mutableStateOf(false) }
     var reviewerGoPreviousAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -466,22 +468,25 @@ fun RushAppShell(vm: RushViewModel) {
                             }
                             IconButton(
                                 onClick = {
-                                    if (isOnReviewerRoute) {
-                                        reviewerGoPreviousAction?.invoke()
-                                    } else {
-                                        vm.undo()
+                                    when {
+                                        isOnReviewerRoute -> reviewerGoPreviousAction?.invoke()
+                                        canUndo -> vm.undo()
+                                        isOnCategoriesRoute && hasDeletedCategories -> vm.restoreLatestDeletedCategories()
                                     }
                                 },
-                                enabled = if (isOnReviewerRoute) {
-                                    reviewerCanGoPrevious && reviewerGoPreviousAction != null
-                                } else {
-                                    canUndo
+                                enabled = when {
+                                    isOnReviewerRoute -> reviewerCanGoPrevious && reviewerGoPreviousAction != null
+                                    else -> canUndo || (isOnCategoriesRoute && hasDeletedCategories)
                                 },
                                 modifier = Modifier.guideTarget(GuideTargets.TOP_UNDO)
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Rounded.Undo,
-                                    contentDescription = if (isOnReviewerRoute) "Reverse to Previous Card" else "Undo"
+                                    contentDescription = when {
+                                        isOnReviewerRoute -> "Reverse to Previous Card"
+                                        isOnCategoriesRoute && !canUndo && hasDeletedCategories -> "Restore Deleted Categories"
+                                        else -> "Undo"
+                                    }
                                 )
                             }
                             IconButton(
@@ -680,6 +685,7 @@ fun RushAppShell(vm: RushViewModel) {
                         },
                         onRenameCategory = vm::renameCategory,
                         onDeleteCategory = vm::deleteCategory,
+                        onDeleteCategoriesBatch = vm::deleteCategoriesBatch,
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
                         onStudyDeck = { navController.navigate(RushRoutes.reviewer(it)) },
                         onToggleFavorite = vm::toggleDeckFavorite,

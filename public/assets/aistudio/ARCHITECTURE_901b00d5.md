@@ -16,8 +16,8 @@ app/
     │   │   │   ├── drive/            # GoogleDriveApiClient, AuthHelper, BackupCoordinator (staged RUSH/Sync + RUSH/Backups), LinkParser, Models, RushSyncMetadata
     │   │   │   ├── export/           # ApkgPackageManager.kt (.rush/.apkg routing + anki2/anki21b), DeckExporter.kt (.rush/.apkg/CSV/TSV/TXT)
     │   │       │   ├── importer/         # QuizletImporter.kt, BulkImporter.kt, NoteDocumentParser.kt (DOCX/DOC/PDF)
-    │   │       │   ├── local/            # RushDatabase.kt (v14), CardImageStorage.kt, NoteAttachmentStorage.kt, dao/*, entity/*
-    │   │       │   └── repository/       # RushRepository.kt (Room transactions, flows, tracked mutations, undo/redo, Cram/Diagnostic, notes, validateRushArchiveFile)
+    │   │       │   ├── local/            # RushDatabase.kt (v16), CardImageStorage.kt, NoteAttachmentStorage.kt, dao/* (incl. DeckCategorizationDao), entity/* (incl. DeckCategorizationEntity)
+    │   │       │   └── repository/       # RushRepository.kt (Room transactions, flows, normalized deck_categorization chunked reads/writes, tracked batch category delete/restore, undo/redo, Cram/Diagnostic, notes, validateRushArchiveFile)
     │   │       ├── domain/
     │   │       │   ├── AnalyticsEngine.kt        # Dashboard, heatmap, retention & per-deck mastery calculations
     │   │       │   ├── CardTypeDetector.kt       # Automatic & manual BASIC / CLOZE / MULTIPLE_CHOICE, resolveEffectiveCardType & filter matching
@@ -44,7 +44,7 @@ app/
 
 ---
 
-## 2. Database Schema (`RushDatabase`, Version 14) & Migrations
+## 2. Database Schema (`RushDatabase`, Version 16) & Migrations
 Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enums (`DeckSourceType`, `CardStatus`, `ReviewRating`, `CramDifficulty`, `StudyMode`, `CardType`, `ActivityType`, `DiagnosticAssessmentStatus`, `DiagnosticClassification`, `CategoryLevel`, `CramSessionStatus`, `CramEvaluation`) to `String` (with `StudyCardFilter` also defined in `Converters.kt` for study-format filtering: `FLASHCARDS`, `MCQ`).
 
 ### Entities & Relationships
@@ -60,11 +60,12 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
 10. **`deck_notes` (`DeckNoteEntity`)**: `id` (PK), `deckId` (FK -> `decks.id` `CASCADE`), `title`, `contentJson` (`NoteRichDocument` serialized blocks: headings, paragraphs, lists, tables, images, documents), `plainTextPreview`, `contentHash` (canonical SHA-256 deduplication key), `sortOrder`, `createdAt`, `updatedAt`, `deletedAt`.
 11. **`cram_sessions` (`CramSessionEntity`)** & **`cram_question_states` (`CramQuestionStateEntity`)**: Persistent Flashcard & MCQ Cram session state (`cardFilterKey`, score counters, queue order JSON) and per-card question states (`UNIQUE(sessionId, cardId)`, `selectedChoiceLabel`, `isRationaleRevealed`, `evaluation`, `isSkipped`).
 12. **`fsrs_parameter_sets` (`FsrsParameterSetEntity`)**: Versioned FSRS-6 parameter sets (`default_fsrs6_v1`).
+13. **`deck_categorization` (`DeckCategorizationEntity`)**: Normalized per-deck 5-tier hierarchical categorization table (`deckId` PK + FK -> `decks.id` `CASCADE`, `assignedLevel`, `source`, `confidence`, `reason`, `parentDeckId`, `programId`, `programName`, `programCategoryId`, `courseId`, `courseName`, `courseCategoryId`, `majorTopicId`, `majorTopicName`, `majorTopicCategoryId`, `subtopicId`, `subtopicName`, `specificAreaId`, `specificAreaName`, `updatedAt`, `confirmedAt`) with 6 indexes (`assignedLevel`, `programId`, `courseId`, `majorTopicId`, `source`, `updatedAt`) eliminating the 2 MB SQLite `CursorWindow` single-row limit.
 
 ### Registered DAOs on `RushDatabase`
-`CategoryDao`, `DeckDao`, `CardDao`, `CardImageDao`, `ReviewHistoryDao`, `SettingsDao`, `ActivityLogDao`, `DiagnosticDao`, `NoteDao`, `CramSessionDao`, `FsrsParameterSetDao`.
+`CategoryDao`, `DeckDao`, `DeckCategorizationDao`, `CardDao`, `CardImageDao`, `ReviewHistoryDao`, `SettingsDao`, `ActivityLogDao`, `DiagnosticDao`, `NoteDao`, `CramSessionDao`, `FsrsParameterSetDao`.
 
-### Migration Chain (`MIGRATION_2_3` -> `MIGRATION_13_14`)
+### Migration Chain (`MIGRATION_2_3` -> `MIGRATION_15_16`)
 - **`2 -> 3`**: Adds `decks.parentDeckId` (indexed) and `decks.isMainDeck`.
 - **`3 -> 4`**: Adds `cards.cramDifficulty` (indexed).
 - **`4 -> 5`**: Adds `cards.cramReviewCount` and `cards.lastCramStudiedAt`.
@@ -77,6 +78,8 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
 - **`11 -> 12`**: Creates `cram_sessions` and `cram_question_states` with `UNIQUE(sessionId, cardId)` and `CASCADE` foreign keys.
 - **`12 -> 13`**: Adds `reviewType`, `schedulerVersion`, and `parameterSetId` columns to `review_history`, creates `fsrs_parameter_sets`, and seeds `default_fsrs6_v1`.
 - **`13 -> 14`**: Adds `categories.level` (default `'GENERAL'`), `decks.{programCategoryId, courseCategoryId, topicCategoryId}` with indexes, and `cram_question_states.isSkipped` (default `0`).
+- **`14 -> 15`**: Adds `categories.isPinned` (default `0`).
+- **`15 -> 16`**: Creates normalized `deck_categorization` table + 6 indexes; repository performs safe 512 KB `SUBSTR`-chunked migration from any legacy `app_settings` (`rush_hierarchy_categorization_v1`) blob into `deck_categorization` and removes the legacy blob.
 
 ---
 
@@ -85,10 +88,10 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
 - **Drawer Top-Level Routes:**
   - `home` (`HomeScreen`): Dashboard overview, study stats, `StudyHeatmap`, `SmartWeeklyDiagnosticCard` (with outer-only red border/glow when due or unfinished), pinned/recent decks, and quick navigation actions.
   - `all_decks` (`AllDecksScreen`): Full deck tree browser, reordering, multi-select move/delete.
-  - `categories` (`CategoriesScreen`): Category CRUD and filtered deck browsing.
+  - `categories` (`CategoriesScreen`): Category CRUD, multi-select mode with **Select All**, Cancel, transactional batch deletion (preserving decks/cards), top-bar **Restore** arrow for single/batch category undo, and filtered deck browsing.
   - `favorites` (`FavoritesScreen`): Starred decks and favorite cards search.
   - `recently_studied` (`RecentlyStudiedScreen`): Recent study sessions & activity log feed.
-  - `history` (`LearningHistoryScreen`): `StudyHeatmap`, collection learning progress, review recommendations, Categorical Learning Progress (`Programs` and `Courses` tabs with organizer drill-down), Study Improvement & Performance (battery-health grid cards for `Needs More Attention` and `Performing Well`), unified **Deck Mastery Overview** (`Courses` | `Topics` tabs with interactive directional arrow + 8-mode sort selector covering Most/Least reviewed, Highest/Lowest mastery, Highest/Lowest accuracy, and Most/Least improved using `AdaptiveFitText` uniform tiles), and review history management, styled with `RushModernCard` and `RushGlassSubSurface` rounded containers.
+  - `history` (`LearningHistoryScreen`): `StudyHeatmap`, collection learning progress, review recommendations, lazy `LazyColumn` Categorical Learning Progress (strictly Programs-only at top level drilling down `Program -> Course -> Major Topic -> Subtopic -> Specific Learning Area`), Study Improvement & Performance (battery-health grid cards for `Needs More Attention` and `Performing Well`), unified **Deck Mastery Overview** (`Courses` | `Topics` tabs with interactive directional arrow + 8-mode sort selector covering Most/Least reviewed, Highest/Lowest mastery, Highest/Lowest accuracy, and Most/Least improved using `AdaptiveFitText` uniform tiles), and review history management, styled with `RushModernCard` and `RushGlassSubSurface` rounded containers.
   - `import` (`ImportScreen`): `.rush`/`.apkg`/`.apkj`/`.rushfile` file picker, Quizlet single/bulk/folder importer (`QuizletWebViewDialog`), and bulk text/CSV parser.
   - `create` (`CreateScreen`): New deck/subdeck creation flow.
   - `export` (`ExportScreen`): Multi-deck export defaulting to `.rush` (`ExportFormat.RUSH`), plus `.apkg`, CSV, TSV, JSON, or TXT.

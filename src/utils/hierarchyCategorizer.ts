@@ -144,29 +144,44 @@ function buildAutoDeckRecord(params: {
 
   const selfRank = levelRank(assignedLevel);
 
-  // 1. Only seed ancestor slots strictly ABOVE this deck's assigned level from explicit CategoryEntity
-  // assignments so a root PROGRAM deck never collides with a legacy category label ("Nursing › NURSING").
+  // 1. Seed slots from explicit non-auto user CategoryEntity assignments so decks assigned to
+  // a user Program/Course/Major Topic category anchor cleanly to that category instead of
+  // promoting the deck title into a duplicate top-level Program.
   const resolvedCats = resolveDeckCategorizationIds(deck, categoriesById);
-  if (resolvedCats.programCategoryId && levelRank('PROGRAM') < selfRank) {
+  const explicitUserProg =
+    resolvedCats.programCategoryId && !resolvedCats.programCategoryId.startsWith('auto-cat:')
+      ? categoriesById.get(resolvedCats.programCategoryId)
+      : undefined;
+  const explicitUserCourse =
+    resolvedCats.courseCategoryId && !resolvedCats.courseCategoryId.startsWith('auto-cat:')
+      ? categoriesById.get(resolvedCats.courseCategoryId)
+      : undefined;
+  const explicitUserTopic =
+    resolvedCats.topicCategoryId && !resolvedCats.topicCategoryId.startsWith('auto-cat:')
+      ? categoriesById.get(resolvedCats.topicCategoryId)
+      : undefined;
+
+  if (resolvedCats.programCategoryId) {
     const cat = categoriesById.get(resolvedCats.programCategoryId);
-    if (cat?.name.trim()) {
+    if (cat?.name.trim() && (levelRank('PROGRAM') < selfRank || Boolean(explicitUserProg))) {
       slots.PROGRAM = { id: `cat:${cat.id}`, label: cat.name.trim(), level: 'PROGRAM' };
     }
   }
-  if (resolvedCats.courseCategoryId && levelRank('COURSE') < selfRank) {
+  if (resolvedCats.courseCategoryId) {
     const cat = categoriesById.get(resolvedCats.courseCategoryId);
-    if (cat?.name.trim()) {
+    if (cat?.name.trim() && (levelRank('COURSE') < selfRank || Boolean(explicitUserCourse))) {
       slots.COURSE = { id: `cat:${cat.id}`, label: cat.name.trim(), level: 'COURSE' };
     }
   }
-  if (resolvedCats.topicCategoryId && levelRank('MAJOR_TOPIC') < selfRank) {
+  if (resolvedCats.topicCategoryId) {
     const cat = categoriesById.get(resolvedCats.topicCategoryId);
-    if (cat?.name.trim()) {
+    if (cat?.name.trim() && (levelRank('MAJOR_TOPIC') < selfRank || Boolean(explicitUserTopic))) {
       slots.MAJOR_TOPIC = { id: `cat:${cat.id}`, label: cat.name.trim(), level: 'MAJOR_TOPIC' };
     }
   }
 
-  // 2. Walk deck ancestors from root down to self, overlaying actual parent-child deck hierarchy.
+  // 2. Walk deck ancestors from root down to self, overlaying actual parent-child deck hierarchy
+  // without clobbering explicit user-assigned category slots.
   const chain: DeckEntity[] = [];
   const visited = new Set<string>();
   let cur: DeckEntity | undefined = deck;
@@ -179,6 +194,13 @@ function buildAutoDeckRecord(params: {
   for (const node of chain) {
     const lvl = node.id === deck.id ? assignedLevel : assignedByDeckId.get(node.id);
     if (!lvl) continue;
+    if (
+      (lvl === 'PROGRAM' && explicitUserProg && slots.PROGRAM) ||
+      (lvl === 'COURSE' && explicitUserCourse && slots.COURSE) ||
+      (lvl === 'MAJOR_TOPIC' && explicitUserTopic && slots.MAJOR_TOPIC)
+    ) {
+      continue;
+    }
     const cleanTitle = node.title.trim() || 'Untitled Deck';
     slots[lvl] = {
       id: `deck:${node.id}`,
@@ -262,13 +284,16 @@ export function reconcileCategorizationMetadata(
     return depth;
   };
 
-  // Pass 1: Top-down structural assignment — roots are PROGRAM, children strictly cascade +1 tier down.
+  // Pass 1: Top-down structural assignment — roots are PROGRAM unless anchored to an explicit
+  // user Course/Topic category or carrying a valid current-schema non-PROGRAM classification;
+  // children strictly cascade +1 tier down.
   const topDownDecks = [...activeDecks].sort((a, b) => getDepth(a.id) - getDepth(b.id));
   const finalAssignedLevel = new Map<string, ConcreteHierarchyLevel>();
   const excludedSourceByDeck = new Map<string, 'UNCATEGORIZED' | 'NORMAL'>();
   const finalConfidence = new Map<string, number>();
   const finalReason = new Map<string, string>();
   const manualPreservedIds = new Set<string>();
+  const existingAutoPreservedIds = new Set<string>();
 
   for (const deck of topDownDecks) {
     const existing = existingRecords[deck.id];
@@ -320,6 +345,55 @@ export function reconcileCategorizationMetadata(
       continue;
     }
 
+    // Check explicit non-auto user category assignment on root decks so assigning a deck
+    // directly to a Major Topic or Course category never promotes it into a top-level Program.
+    const resolvedCats = resolveDeckCategorizationIds(deck, categoriesById);
+    const hasExplicitTopicCat = Boolean(
+      resolvedCats.topicCategoryId &&
+        !resolvedCats.topicCategoryId.startsWith('auto-cat:') &&
+        categoriesById.has(resolvedCats.topicCategoryId),
+    );
+    const hasExplicitCourseCat = Boolean(
+      resolvedCats.courseCategoryId &&
+        !resolvedCats.courseCategoryId.startsWith('auto-cat:') &&
+        categoriesById.has(resolvedCats.courseCategoryId),
+    );
+
+    if (!parentDeck && (hasExplicitTopicCat || hasExplicitCourseCat)) {
+      const catLevel: ConcreteHierarchyLevel = hasExplicitTopicCat ? 'MAJOR_TOPIC' : 'COURSE';
+      finalAssignedLevel.set(deck.id, catLevel);
+      finalConfidence.set(deck.id, 1.0);
+      finalReason.set(
+        deck.id,
+        `Categorized via explicit ${HIERARCHY_LEVEL_LABELS[catLevel]} category`,
+      );
+      continue;
+    }
+
+    // Preserve valid current-schema non-PROGRAM records (e.g., imported/partial Major Topic records)
+    // so they are never erroneously promoted into top-level Programs.
+    if (
+      !parentDeck &&
+      !isLegacySchema &&
+      !forceAutoRedetect &&
+      !parentChanged &&
+      existing &&
+      existing.assignedLevel !== 'PROGRAM' &&
+      existing.assignedLevel !== 'UNCLASSIFIED' &&
+      Boolean(
+        existing.course ||
+          existing.majorTopic ||
+          existing.subtopic ||
+          existing.specificLearningArea,
+      )
+    ) {
+      finalAssignedLevel.set(deck.id, existing.assignedLevel);
+      finalConfidence.set(deck.id, existing.confidence);
+      finalReason.set(deck.id, existing.reason);
+      existingAutoPreservedIds.add(deck.id);
+      continue;
+    }
+
     const expectedLevel = inferStructuralLevel(parentLevel);
     finalAssignedLevel.set(deck.id, expectedLevel);
     finalConfidence.set(deck.id, 1.0);
@@ -368,7 +442,7 @@ export function reconcileCategorizationMetadata(
 
     const expectedLevel = finalAssignedLevel.get(deck.id) ?? 'PROGRAM';
 
-    if (manualPreservedIds.has(deck.id) && existing) {
+    if ((manualPreservedIds.has(deck.id) || existingAutoPreservedIds.has(deck.id)) && existing) {
       records[deck.id] = {
         ...existing,
         deckId: deck.id,
@@ -883,6 +957,341 @@ export function deleteCategorySafely(
     deletedCategory: target,
     affectedDeckCount,
     reparentedChildCount,
+  };
+}
+
+export interface CategoryBatchDeletionSnapshot {
+  deletedAt: number;
+  deletedCategories: CategoryEntity[];
+  reparentedChildrenBefore: Array<{ categoryId: string; previousParentId: string | null }>;
+  affectedDecksBefore: Array<{
+    deckId: string;
+    categoryId: string | null;
+    programCategoryId: string | null;
+    courseCategoryId: string | null;
+    topicCategoryId: string | null;
+  }>;
+  affectedCardsBefore: Array<{ cardId: string; categoryId: string | null }>;
+  previousCategorizationRecords: Record<string, DeckCategorizationRecord | undefined>;
+}
+
+export interface CategoryBatchDeletionResult {
+  nextCollection: RushCollection;
+  deletedCategories: CategoryEntity[];
+  affectedDeckCount: number;
+  reparentedChildCount: number;
+  snapshot: CategoryBatchDeletionSnapshot | null;
+}
+
+/**
+ * Atomically deletes one or many categories (supporting multi-select and Select All) while
+ * keeping all decks, flashcards, and review history completely safe. Surviving child categories
+ * are promoted to their nearest surviving ancestor, and a full lossless undo snapshot is returned
+ * so the Restore arrow can bring back original IDs, parent-child links, deck associations, and
+ * categorization metadata in one click.
+ */
+export function deleteCategoriesBatchSafely(
+  collection: RushCollection,
+  categoryIds: readonly string[],
+  nowMs = Date.now(),
+): CategoryBatchDeletionResult {
+  const requestedSet = new Set(categoryIds);
+  const deletedCategories = collection.categories.filter(
+    (c) => !c.deletedAt && requestedSet.has(c.id),
+  );
+  if (deletedCategories.length === 0) {
+    return {
+      nextCollection: collection,
+      deletedCategories: [],
+      affectedDeckCount: 0,
+      reparentedChildCount: 0,
+      snapshot: null,
+    };
+  }
+
+  const deletedIdSet = new Set(deletedCategories.map((c) => c.id));
+  const activeCategoriesById = new Map(
+    collection.categories.filter((c) => !c.deletedAt).map((c) => [c.id, c]),
+  );
+
+  // Walk up parent chains until we find a surviving (non-deleted) ancestor or top-level (null)
+  const findNearestSurvivingAncestor = (startParentId: string | null | undefined): string | null => {
+    let cur = startParentId ?? null;
+    const visited = new Set<string>();
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      if (!deletedIdSet.has(cur) && activeCategoriesById.has(cur)) {
+        return cur;
+      }
+      cur = activeCategoriesById.get(cur)?.parentCategoryId ?? null;
+    }
+    return null;
+  };
+
+  const reparentedChildrenBefore: Array<{ categoryId: string; previousParentId: string | null }> = [];
+  const nextCategories = collection.categories.map((cat) => {
+    if (deletedIdSet.has(cat.id)) {
+      return { ...cat, deletedAt: nowMs, updatedAt: nowMs };
+    }
+    if (!cat.deletedAt && cat.parentCategoryId && deletedIdSet.has(cat.parentCategoryId)) {
+      const promotedParentId = findNearestSurvivingAncestor(cat.parentCategoryId);
+      reparentedChildrenBefore.push({
+        categoryId: cat.id,
+        previousParentId: cat.parentCategoryId,
+      });
+      return { ...cat, parentCategoryId: promotedParentId, updatedAt: nowMs };
+    }
+    return cat;
+  });
+
+  const remainingMap = new Map(
+    nextCategories.filter((c) => !c.deletedAt).map((c) => [c.id, c]),
+  );
+
+  const affectedDecksBefore: CategoryBatchDeletionSnapshot['affectedDecksBefore'] = [];
+  const previousCategorizationRecords: Record<string, DeckCategorizationRecord | undefined> = {};
+  const existingRecords = collection.categorizationMetadata?.records ?? {};
+  const clearedDeckIds: string[] = [];
+
+  const nextDecks = collection.decks.map((d) => {
+    if (d.deletedAt) return d;
+    const isAffected =
+      (d.categoryId != null && deletedIdSet.has(d.categoryId)) ||
+      (d.programCategoryId != null && deletedIdSet.has(d.programCategoryId)) ||
+      (d.courseCategoryId != null && deletedIdSet.has(d.courseCategoryId)) ||
+      (d.topicCategoryId != null && deletedIdSet.has(d.topicCategoryId));
+    if (!isAffected) return d;
+
+    affectedDecksBefore.push({
+      deckId: d.id,
+      categoryId: d.categoryId ?? null,
+      programCategoryId: d.programCategoryId ?? null,
+      courseCategoryId: d.courseCategoryId ?? null,
+      topicCategoryId: d.topicCategoryId ?? null,
+    });
+    previousCategorizationRecords[d.id] = existingRecords[d.id];
+
+    const cleared = {
+      categoryId: d.categoryId && deletedIdSet.has(d.categoryId) ? null : d.categoryId,
+      programCategoryId:
+        d.programCategoryId && deletedIdSet.has(d.programCategoryId)
+          ? null
+          : (d.programCategoryId ?? null),
+      courseCategoryId:
+        d.courseCategoryId && deletedIdSet.has(d.courseCategoryId)
+          ? null
+          : (d.courseCategoryId ?? null),
+      topicCategoryId:
+        d.topicCategoryId && deletedIdSet.has(d.topicCategoryId)
+          ? null
+          : (d.topicCategoryId ?? null),
+    };
+    const resolved = resolveDeckCategorizationIds(cleared, remainingMap);
+    if (
+      !resolved.categoryId &&
+      !resolved.programCategoryId &&
+      !resolved.courseCategoryId &&
+      !resolved.topicCategoryId
+    ) {
+      clearedDeckIds.push(d.id);
+    }
+    return {
+      ...d,
+      categoryId: resolved.categoryId,
+      programCategoryId: resolved.programCategoryId,
+      courseCategoryId: resolved.courseCategoryId,
+      topicCategoryId: resolved.topicCategoryId,
+      updatedAt: nowMs,
+    };
+  });
+
+  const affectedCardsBefore: Array<{ cardId: string; categoryId: string | null }> = [];
+  const nextCards = collection.cards.map((c) => {
+    if (c.categoryId && deletedIdSet.has(c.categoryId)) {
+      affectedCardsBefore.push({ cardId: c.id, categoryId: c.categoryId });
+      return { ...c, categoryId: null, updatedAt: nowMs };
+    }
+    return c;
+  });
+
+  const baseMeta =
+    clearedDeckIds.length > 0
+      ? markDecksUncategorized(collection.categorizationMetadata, clearedDeckIds, nextDecks, nowMs)
+      : collection.categorizationMetadata;
+
+  const nextMetadata = reconcileCategorizationMetadata(
+    {
+      decks: nextDecks,
+      cards: nextCards,
+      categories: nextCategories,
+      categorizationMetadata: baseMeta,
+    },
+    { nowMs },
+  );
+
+  return {
+    nextCollection: {
+      ...collection,
+      categories: nextCategories,
+      decks: nextDecks,
+      cards: nextCards,
+      categorizationMetadata: nextMetadata,
+    },
+    deletedCategories,
+    affectedDeckCount: affectedDecksBefore.length,
+    reparentedChildCount: reparentedChildrenBefore.length,
+    snapshot: {
+      deletedAt: nowMs,
+      deletedCategories,
+      reparentedChildrenBefore,
+      affectedDecksBefore,
+      affectedCardsBefore,
+      previousCategorizationRecords,
+    },
+  };
+}
+
+/**
+ * Restores a single or batch category deletion snapshot with 100% fidelity: original IDs,
+ * parent-child hierarchy, deck/card category assignments, and categorization metadata.
+ */
+export function restoreCategoriesBatchSnapshot(
+  collection: RushCollection,
+  snapshot: CategoryBatchDeletionSnapshot,
+  nowMs = Date.now(),
+): { nextCollection: RushCollection; restoredCount: number } {
+  const restoredById = new Map(snapshot.deletedCategories.map((c) => [c.id, c]));
+  const reparentById = new Map(
+    snapshot.reparentedChildrenBefore.map((r) => [r.categoryId, r.previousParentId]),
+  );
+  const deckBeforeById = new Map(snapshot.affectedDecksBefore.map((d) => [d.deckId, d]));
+  const cardBeforeById = new Map(snapshot.affectedCardsBefore.map((c) => [c.cardId, c.categoryId]));
+
+  let restoredCount = 0;
+  const existingCatIds = new Set(collection.categories.map((c) => c.id));
+  const nextCategories = collection.categories.map((cat) => {
+    const original = restoredById.get(cat.id);
+    if (original) {
+      if (cat.deletedAt != null) restoredCount++;
+      return {
+        ...original,
+        deletedAt: null,
+        updatedAt: nowMs,
+      };
+    }
+    if (reparentById.has(cat.id) && !cat.deletedAt) {
+      return {
+        ...cat,
+        parentCategoryId: reparentById.get(cat.id) ?? null,
+        updatedAt: nowMs,
+      };
+    }
+    return cat;
+  });
+
+  // If a deleted category was somehow purged from the array, re-insert it with its original ID
+  for (const original of snapshot.deletedCategories) {
+    if (!existingCatIds.has(original.id)) {
+      nextCategories.push({ ...original, deletedAt: null, updatedAt: nowMs });
+      restoredCount++;
+    }
+  }
+
+  const nextDecks = collection.decks.map((d) => {
+    const prev = deckBeforeById.get(d.id);
+    if (!prev || d.deletedAt) return d;
+    return {
+      ...d,
+      categoryId: prev.categoryId,
+      programCategoryId: prev.programCategoryId,
+      courseCategoryId: prev.courseCategoryId,
+      topicCategoryId: prev.topicCategoryId,
+      updatedAt: nowMs,
+    };
+  });
+
+  const nextCards = collection.cards.map((c) => {
+    if (!cardBeforeById.has(c.id) || c.deletedAt) return c;
+    return {
+      ...c,
+      categoryId: cardBeforeById.get(c.id) ?? null,
+      updatedAt: nowMs,
+    };
+  });
+
+  const nextRecords: Record<string, DeckCategorizationRecord> = {
+    ...(collection.categorizationMetadata?.records ?? {}),
+  };
+  for (const [deckId, prevRec] of Object.entries(snapshot.previousCategorizationRecords)) {
+    if (prevRec) {
+      nextRecords[deckId] = { ...prevRec, updatedAt: nowMs };
+    } else {
+      delete nextRecords[deckId];
+    }
+  }
+
+  const reconciledMeta = reconcileCategorizationMetadata(
+    {
+      decks: nextDecks,
+      cards: nextCards,
+      categories: nextCategories,
+      categorizationMetadata: {
+        schemaVersion: HIERARCHY_METADATA_SCHEMA_VERSION,
+        generatedAt: nowMs,
+        records: nextRecords,
+      },
+    },
+    { nowMs },
+  );
+
+  return {
+    nextCollection: {
+      ...collection,
+      categories: nextCategories,
+      decks: nextDecks,
+      cards: nextCards,
+      categorizationMetadata: reconciledMeta,
+    },
+    restoredCount,
+  };
+}
+
+/**
+ * Fallback restore when the user clicks the Restore arrow after a page reload: restores the most
+ * recently soft-deleted category batch from Trash (sharing the latest `deletedAt` timestamp).
+ */
+export function restoreLatestDeletedCategoriesBatch(
+  collection: RushCollection,
+  nowMs = Date.now(),
+): { nextCollection: RushCollection; restoredCategories: CategoryEntity[] } {
+  const deleted = collection.categories.filter((c) => c.deletedAt != null);
+  if (deleted.length === 0) {
+    return { nextCollection: collection, restoredCategories: [] };
+  }
+  const latestDeletedAt = deleted.reduce((max, c) => Math.max(max, c.deletedAt ?? 0), 0);
+  const toRestore = deleted.filter((c) => c.deletedAt === latestDeletedAt);
+  const toRestoreIds = new Set(toRestore.map((c) => c.id));
+
+  const nextCategories = collection.categories.map((c) =>
+    toRestoreIds.has(c.id) ? { ...c, deletedAt: null, updatedAt: nowMs } : c,
+  );
+  const nextMetadata = reconcileCategorizationMetadata(
+    {
+      decks: collection.decks,
+      cards: collection.cards,
+      categories: nextCategories,
+      categorizationMetadata: collection.categorizationMetadata,
+    },
+    { nowMs },
+  );
+
+  return {
+    nextCollection: {
+      ...collection,
+      categories: nextCategories,
+      categorizationMetadata: nextMetadata,
+    },
+    restoredCategories: toRestore,
   };
 }
 

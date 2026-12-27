@@ -112,7 +112,9 @@ interface ProgramProgressCardProps {
   canPin: boolean;
 }
 
-function ProgramProgressCard({
+const PROGRAM_RENDER_BATCH_SIZE = 30;
+
+const ProgramProgressCard = React.memo(function ProgramProgressCard({
   node,
   deckEntity,
   onOpenModalOrDeck,
@@ -269,7 +271,7 @@ function ProgramProgressCard({
       </button>
     </div>
   );
-}
+});
 
 export function StatisticsView({
   collection,
@@ -281,6 +283,7 @@ export function StatisticsView({
 }: StatisticsViewProps) {
   const [sortOrder, setSortOrder] = useState<'highest' | 'lowest'>('highest');
   const [showCreateCategory, setShowCreateCategory] = useState(false);
+  const [visibleProgramCount, setVisibleProgramCount] = useState(PROGRAM_RENDER_BATCH_SIZE);
 
   // Nested modal drill-down navigation stack (Program -> Course -> Major Topic -> Subtopic -> Specific Learning Area)
   const [modalStack, setModalStack] = useState<HierarchyAnalyticsNode[]>([]);
@@ -412,10 +415,18 @@ export function StatisticsView({
     }
   };
 
-  // Sort top-level programs by pin status and mastery (search now lives strictly inside the Program modal)
+  // Sort ONLY top-level Programs by pin status and mastery (Major Topics never appear at root)
   const sortedRoots = useMemo(
-    () => sortCategoryNodes(report.hierarchyRoots, sortOrder),
+    () =>
+      sortCategoryNodes(
+        report.hierarchyRoots.filter((node) => node.level === 'PROGRAM'),
+        sortOrder,
+      ),
     [report.hierarchyRoots, sortOrder],
+  );
+  const visibleRoots = useMemo(
+    () => sortedRoots.slice(0, visibleProgramCount),
+    [sortedRoots, visibleProgramCount],
   );
 
   return (
@@ -658,7 +669,7 @@ export function StatisticsView({
             data-testid="categorical-programs-grid"
             className="rush-unified-list rounded-xl overflow-hidden"
           >
-            {sortedRoots.map((node) => {
+            {visibleRoots.map((node) => {
               const deckEntity = node.deckId ? decksById.get(node.deckId) ?? null : null;
               const canPinDeck = Boolean(deckEntity && onTogglePinDeck);
               const canPinCategory = Boolean(!canPinDeck && node.categoryId && onTogglePinCategory);
@@ -691,6 +702,23 @@ export function StatisticsView({
                 />
               );
             })}
+            {sortedRoots.length > visibleProgramCount && (
+              <div className="p-3 text-center border-t" style={{ borderColor: 'var(--rush-border)' }}>
+                <button
+                  type="button"
+                  data-testid="categorical-show-more-programs"
+                  onClick={() => setVisibleProgramCount((n) => n + PROGRAM_RENDER_BATCH_SIZE)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold border hover:opacity-85 tabular-nums"
+                  style={{
+                    borderColor: 'var(--rush-border)',
+                    backgroundColor: 'var(--rush-surface-2)',
+                    color: 'var(--rush-primary)',
+                  }}
+                >
+                  Show more programs ({sortedRoots.length - visibleProgramCount} remaining)
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>
