@@ -1,6 +1,7 @@
 package com.rush.flashcards.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
@@ -12,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -20,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -69,7 +72,8 @@ fun HomeScreen(
     onOpenMoveDecksPicker: ((Set<String>) -> Unit)? = null,
     onDeleteDecksBatch: (List<String>) -> Unit = {},
     diagnosticState: HomeDiagnosticState = HomeDiagnosticState(),
-    onOpenDiagnostic: () -> Unit = {}
+    onOpenDiagnostic: () -> Unit = {},
+    onQuickCreateCard: () -> Unit = {}
 ) {
     var editingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
     var deletingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
@@ -92,7 +96,7 @@ fun HomeScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -464,6 +468,74 @@ fun HomeScreen(
                             Icon(Icons.Rounded.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
                         }
                     }
+                }
+            }
+        }
+
+        // Fixed circular Quick Flashcard Creation FAB on the right side of the Home screen
+        if (!isDeckSelectionMode && !isMoveModeActive) {
+            val primaryColor = MaterialTheme.colorScheme.primary
+            val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
+            if (themeTokens.isGlossy) {
+                val fabGradient = remember(primaryColor, themeTokens.surfaceTop) {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.28f),
+                            Color.Transparent
+                        )
+                    )
+                }
+                val rimGradient = remember(themeTokens.borderTop, primaryColor) {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (themeTokens.isDark) 0.58f else 0.85f),
+                            primaryColor.copy(alpha = 0.65f)
+                        )
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = 16.dp)
+                        .size(56.dp)
+                        .shadow(elevation = 8.dp, shape = CircleShape)
+                        .clip(CircleShape)
+                        .background(primaryColor)
+                        .background(fabGradient)
+                        .border(width = 1.dp, brush = rimGradient, shape = CircleShape)
+                        .clickable(onClick = onQuickCreateCard)
+                        .zIndex(5f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Quick create flashcard",
+                        tint = onPrimaryColor,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            } else {
+                FloatingActionButton(
+                    onClick = onQuickCreateCard,
+                    shape = CircleShape,
+                    containerColor = primaryColor,
+                    contentColor = onPrimaryColor,
+                    elevation = FloatingActionButtonDefaults.elevation(
+                        defaultElevation = 6.dp,
+                        pressedElevation = 10.dp
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 16.dp, bottom = 16.dp)
+                        .zIndex(5f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Quick create flashcard",
+                        modifier = Modifier.size(28.dp)
+                    )
                 }
             }
         }

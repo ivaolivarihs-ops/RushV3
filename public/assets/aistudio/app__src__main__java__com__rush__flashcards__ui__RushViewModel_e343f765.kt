@@ -1336,6 +1336,48 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var quickCreateInFlight = false
+
+    fun addQuickFlashcardWithImages(
+        front: String,
+        back: String,
+        notes: String,
+        frontImgUris: List<Uri>,
+        backImgUris: List<Uri>,
+        explicitCardType: CardType? = null,
+        manualOverride: Boolean = false,
+        mcqMetadata: McqMetadata? = null,
+        onComplete: (DeckEntity, CardEntity) -> Unit = { _, _ -> }
+    ) {
+        if (quickCreateInFlight) return
+        if (front.isBlank() || (back.isBlank() && !ClozeParser.hasClozeSyntax(front))) return
+        quickCreateInFlight = true
+        viewModelScope.launch {
+            try {
+                val (deck, card) = repo.addQuickFlashcard(
+                    front = front,
+                    back = back,
+                    notes = notes,
+                    explicitCardType = explicitCardType,
+                    manualOverride = manualOverride,
+                    mcqMetadata = mcqMetadata
+                )
+                val savedImages = withContext(Dispatchers.IO) {
+                    frontImgUris.forEach { uri -> runCatching { repo.attachImageToCard(card.id, CardSide.FRONT, uri) } }
+                    backImgUris.forEach { uri -> runCatching { repo.attachImageToCard(card.id, CardSide.BACK, uri) } }
+                    repo.getImagesForCardIds(listOf(card.id))[card.id].orEmpty()
+                }
+                undoRedoManager.record(UndoableAction.CreateDeck(deck))
+                undoRedoManager.record(UndoableAction.CreateCard(card = card, images = savedImages))
+                syncUndoState()
+                _statusMessage.value = "Added card to '${deck.title}'"
+                onComplete(deck, card)
+            } finally {
+                quickCreateInFlight = false
+            }
+        }
+    }
+
     fun updateCardContent(
         card: CardEntity,
         newFront: String,

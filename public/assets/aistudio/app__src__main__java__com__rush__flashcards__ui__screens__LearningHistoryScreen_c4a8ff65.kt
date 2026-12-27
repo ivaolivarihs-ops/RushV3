@@ -13,6 +13,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -20,8 +21,10 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -56,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -87,7 +91,9 @@ import com.rush.flashcards.domain.FsrsScheduler
 import com.rush.flashcards.domain.HierarchyAnalyticsNode
 import com.rush.flashcards.domain.HierarchyCategorizer
 import com.rush.flashcards.domain.HierarchyChildrenBatch
+import com.rush.flashcards.domain.HierarchyIndexEntry
 import com.rush.flashcards.domain.HierarchyLevel
+import com.rush.flashcards.domain.LazyHierarchyIndex
 import com.rush.flashcards.domain.ProgressSortOrder
 import com.rush.flashcards.domain.StudyAnalyticsDashboard
 import androidx.compose.ui.platform.LocalDensity
@@ -137,7 +143,6 @@ fun LearningHistoryScreen(
     var selectedDeckId by remember { mutableStateOf<String?>(null) }
     var editingHierarchyDeckId by remember { mutableStateOf<String?>(null) }
     var progressSortOrder by remember { mutableStateOf(ProgressSortOrder.HIGHEST_FIRST) }
-    var hierarchySearchQuery by remember { mutableStateOf("") }
     var showCreateCategoryDialog by remember { mutableStateOf(false) }
     var showRawLog by remember { mutableStateOf(false) }
     var hierarchyModalStack by remember { mutableStateOf<List<HierarchyAnalyticsNode>>(emptyList()) }
@@ -179,18 +184,14 @@ fun LearningHistoryScreen(
     val filteredProgramRoots = remember(
         dashboard.hierarchyTree,
         dashboard.hierarchyIndex,
-        progressSortOrder,
-        hierarchySearchQuery
+        progressSortOrder
     ) {
         filterAndSortProgramRoots(
             roots = dashboard.hierarchyTree,
             index = dashboard.hierarchyIndex,
             sortOrder = progressSortOrder,
-            searchQuery = hierarchySearchQuery
+            searchQuery = ""
         )
-    }
-    val programRowPairs = remember(filteredProgramRoots) {
-        filteredProgramRoots.chunked(2)
     }
 
     LazyColumn(
@@ -345,78 +346,73 @@ fun LearningHistoryScreen(
             }
         }
 
-        // Unified Categorical Learning Progress — Programs Grid with Nested Modal Drill-Down
-        item(key = "categorical_learning_progress_header") {
-            CategoricalLearningProgressSectionHeader(
-                totalRoots = filteredProgramRoots.size,
-                sortOrder = progressSortOrder,
-                searchQuery = hierarchySearchQuery,
-                canCreateCategory = onCreateCategoryWithLevel != null,
-                onChangeSortOrder = { progressSortOrder = it },
-                onSearchQueryChange = { hierarchySearchQuery = it },
-                onCreateCategoryClick = { showCreateCategoryDialog = true }
-            )
-        }
-
-        if (filteredProgramRoots.isEmpty()) {
-            item(key = "categorical_learning_progress_empty") {
-                RushModernCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = if (hierarchySearchQuery.isNotBlank()) {
-                            "No programs or topics match \"${hierarchySearchQuery.trim()}\"."
-                        } else {
-                            "No categorized programs or decks yet. Create a category or import decks to track learning progress."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
+        // Unified Categorical Learning Progress — All Programs inside ONE unified main container
+        item(key = "categorical_learning_progress_unified") {
+            val dividerColor = if (tokens.isGlossy && tokens.isDark) {
+                Color.White.copy(alpha = 0.09f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
             }
-        } else {
-            items(
-                items = programRowPairs,
-                key = { pair -> "prog_row_${pair.first().id}_${pair.getOrNull(1)?.id ?: "none"}" },
-                contentType = { "program_pair_row" }
-            ) { pair ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val renderProgramTile: @Composable (HierarchyAnalyticsNode, Modifier) -> Unit = { node, mod ->
-                        CategoricalProgramCard(
-                            node = node,
-                            onPrimaryClick = {
-                                if (node.childCount > 0) {
-                                    hierarchyModalStack = AnalyticsEngine.pushHierarchyModalNode(
-                                        stack = hierarchyModalStack,
-                                        node = node
-                                    )
-                                    onLoadHierarchyChildren(node.id, false)
-                                } else {
-                                    node.primaryDeckId?.let(onOpenDeck)
-                                }
-                            },
-                            onOpenDeck = onOpenDeck,
-                            onEditDeckHierarchy = { editingHierarchyDeckId = it },
-                            onTogglePin = {
-                                val did = node.primaryDeckId
-                                val cid = node.categoryId
-                                if (did != null) {
-                                    onTogglePinDeck(did, node.isPinned)
-                                } else if (cid != null) {
-                                    onTogglePinCategory(cid, node.isPinned)
-                                }
-                            },
-                            modifier = mod
+            RushModernCard(
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .guideTarget(GuideTargets.STATS_CATEGORICAL_SECTION)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    CategoricalLearningProgressSectionHeader(
+                        totalRoots = filteredProgramRoots.size,
+                        sortOrder = progressSortOrder,
+                        canCreateCategory = onCreateCategoryWithLevel != null,
+                        onChangeSortOrder = { progressSortOrder = it },
+                        onCreateCategoryClick = { showCreateCategoryDialog = true }
+                    )
+
+                    HorizontalDivider(color = dividerColor)
+
+                    if (filteredProgramRoots.isEmpty()) {
+                        Text(
+                            text = "No categorized programs or decks yet. Create a category or import decks to track learning progress.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
                         )
-                    }
-                    renderProgramTile(pair[0], Modifier.weight(1f))
-                    val right = pair.getOrNull(1)
-                    if (right != null) {
-                        renderProgramTile(right, Modifier.weight(1f))
                     } else {
-                        Spacer(Modifier.weight(1f))
+                        filteredProgramRoots.forEachIndexed { index, node ->
+                            key(node.id) {
+                                CategoricalProgramRowItem(
+                                    node = node,
+                                    onPrimaryClick = {
+                                        if (node.childCount > 0) {
+                                            hierarchyModalStack = AnalyticsEngine.pushHierarchyModalNode(
+                                                stack = hierarchyModalStack,
+                                                node = node
+                                            )
+                                            onLoadHierarchyChildren(node.id, false)
+                                        } else {
+                                            node.primaryDeckId?.let(onOpenDeck)
+                                        }
+                                    },
+                                    onOpenDeck = onOpenDeck,
+                                    onEditDeckHierarchy = { editingHierarchyDeckId = it },
+                                    onTogglePin = {
+                                        val did = node.primaryDeckId
+                                        val cid = node.categoryId
+                                        if (did != null) {
+                                            onTogglePinDeck(did, node.isPinned)
+                                        } else if (cid != null) {
+                                            onTogglePinCategory(cid, node.isPinned)
+                                        }
+                                    }
+                                )
+                                if (index < filteredProgramRoots.lastIndex) {
+                                    HorizontalDivider(
+                                        color = dividerColor,
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -577,6 +573,7 @@ fun LearningHistoryScreen(
     if (hierarchyModalStack.isNotEmpty()) {
         NestedCategoryProgressModalStack(
             modalStack = hierarchyModalStack,
+            hierarchyIndex = dashboard.hierarchyIndex,
             childrenByParent = hierarchyChildrenByParent,
             sortOrder = progressSortOrder,
             onChangeSortOrder = { progressSortOrder = it },
@@ -586,6 +583,14 @@ fun LearningHistoryScreen(
                     node = childNode
                 )
                 onLoadHierarchyChildren(childNode.id, false)
+            },
+            onNavigateToPath = { targetPath ->
+                if (targetPath.isNotEmpty()) {
+                    hierarchyModalStack = targetPath
+                    targetPath.forEach { openNode ->
+                        onLoadHierarchyChildren(openNode.id, false)
+                    }
+                }
             },
             onJumpToStackIndex = { targetIndex ->
                 if (targetIndex in hierarchyModalStack.indices) {
@@ -1916,115 +1921,219 @@ private fun subcategoryCountLabel(parentLevel: HierarchyLevel, count: Int): Stri
 private fun CategoricalLearningProgressSectionHeader(
     totalRoots: Int,
     sortOrder: ProgressSortOrder,
-    searchQuery: String,
     canCreateCategory: Boolean,
     onChangeSortOrder: (ProgressSortOrder) -> Unit,
-    onSearchQueryChange: (String) -> Unit,
     onCreateCategoryClick: () -> Unit
 ) {
-    RushModernCard(
-        shape = RoundedCornerShape(18.dp),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
             .fillMaxWidth()
-            .guideTarget(GuideTargets.STATS_CATEGORICAL_SECTION)
+            .padding(14.dp)
+            .guideTarget(GuideTargets.STATS_CATEGORY_TABS)
     ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+            Icon(
+                imageVector = Icons.Rounded.Category,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                AdaptiveFitText(
+                    text = "Categorical Learning Progress",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxFontSize = 15.5.sp,
+                    minFontSize = 11.5.sp,
+                    maxLines = 1,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "$totalRoots ${if (totalRoots == 1) "program" else "programs"} • Select a program to drill down",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            ProgressSortArrowsToggle(
+                sortOrder = sortOrder,
+                onChangeSortOrder = onChangeSortOrder
+            )
+            if (canCreateCategory) {
+                FilledTonalButton(
+                    onClick = onCreateCategoryClick,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(32.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Category,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Create Category",
+                        modifier = Modifier.size(15.dp)
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        AdaptiveFitText(
-                            text = "Categorical Learning Progress",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxFontSize = 15.5.sp,
-                            minFontSize = 11.5.sp,
-                            maxLines = 1,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            text = "$totalRoots ${if (totalRoots == 1) "program" else "programs"} • Select a program to drill down",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    ProgressSortArrowsToggle(
-                        sortOrder = sortOrder,
-                        onChangeSortOrder = onChangeSortOrder
-                    )
-                    if (canCreateCategory) {
-                        FilledTonalButton(
-                            onClick = onCreateCategoryClick,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Create Category",
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Text("Create", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
+                    Spacer(Modifier.width(3.dp))
+                    Text("Create", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                 }
             }
+        }
+    }
+}
 
-            // Search-only filter (never creates categories)
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchQueryChange,
-                placeholder = { Text("Filter programs or topics...", style = MaterialTheme.typography.bodySmall) },
-                leadingIcon = {
+@Composable
+private fun CategoricalProgramRowItem(
+    node: HierarchyAnalyticsNode,
+    onPrimaryClick: () -> Unit,
+    onOpenDeck: (String) -> Unit,
+    onEditDeckHierarchy: (String) -> Unit,
+    onTogglePin: () -> Unit = {}
+) {
+    val tokens = LocalRushThemeTokens.current
+    val hasChildren = node.childCount > 0
+    val canPin = node.primaryDeckId != null || node.categoryId != null
+    val progress = node.masteryPercent.coerceIn(0, 100)
+    val levelAccent = hierarchyLevelColor(node.level)
+    val trackColor = if (tokens.isGlossy && tokens.isDark) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    val subtitleMeta = if (hasChildren) {
+        subcategoryCountLabel(node.level, node.childCount)
+    } else {
+        hierarchyLevelShortLabel(node.level)
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onPrimaryClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(levelAccent)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                AdaptiveFitText(
+                    text = node.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxFontSize = 14.5.sp,
+                    minFontSize = 10.5.sp,
+                    maxLines = 2,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "$subtitleMeta • ${node.totalCards} ${if (node.totalCards == 1) "card" else "cards"} • ${node.learnedCards} mastered",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "$progress%",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = levelAccent
+                )
+                if (canPin) {
+                    IconButton(
+                        onClick = onTogglePin,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = if (node.isPinned) "Unpin ${node.name}" else "Pin ${node.name}",
+                            tint = if (node.isPinned) levelAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                node.primaryDeckId?.let { did ->
+                    IconButton(
+                        onClick = { onEditDeckHierarchy(did) },
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit deck category",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onOpenDeck(did) },
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInNew,
+                            contentDescription = "Open deck",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                if (hasChildren) {
                     Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Open ${node.name}",
+                        tint = levelAccent,
                         modifier = Modifier.size(18.dp)
                     )
-                },
-                trailingIcon = if (searchQuery.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear filter",
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                } else null,
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .guideTarget(GuideTargets.STATS_CATEGORY_TABS)
-            )
+                }
+            }
         }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(trackColor)
+        ) {
+            if (progress > 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress / 100f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(levelAccent)
+                )
+            }
+        }
+
+        CompactDeckCounters(
+            newCards = node.newCards,
+            learningCards = node.learningCards,
+            reviewCards = node.reviewCards,
+            maxFontSize = 10.5.sp,
+            minFontSize = 8.sp
+        )
     }
 }
 
@@ -2224,10 +2333,12 @@ private fun CategoricalProgramCard(
 @Composable
 private fun NestedCategoryProgressModalStack(
     modalStack: List<HierarchyAnalyticsNode>,
+    hierarchyIndex: LazyHierarchyIndex,
     childrenByParent: Map<String, HierarchyChildrenBatch>,
     sortOrder: ProgressSortOrder,
     onChangeSortOrder: (ProgressSortOrder) -> Unit,
     onPushNode: (HierarchyAnalyticsNode) -> Unit,
+    onNavigateToPath: (List<HierarchyAnalyticsNode>) -> Unit,
     onJumpToStackIndex: (Int) -> Unit,
     onPopModal: () -> Unit,
     onCloseAll: () -> Unit,
@@ -2244,6 +2355,28 @@ private fun NestedCategoryProgressModalStack(
     val parentAccent = hierarchyLevelColor(activeParent.level)
     val activeBatch = childrenByParent[activeParent.id]
     var modalSearchQuery by remember(activeParent.id) { mutableStateOf("") }
+
+    // Pre-collect all descendant entries under the active Program/category once so typing
+    // in search never reloads the hierarchy or queries the database.
+    val descendantEntries = remember(activeParent.id, hierarchyIndex) {
+        val result = ArrayList<HierarchyIndexEntry>()
+        val visited = HashSet<String>()
+        val queue = ArrayDeque<String>()
+        visited.add(activeParent.id)
+        val rootEntry = hierarchyIndex.entriesById[activeParent.id]
+        rootEntry?.childIds?.forEach { cid ->
+            if (visited.add(cid)) queue.add(cid)
+        }
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
+            val entry = hierarchyIndex.entriesById[id] ?: continue
+            result.add(entry)
+            entry.childIds.forEach { cid ->
+                if (visited.add(cid)) queue.add(cid)
+            }
+        }
+        result
+    }
 
     // Ensure immediate children of the active modal parent are cached/loaded once
     LaunchedEffect(activeParent.id, activeBatch == null) {
@@ -2266,8 +2399,12 @@ private fun NestedCategoryProgressModalStack(
 
         val depthCount = modalStack.size
         val backdropCount = (depthCount - 1).coerceIn(0, 2)
-        val surfaceBg = MaterialTheme.colorScheme.surface
-        val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        val modalShape = RoundedCornerShape(22.dp)
+        val borderColor = if (tokens.isGlossy) {
+            tokens.borderTop.copy(alpha = if (tokens.isDark) 0.50f else 0.75f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        }
         val trackColor = if (tokens.isGlossy && tokens.isDark) {
             Color.White.copy(alpha = 0.12f)
         } else {
@@ -2286,15 +2423,12 @@ private fun NestedCategoryProgressModalStack(
                 )
                 .padding(horizontal = 12.dp, vertical = 20.dp)
         ) {
-            // Visual stacked ancestor modal edges behind active modal (lightweight GPU layers, zero extra Windows)
+            // Visual stacked ancestor modal edges behind active modal (theme-consistent)
             for (layer in backdropCount downTo 1) {
-                val scale = 1f - (layer * 0.04f)
-                val topOffsetDp = (-layer * 12).dp
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = surfaceBg.copy(alpha = 0.82f - (layer * 0.14f)),
-                    border = BorderStroke(1.dp, borderColor.copy(alpha = 0.4f)),
-                    modifier = Modifier
+                key(layer) {
+                    val scale = 1f - (layer * 0.04f)
+                    val topOffsetDp = (-layer * 12).dp
+                    val peekModifier = Modifier
                         .fillMaxWidth()
                         .fillMaxHeight(0.82f)
                         .graphicsLayer {
@@ -2302,16 +2436,39 @@ private fun NestedCategoryProgressModalStack(
                             scaleY = scale
                             translationY = topOffsetDp.toPx()
                         }
-                ) {}
+                    if (tokens.isGlossy) {
+                        val peekFill = remember(tokens.surfaceTop, tokens.surfaceBottom, layer) {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    tokens.surfaceTop.copy(alpha = (0.86f - layer * 0.14f).coerceAtLeast(0.45f)),
+                                    tokens.surfaceBottom.copy(alpha = (0.86f - layer * 0.14f).coerceAtLeast(0.45f))
+                                )
+                            )
+                        }
+                        Box(
+                            modifier = peekModifier
+                                .clip(modalShape)
+                                .background(peekFill)
+                                .border(1.dp, borderColor.copy(alpha = 0.45f), modalShape)
+                        )
+                    } else {
+                        Surface(
+                            shape = modalShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f - (layer * 0.14f)),
+                            border = BorderStroke(1.dp, borderColor.copy(alpha = 0.4f)),
+                            modifier = peekModifier
+                        ) {}
+                    }
+                }
             }
 
-            // Active Front Modal Card (bounded height, fixed header, independently scrollable LazyColumn body)
+            // Active Front Modal Card (inherits active glossy / dark / light theme over opaque base)
             Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = surfaceBg,
+                shape = modalShape,
+                color = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.onBackground,
                 tonalElevation = 4.dp,
-                shadowElevation = 10.dp,
-                border = BorderStroke(1.dp, borderColor),
+                shadowElevation = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.84f)
@@ -2321,6 +2478,10 @@ private fun NestedCategoryProgressModalStack(
                         onClick = {}
                     )
             ) {
+                RushModernCard(
+                    shape = modalShape,
+                    modifier = Modifier.fillMaxSize()
+                ) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     // --- PINNED MODAL HEADER ---
                     Column(
@@ -2486,8 +2647,7 @@ private fun NestedCategoryProgressModalStack(
                             }
                         }
 
-                        // Compact Sort + Optional Local Search Row
-                        val totalChildrenCount = activeBatch?.totalCount ?: activeParent.childCount
+                        // Always-visible In-Modal Search + Sort Row (searches all descendants without reloading)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2495,49 +2655,42 @@ private fun NestedCategoryProgressModalStack(
                                 .fillMaxWidth()
                                 .padding(horizontal = 4.dp)
                         ) {
-                            if (totalChildrenCount > 4) {
-                                OutlinedTextField(
-                                    value = modalSearchQuery,
-                                    onValueChange = { modalSearchQuery = it },
-                                    placeholder = {
-                                        Text(
-                                            "Filter ${childLevelTitle.lowercase()}...",
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Search,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    },
-                                    trailingIcon = if (modalSearchQuery.isNotEmpty()) {
-                                        {
-                                            IconButton(
-                                                onClick = { modalSearchQuery = "" },
-                                                modifier = Modifier.size(24.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = "Clear modal filter",
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
+                            OutlinedTextField(
+                                value = modalSearchQuery,
+                                onValueChange = { modalSearchQuery = it },
+                                placeholder = {
+                                    Text(
+                                        "Search in ${activeParent.name}...",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                trailingIcon = if (modalSearchQuery.isNotEmpty()) {
+                                    {
+                                        IconButton(
+                                            onClick = { modalSearchQuery = "" },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Clear modal filter",
+                                                modifier = Modifier.size(14.dp)
+                                            )
                                         }
-                                    } else null,
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.weight(1f)
-                                )
-                            } else {
-                                Text(
-                                    text = "Tap any item to explore deeper",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
+                                    }
+                                } else null,
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            )
                             ProgressSortArrowsToggle(
                                 sortOrder = sortOrder,
                                 onChangeSortOrder = onChangeSortOrder
@@ -2560,27 +2713,39 @@ private fun NestedCategoryProgressModalStack(
                             .fillMaxWidth()
                     ) { currentParentId ->
                         val currentBatch = childrenByParent[currentParentId]
-                        val currentSortedItems = remember(currentBatch?.items, sortOrder, modalSearchQuery, currentParentId) {
-                            val raw = currentBatch?.items.orEmpty()
+                        val isSearching = currentParentId == activeParent.id && modalSearchQuery.trim().isNotEmpty()
+                        val currentSortedItems = remember(
+                            currentBatch?.items,
+                            descendantEntries,
+                            hierarchyIndex,
+                            sortOrder,
+                            modalSearchQuery,
+                            currentParentId
+                        ) {
                             val q = if (currentParentId == activeParent.id) modalSearchQuery.trim().lowercase() else ""
-                            val filtered = if (q.isEmpty()) {
-                                raw
+                            val sourceNodes = if (q.isEmpty()) {
+                                currentBatch?.items.orEmpty()
                             } else {
-                                raw.filter {
-                                    it.name.lowercase().contains(q) || it.level.label.lowercase().contains(q)
-                                }
+                                descendantEntries.asSequence()
+                                    .filter {
+                                        it.name.lowercase().contains(q) || it.level.label.lowercase().contains(q)
+                                    }
+                                    .take(60)
+                                    .mapNotNull { AnalyticsEngine.findHierarchyNode(hierarchyIndex, it.id) }
+                                    .toList()
                             }
-                            sortHierarchyNodes(filtered, sortOrder)
+                            sortHierarchyNodes(sourceNodes, sortOrder)
                         }
-                        val listState = rememberLazyListState()
+                        val gridState = rememberLazyGridState()
 
-                        val shouldAutoLoadMore by remember(currentBatch, currentSortedItems.size) {
+                        val shouldAutoLoadMore by remember(currentBatch, currentSortedItems.size, isSearching) {
                             derivedStateOf {
+                                if (isSearching) return@derivedStateOf false
                                 val batch = currentBatch ?: return@derivedStateOf false
                                 if (!batch.hasMore) return@derivedStateOf false
-                                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                                 val totalLoaded = currentSortedItems.size
-                                totalLoaded > 0 && lastVisible >= totalLoaded - 3
+                                totalLoaded > 0 && lastVisible >= totalLoaded - 4
                             }
                         }
 
@@ -2590,7 +2755,7 @@ private fun NestedCategoryProgressModalStack(
                             }
                         }
 
-                        if (currentBatch == null) {
+                        if (!isSearching && currentBatch == null) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier.fillMaxSize()
@@ -2615,8 +2780,8 @@ private fun NestedCategoryProgressModalStack(
                                     .padding(24.dp)
                             ) {
                                 Text(
-                                    text = if (modalSearchQuery.isNotBlank()) {
-                                        "No ${childLevelTitle.lowercase()} match \"${modalSearchQuery.trim()}\"."
+                                    text = if (isSearching) {
+                                        "No categories or decks match \"${modalSearchQuery.trim()}\" in ${activeParent.name}."
                                     } else {
                                         "No subcategories found under ${activeParent.name}."
                                     },
@@ -2626,28 +2791,49 @@ private fun NestedCategoryProgressModalStack(
                                 )
                             }
                         } else {
-                            LazyColumn(
-                                state = listState,
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                state = gridState,
                                 contentPadding = PaddingValues(
-                                    start = 14.dp,
-                                    end = 14.dp,
+                                    start = 12.dp,
+                                    end = 12.dp,
                                     top = 12.dp,
-                                    bottom = 24.dp
+                                    bottom = 20.dp
                                 ),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(
+                                gridItems(
                                     items = currentSortedItems,
                                     key = { it.id },
-                                    contentType = { "nested_category_item" }
+                                    contentType = { "nested_category_grid_card" }
                                 ) { childNode ->
                                     NestedCategoryItemCard(
                                         node = childNode,
                                         trackColor = trackColor,
+                                        showLevelBadge = isSearching,
                                         onPrimaryClick = {
                                             if (childNode.childCount > 0) {
-                                                onPushNode(childNode)
+                                                if (isSearching) {
+                                                    val pathIds = ArrayList<String>()
+                                                    val seen = HashSet<String>()
+                                                    var cursorId: String? = childNode.id
+                                                    while (cursorId != null && seen.add(cursorId)) {
+                                                        pathIds.add(cursorId)
+                                                        cursorId = hierarchyIndex.entriesById[cursorId]?.parentId
+                                                    }
+                                                    val targetStack = pathIds.reversed().mapNotNull { id ->
+                                                        AnalyticsEngine.findHierarchyNode(hierarchyIndex, id)
+                                                    }
+                                                    if (targetStack.isNotEmpty()) {
+                                                        onNavigateToPath(targetStack)
+                                                    } else {
+                                                        onPushNode(childNode)
+                                                    }
+                                                } else {
+                                                    onPushNode(childNode)
+                                                }
                                             } else {
                                                 childNode.primaryDeckId?.let(onOpenDeck)
                                             }
@@ -2658,8 +2844,11 @@ private fun NestedCategoryProgressModalStack(
                                     )
                                 }
 
-                                if (currentBatch.hasMore) {
-                                    item(key = "load_more_$currentParentId") {
+                                if (!isSearching && currentBatch != null && currentBatch.hasMore) {
+                                    item(
+                                        key = "load_more_$currentParentId",
+                                        span = { GridItemSpan(maxLineSpan) }
+                                    ) {
                                         val remaining = (currentBatch.totalCount - currentBatch.items.size).coerceAtLeast(1)
                                         OutlinedButton(
                                             onClick = { onLoadChildren(currentParentId, true) },
@@ -2680,6 +2869,7 @@ private fun NestedCategoryProgressModalStack(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -2689,6 +2879,7 @@ private fun NestedCategoryProgressModalStack(
 private fun NestedCategoryItemCard(
     node: HierarchyAnalyticsNode,
     trackColor: Color,
+    showLevelBadge: Boolean = false,
     onPrimaryClick: () -> Unit,
     onOpenDeck: (String) -> Unit,
     onEditDeckHierarchy: (String) -> Unit,
@@ -2699,7 +2890,9 @@ private fun NestedCategoryItemCard(
     val progress = node.masteryPercent.coerceIn(0, 100)
     val levelAccent = hierarchyLevelColor(node.level)
     val cardShape = RoundedCornerShape(16.dp)
-    val subMeta = if (hasChildren) {
+    val subMeta = if (showLevelBadge) {
+        hierarchyLevelShortLabel(node.level)
+    } else if (hasChildren) {
         subcategoryCountLabel(node.level, node.childCount)
     } else {
         hierarchyLevelShortLabel(node.level)
@@ -2709,85 +2902,17 @@ private fun NestedCategoryItemCard(
         shape = cardShape,
         modifier = Modifier
             .fillMaxWidth()
+            .height(152.dp)
             .clip(cardShape)
             .clickable(onClick = onPrimaryClick)
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .fillMaxSize()
+                .padding(horizontal = 11.dp, vertical = 10.dp)
         ) {
-            // Top Row: Title + Percentage + Drill-down chevron
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    AdaptiveFitText(
-                        text = node.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxFontSize = 14.5.sp,
-                        minFontSize = 10.sp,
-                        maxLines = 2,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        text = "$subMeta • ${node.totalCards} ${if (node.totalCards == 1) "card" else "cards"} • ${node.learnedCards} mastered",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "$progress%",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = levelAccent
-                    )
-                    if (hasChildren) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = "Open ${node.name}",
-                            tint = levelAccent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            // Compact Horizontal Progress Bar
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(trackColor)
-            ) {
-                if (progress > 0) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progress / 100f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(levelAccent)
-                    )
-                }
-            }
-
-            // Footer: Always-visible 0/0/0 counters + Accuracy/Retention + Quick Pin/Edit/Open actions
+            // Top Row: Level dot + label + compact icon actions
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2795,65 +2920,144 @@ private fun NestedCategoryItemCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    CompactDeckCounters(
-                        newCards = node.newCards,
-                        learningCards = node.learningCards,
-                        reviewCards = node.reviewCards,
-                        maxFontSize = 10.5.sp,
-                        minFontSize = 8.sp
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(levelAccent)
                     )
-                    Text(
-                        text = "Acc ${node.accuracyPercent}% • Ret ${node.retentionPercent}%",
+                    AdaptiveFitText(
+                        text = subMeta,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxFontSize = 10.sp,
+                        minFontSize = 7.5.sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        fontWeight = FontWeight.SemiBold,
+                        color = levelAccent,
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     if (canPin) {
                         IconButton(
                             onClick = onTogglePin,
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(22.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PushPin,
                                 contentDescription = if (node.isPinned) "Unpin ${node.name}" else "Pin ${node.name}",
                                 tint = if (node.isPinned) levelAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(12.dp)
                             )
                         }
                     }
                     node.primaryDeckId?.let { did ->
                         IconButton(
                             onClick = { onEditDeckHierarchy(did) },
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(22.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Edit,
                                 contentDescription = "Edit deck category",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(12.dp)
                             )
                         }
                         IconButton(
                             onClick = { onOpenDeck(did) },
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(22.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.OpenInNew,
                                 contentDescription = "Open deck",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(12.dp)
                             )
                         }
+                    }
+                }
+            }
+
+            // Middle: Adaptive category name + cards summary + counters
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                AdaptiveFitText(
+                    text = node.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxFontSize = 13.5.sp,
+                    minFontSize = 8.5.sp,
+                    maxLines = 2,
+                    maxHeight = 36.dp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                AdaptiveFitText(
+                    text = "${node.totalCards} ${if (node.totalCards == 1) "card" else "cards"} • ${node.learnedCards} mastered",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxFontSize = 10.5.sp,
+                    minFontSize = 7.5.sp,
+                    maxLines = 1,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                CompactDeckCounters(
+                    newCards = node.newCards,
+                    learningCards = node.learningCards,
+                    reviewCards = node.reviewCards,
+                    maxFontSize = 10.sp,
+                    minFontSize = 7.5.sp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // Bottom: Compact Progress Bar + % + Chevron
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(trackColor)
+                ) {
+                    if (progress > 0) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress / 100f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(levelAccent)
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "$progress% mastery",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                    if (hasChildren) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Open ${node.name}",
+                            tint = levelAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
             }

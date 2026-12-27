@@ -16,6 +16,7 @@ import com.rush.flashcards.domain.SchedulingSettings
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.random.Random
 
@@ -240,5 +241,34 @@ class DeckOrganizerTest {
 
         val legacyDeck = DeckEntity(id = "d-leg", title = "Cranial Nerves", categoryId = "l1")
         assertEquals("Anatomy", DeckOrganizer.buildDeckCategorizationLabel(legacyDeck, catMap))
+    }
+
+    @Test
+    fun `formatQuickDeckTimestamp formats local date and 24-hour military time without extra words`() {
+        assertEquals("1/12/26 0830", DeckOrganizer.formatQuickDeckTimestamp(LocalDateTime.of(2026, 1, 12, 8, 30)))
+        assertEquals("1/12/26 1435", DeckOrganizer.formatQuickDeckTimestamp(LocalDateTime.of(2026, 1, 12, 14, 35)))
+        assertEquals("12/27/26 2145", DeckOrganizer.formatQuickDeckTimestamp(LocalDateTime.of(2026, 12, 27, 21, 45)))
+        assertEquals("1/1/26 0005", DeckOrganizer.formatQuickDeckTimestamp(LocalDateTime.of(2026, 1, 1, 0, 5)))
+    }
+
+    @Test
+    fun `buildUniqueQuickDeckTitle appends minimal suffix only on collision and ignores deleted decks`() {
+        val now = LocalDateTime.of(2026, 1, 12, 8, 30)
+        assertEquals("1/12/26 0830", DeckOrganizer.buildUniqueQuickDeckTitle(emptyList(), now))
+
+        val deletedSame = DeckEntity(id = "del", title = "1/12/26 0830", deletedAt = 100L)
+        assertEquals("1/12/26 0830", DeckOrganizer.buildUniqueQuickDeckTitle(listOf(deletedSame), now))
+
+        val existing1 = DeckEntity(id = "d1", title = "1/12/26 0830")
+        assertEquals("1/12/26 0830 2", DeckOrganizer.buildUniqueQuickDeckTitle(listOf(existing1), now))
+
+        val existing2 = DeckEntity(id = "d2", title = "1/12/26 0830 2")
+        assertEquals("1/12/26 0830 3", DeckOrganizer.buildUniqueQuickDeckTitle(listOf(existing1, existing2), now))
+    }
+
+    @Test
+    fun `newly constructed decks default to non-favorite`() {
+        val deck = DeckEntity(id = "new-deck", title = "1/12/26 0830")
+        assertFalse(deck.isFavorite)
     }
 }

@@ -56,12 +56,15 @@ import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.StudyCardFilter
 import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.domain.CramSessionEngine
+import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.RushViewModel
+import com.rush.flashcards.ui.components.CardEditorDialog
 import com.rush.flashcards.ui.components.InteractiveMoveBottomBar
 import com.rush.flashcards.ui.components.InteractiveMoveTopBanner
 import com.rush.flashcards.ui.components.QuickJumpDeckSheet
 import com.rush.flashcards.ui.components.RushAmbientBackdrop
 import com.rush.flashcards.ui.components.RushBrandIcon
+import java.time.LocalDateTime
 import com.rush.flashcards.ui.navigation.RushRoutes
 import com.rush.flashcards.ui.screens.*
 import com.rush.flashcards.ui.theme.LocalRushThemeTokens
@@ -515,6 +518,9 @@ fun RushAppShell(vm: RushViewModel) {
                     .consumeWindowInsets(innerPadding)
             ) {
                 composable(RushRoutes.HOME) {
+                    var showQuickCardEditor by remember { mutableStateOf(false) }
+                    var quickDeckPreviewTitle by remember { mutableStateOf("") }
+
                     HomeScreen(
                         topLevelDecks = topLevelDecks,
                         favoriteDecks = favoriteDecks,
@@ -549,8 +555,43 @@ fun RushAppShell(vm: RushViewModel) {
                             } else {
                                 navController.navigate(RushRoutes.DIAGNOSTIC_INTRO) { launchSingleTop = true }
                             }
+                        },
+                        onQuickCreateCard = {
+                            quickDeckPreviewTitle = DeckOrganizer.buildUniqueQuickDeckTitle(
+                                existingDecks = allDecks.map { it.deck },
+                                now = LocalDateTime.now()
+                            )
+                            showQuickCardEditor = true
                         }
                     )
+
+                    if (showQuickCardEditor) {
+                        CardEditorDialog(
+                            existingCard = null,
+                            currentDeckId = "",
+                            allDecks = allDecks,
+                            cardImages = emptyList(),
+                            imageFileProvider = { null },
+                            onSaveNew = { front, back, notes, frontUris, backUris, explicitType, manualOverride, mcqMeta ->
+                                vm.addQuickFlashcardWithImages(
+                                    front = front,
+                                    back = back,
+                                    notes = notes,
+                                    frontImgUris = frontUris,
+                                    backImgUris = backUris,
+                                    explicitCardType = explicitType,
+                                    manualOverride = manualOverride,
+                                    mcqMetadata = mcqMeta
+                                )
+                            },
+                            onAutoSaveExisting = { _, _, _, _, _, _, _, _, _ -> },
+                            onAttachImageToExisting = { _, _, _ -> },
+                            onRemoveExistingImage = {},
+                            quickDeckPreviewTitle = quickDeckPreviewTitle,
+                            autoFocusFront = true,
+                            onDismiss = { showQuickCardEditor = false }
+                        )
+                    }
                 }
                 composable(RushRoutes.ALL_DECKS) {
                     val recentlyAddedCards by vm.recentlyAddedCards.collectAsState()

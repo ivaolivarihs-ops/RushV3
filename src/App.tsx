@@ -920,7 +920,7 @@ export default function App() {
         <div
           className={`flex-1 min-w-0 flex flex-col w-full ${
             phonePreviewMode
-              ? 'rush-phone-frame md:max-w-[402px] md:rounded-[28px] md:border md:overflow-hidden md:shadow-2xl rush-backdrop'
+              ? 'rush-phone-frame relative md:flex-none md:h-[calc(100vh-2.5rem)] md:max-w-[402px] md:rounded-[28px] md:border md:overflow-hidden md:shadow-2xl rush-backdrop'
               : ''
           }`}
           style={phonePreviewMode ? { borderColor: 'var(--rush-border-top)' } : undefined}
@@ -967,7 +967,15 @@ export default function App() {
             </div>
           </header>
 
-          <main className="flex-1 min-w-0">{renderMain()}</main>
+          <main
+            className={
+              phonePreviewMode
+                ? 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden'
+                : 'flex-1 min-w-0'
+            }
+          >
+            {renderMain()}
+          </main>
 
           {/* Home screen circular Quick Flashcard Creation FAB — stays fixed while scrolling */}
           {route.name === 'home' && !showQuickCardEditor && !showCreateDeck && (
@@ -979,7 +987,7 @@ export default function App() {
               title="Quick create flashcard"
               className={
                 phonePreviewMode
-                  ? 'rush-fab sticky bottom-5 self-end mr-4 mb-4 z-40 w-14 h-14 rounded-full inline-flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shrink-0'
+                  ? 'rush-fab absolute right-4 bottom-5 z-40 w-14 h-14 rounded-full inline-flex items-center justify-center hover:scale-105 active:scale-95 transition-transform'
                   : 'rush-fab fixed right-[max(1rem,env(safe-area-inset-right))] bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-40 w-14 h-14 rounded-full inline-flex items-center justify-center hover:scale-105 active:scale-95 transition-transform'
               }
             >

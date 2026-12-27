@@ -41,6 +41,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.time.LocalDateTime
 import java.util.UUID
 
 enum class ApkgDuplicateStrategy(val label: String, val description: String) {
@@ -1363,6 +1364,7 @@ class RushRepository(
                         courseCategoryId = resolvedCourseCatId,
                         topicCategoryId = resolvedTopicCatId,
                         parentDeckId = resolvedParentId,
+                        isFavorite = false,
                         createdAt = incDeck.createdAt.takeIf { it > 0L } ?: now,
                         updatedAt = incDeck.updatedAt.takeIf { it > 0L } ?: now,
                         lastStudiedAt = if (effectiveProgress) incDeck.lastStudiedAt else null,
@@ -2397,6 +2399,70 @@ class RushRepository(
         logActivity(ActivityType.CARD_ADDED, card.front, deckId = deckId)
         notifyMutated()
         return card
+    }
+
+    /**
+     * Atomically creates a new non-favorite top-level deck named with the local device date and
+     * 24-hour military time (`M/D/YY HHmm`, with minimal numeric suffix only on collision) and
+     * inserts the new flashcard inside it.
+     */
+    suspend fun addQuickFlashcard(
+        front: String,
+        back: String,
+        notes: String = "",
+        explicitCardType: CardType? = null,
+        manualOverride: Boolean = false,
+        mcqMetadata: McqMetadata? = null,
+        nowDateTime: LocalDateTime = LocalDateTime.now()
+    ): Pair<DeckEntity, CardEntity> {
+        val now = System.currentTimeMillis()
+        val trimmedFront = front.trim()
+        val trimmedBack = back.trim()
+        val trimmedNotes = notes.trim()
+        val pair = db.withTransaction {
+            val activeDecks = deckDao.getAllOnce().filter { it.deletedAt == null }
+            val uniqueTitle = DeckOrganizer.buildUniqueQuickDeckTitle(activeDecks, nowDateTime)
+            val deck = DeckEntity(
+                id = UUID.randomUUID().toString(),
+                title = uniqueTitle,
+                description = "",
+                isMainDeck = false,
+                isFavorite = false,
+                sourceType = DeckSourceType.LOCAL,
+                createdAt = now,
+                updatedAt = now
+            )
+            deckDao.upsert(deck)
+            val detection = CardTypeDetector.detect(
+                front = trimmedFront,
+                back = trimmedBack,
+                notes = trimmedNotes,
+                explicitCardType = explicitCardType,
+                existingMetadataJson = CardTypeDetector.encodeMetadata(mcqMetadata, manualOverride),
+                isClozeModel = explicitCardType == CardType.CLOZE || ClozeParser.hasClozeSyntax(trimmedFront),
+                currentCardType = explicitCardType ?: CardType.BASIC,
+                manualOverride = manualOverride,
+                overrideMcqMetadata = mcqMetadata
+            )
+            val card = CardEntity(
+                id = UUID.randomUUID().toString(),
+                deckId = deck.id,
+                front = trimmedFront,
+                back = trimmedBack,
+                notes = trimmedNotes,
+                cardType = detection.cardType,
+                typeMetadataJson = detection.metadataJson,
+                sortOrder = 0,
+                createdAt = now,
+                updatedAt = now
+            )
+            cardDao.upsert(card)
+            deck to card
+        }
+        logActivity(ActivityType.DECK_CREATED, pair.first.title, deckId = pair.first.id)
+        logActivity(ActivityType.CARD_ADDED, pair.second.front, deckId = pair.first.id)
+        notifyMutated()
+        return pair
     }
 
     suspend fun updateCardContent(

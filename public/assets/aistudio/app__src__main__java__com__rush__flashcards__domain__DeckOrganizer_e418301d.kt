@@ -12,6 +12,7 @@ import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.StudyCardFilter
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.random.Random
 
@@ -966,5 +967,42 @@ object DeckOrganizer {
     fun completionPercent(totalCards: Int, knownCards: Int): Int {
         if (totalCards <= 0) return 0
         return ((knownCards.toFloat() / totalCards.toFloat()) * 100f).toInt().coerceIn(0, 100)
+    }
+
+    /**
+     * Formats the local device date and 24-hour military time strictly as `M/D/YY HHmm`
+     * (no AM/PM, no leading zeros on month/day, zero-padded hour/minute, no extra words).
+     */
+    fun formatQuickDeckTimestamp(localDateTime: LocalDateTime = LocalDateTime.now()): String {
+        val month = localDateTime.monthValue
+        val day = localDateTime.dayOfMonth
+        val year = (localDateTime.year % 100).toString().padStart(2, '0')
+        val hour = localDateTime.hour.toString().padStart(2, '0')
+        val minute = localDateTime.minute.toString().padStart(2, '0')
+        return "$month/$day/$year $hour$minute"
+    }
+
+    /**
+     * Returns a unique quick-deck title for [now] against active (non-deleted) [existingDecks].
+     * Appends a minimal numeric suffix (` 2`, ` 3`, ...) only when a collision exists.
+     */
+    fun buildUniqueQuickDeckTitle(
+        existingDecks: List<DeckEntity>,
+        now: LocalDateTime = LocalDateTime.now()
+    ): String {
+        val base = formatQuickDeckTimestamp(now)
+        val taken = HashSet<String>(existingDecks.size)
+        for (deck in existingDecks) {
+            if (deck.deletedAt == null) {
+                taken.add(deck.title.trim().lowercase())
+            }
+        }
+        val baseLower = base.lowercase()
+        if (baseLower !in taken) return base
+        var suffix = 2
+        while ("$baseLower $suffix" in taken) {
+            suffix++
+        }
+        return "$base $suffix"
     }
 }

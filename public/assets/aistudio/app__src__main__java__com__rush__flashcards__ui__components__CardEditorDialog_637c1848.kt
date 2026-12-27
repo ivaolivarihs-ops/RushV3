@@ -16,6 +16,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -76,8 +78,17 @@ fun CardEditorDialog(
     onAttachImageToExisting: (cardId: String, side: CardSide, uri: android.net.Uri) -> Unit,
     onRemoveExistingImage: (CardImageEntity) -> Unit,
     onSwapExistingImages: (cardId: String) -> Unit = {},
+    quickDeckPreviewTitle: String? = null,
+    autoFocusFront: Boolean = false,
     onDismiss: () -> Unit
 ) {
+    val frontFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(autoFocusFront, existingCard?.id) {
+        if (autoFocusFront && existingCard == null) {
+            delay(120)
+            runCatching { frontFocusRequester.requestFocus() }
+        }
+    }
     var frontValue by remember(existingCard?.id) {
         val text = existingCard?.front ?: ""
         mutableStateOf(TextFieldValue(text, TextRange(text.length)))
@@ -321,6 +332,10 @@ fun CardEditorDialog(
             contentColor = MaterialTheme.colorScheme.onBackground,
             tonalElevation = 4.dp
         ) {
+            RushModernCard(
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -329,12 +344,20 @@ fun CardEditorDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            if (existingCard == null) "New Card" else "Edit Card",
+                            if (existingCard == null) {
+                                if (quickDeckPreviewTitle != null) "Quick Flashcard" else "New Card"
+                            } else "Edit Card",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onBackground
                         )
-                        if (saveStatus.isNotBlank()) {
+                        if (existingCard == null && quickDeckPreviewTitle != null) {
+                            Text(
+                                "Auto deck: $quickDeckPreviewTitle",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else if (saveStatus.isNotBlank()) {
                             Text(
                                 saveStatus,
                                 style = MaterialTheme.typography.labelSmall,
@@ -506,7 +529,9 @@ fun CardEditorDialog(
                         label = { Text("Question") },
                         minLines = 3,
                         maxLines = 12,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(frontFocusRequester)
                     )
 
                     if (clozeItems.isNotEmpty()) {
@@ -833,6 +858,7 @@ fun CardEditorDialog(
                         ) { Text("Done") }
                     }
                 }
+            }
             }
         }
     }
