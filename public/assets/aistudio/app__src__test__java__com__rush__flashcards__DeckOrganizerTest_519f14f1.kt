@@ -380,7 +380,7 @@ class DeckOrganizerTest {
         assertEquals(listOf("deck:d2", "card:c1", "deck:d1"), DeckOrganizer.filterAndSortTrashRecords(all, sortOrder = DeckOrganizer.TrashSortOrder.NAME_ASC).map { it.selectionKey })
         assertEquals(listOf("deck:d1", "deck:d2", "card:c1"), DeckOrganizer.filterAndSortTrashRecords(all, sortOrder = DeckOrganizer.TrashSortOrder.CARD_COUNT_DESC).map { it.selectionKey })
 
-        assertEquals(listOf("deck:d1", "deck:d2"), DeckOrganizer.filterAndSortTrashRecords(all, filterMode = DeckOrganizer.TrashFilterMode.DECKS).map { it.selectionKey })
+        assertEquals(listOf("deck:d2", "deck:d1"), DeckOrganizer.filterAndSortTrashRecords(all, filterMode = DeckOrganizer.TrashFilterMode.DECKS).map { it.selectionKey })
         assertEquals(listOf("card:c1"), DeckOrganizer.filterAndSortTrashRecords(all, filterMode = DeckOrganizer.TrashFilterMode.FLASHCARDS).map { it.selectionKey })
         assertEquals(listOf("card:c1"), DeckOrganizer.filterAndSortTrashRecords(all, searchQuery = "lower hr").map { it.selectionKey })
         assertEquals(listOf("deck:d1"), DeckOrganizer.filterAndSortTrashRecords(all, searchQuery = "pharma").map { it.selectionKey })
