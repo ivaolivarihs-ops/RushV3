@@ -595,3 +595,263 @@ export function emptyTrash(collection: RushCollection, nowMs = Date.now()): Perm
     nowMs,
   });
 }
+
+export type TrashFilterMode = 'ALL' | 'DECKS' | 'FLASHCARDS' | 'CATEGORIES';
+export type TrashSortOrder = 'NEWEST_FIRST' | 'OLDEST_FIRST' | 'NAME_ASC' | 'CARD_COUNT_DESC';
+export type TrashRetentionDays = 0 | 30 | 60 | 90;
+
+export const TRASH_RETENTION_OPTIONS: readonly TrashRetentionDays[] = [0, 30, 60, 90];
+export const MS_PER_DAY = 86_400_000;
+
+export function normalizeTrashRetentionDays(raw: unknown): TrashRetentionDays {
+  if (raw === 30 || raw === 60 || raw === 90) return raw;
+  return 0;
+}
+
+export function findExpiredTrashRecords(
+  records: readonly TrashRecord[],
+  retentionDays: number,
+  nowMs = Date.now(),
+): TrashRecord[] {
+  if (retentionDays <= 0) return [];
+  const cutoff = nowMs - retentionDays * MS_PER_DAY;
+  return records.filter((r) => r.deletedAt <= cutoff);
+}
+
+export function purgeExpiredTrashItems(
+  collection: RushCollection,
+  retentionDays: number,
+  nowMs = Date.now(),
+): PermanentDeleteOutcome {
+  const normalized = normalizeTrashRetentionDays(retentionDays);
+  if (normalized <= 0) {
+    return { collection, deletedDecks: 0, deletedCards: 0, deletedCategories: 0 };
+  }
+  const records = buildUnifiedTrashRecords(
+    collection.decks,
+    collection.cards,
+    collection.categories,
+  );
+  const expired = findExpiredTrashRecords(records, normalized, nowMs);
+  if (expired.length === 0) {
+    return { collection, deletedDecks: 0, deletedCards: 0, deletedCategories: 0 };
+  }
+  return permanentlyDeleteTrashSelection(collection, {
+    deckIds: expired.filter((r): r is TrashDeckRecord => r.type === 'DECK').map((r) => r.deck.id),
+    cardIds: expired
+      .filter((r): r is TrashCardRecord => r.type === 'FLASHCARD')
+      .map((r) => r.card.id),
+    categoryIds: expired
+      .filter((r): r is TrashCategoryRecord => r.type === 'CATEGORY')
+      .map((r) => r.category.id),
+    nowMs,
+  });
+}
+
+export function filterAndSortTrashRecords(
+  records: readonly TrashRecord[],
+  options: {
+    filterMode?: TrashFilterMode;
+    sortOrder?: TrashSortOrder;
+    searchQuery?: string;
+  } = {},
+): TrashRecord[] {
+  const filterMode = options.filterMode ?? 'ALL';
+  const sortOrder = options.sortOrder ?? 'NEWEST_FIRST';
+  const needle = (options.searchQuery ?? '').trim().toLowerCase();
+
+  const filtered = records.filter((rec) => {
+    if (filterMode === 'DECKS' && rec.type !== 'DECK') return false;
+    if (filterMode === 'FLASHCARDS' && rec.type !== 'FLASHCARD') return false;
+    if (filterMode === 'CATEGORIES' && rec.type !== 'CATEGORY') return false;
+    if (!needle) return true;
+    if (rec.type === 'DECK') {
+      return (
+        rec.deck.title.toLowerCase().includes(needle) ||
+        rec.deck.description.toLowerCase().includes(needle)
+      );
+    }
+    if (rec.type === 'FLASHCARD') {
+      return (
+        rec.deckTitle.toLowerCase().includes(needle) ||
+        rec.card.front.toLowerCase().includes(needle) ||
+        rec.card.back.toLowerCase().includes(needle) ||
+        rec.card.notes.toLowerCase().includes(needle)
+      );
+    }
+    return (
+      rec.category.name.toLowerCase().includes(needle) ||
+      rec.category.description.toLowerCase().includes(needle)
+    );
+  });
+
+  const nameOf = (rec: TrashRecord): string => {
+    if (rec.type === 'DECK') return rec.deck.title.toLowerCase();
+    if (rec.type === 'FLASHCARD') return `${rec.deckTitle.toLowerCase()} ${rec.card.front.toLowerCase()}`;
+    return rec.category.name.toLowerCase();
+  };
+  const cardCountOf = (rec: TrashRecord): number => {
+    if (rec.type === 'DECK') return rec.totalCards;
+    if (rec.type === 'FLASHCARD') return 1;
+    return 0;
+  };
+
+  return [...filtered].sort((a, b) => {
+    if (sortOrder === 'OLDEST_FIRST') {
+      return a.deletedAt - b.deletedAt || nameOf(a).localeCompare(nameOf(b));
+    }
+    if (sortOrder === 'NAME_ASC') {
+      return nameOf(a).localeCompare(nameOf(b)) || b.deletedAt - a.deletedAt;
+    }
+    if (sortOrder === 'CARD_COUNT_DESC') {
+      return (
+        cardCountOf(b) - cardCountOf(a) ||
+        b.deletedAt - a.deletedAt ||
+        nameOf(a).localeCompare(nameOf(b))
+      );
+    }
+    return b.deletedAt - a.deletedAt || nameOf(a).localeCompare(nameOf(b));
+  });
+}
+
+export interface TrashDeckPreview {
+  deck: DeckEntity;
+  deletedAt: number;
+  subdeckTitles: string[];
+  totalCardCount: number;
+  sampleCards: CardEntity[];
+  noteCount: number;
+  noteTitles: string[];
+  imageCount: number;
+  reviewHistoryCount: number;
+}
+
+export interface TrashCardPreview {
+  card: CardEntity;
+  deckTitle: string;
+  parentDeckExists: boolean;
+  parentDeckIsDeleted: boolean;
+  deletedAt: number;
+  imageCount: number;
+  reviewHistoryCount: number;
+}
+
+export interface TrashImpactSummary {
+  deckCount: number;
+  subdeckCount: number;
+  cardCount: number;
+  noteCount: number;
+  imageCount: number;
+  reviewHistoryCount: number;
+  categoryCount: number;
+}
+
+export function computeTrashDeckPreview(
+  collection: RushCollection,
+  deckId: string,
+): TrashDeckPreview | null {
+  const root = collection.decks.find((d) => d.id === deckId && d.deletedAt != null);
+  if (!root || root.deletedAt == null) return null;
+  const batchAt = root.deletedAt;
+  const batchIds = collectSameBatchDeletedDeckIds(deckId, batchAt, collection.decks);
+  const batchSet = new Set(batchIds);
+  const deckById = new Map(collection.decks.map((d) => [d.id, d]));
+
+  const subdeckTitles = batchIds
+    .slice(1)
+    .map((id) => deckById.get(id)?.title)
+    .filter((t): t is string => Boolean(t));
+
+  const batchCards = collection.cards.filter(
+    (c) => batchSet.has(c.deckId) && c.deletedAt === batchAt,
+  );
+  const batchCardIds = new Set(batchCards.map((c) => c.id));
+  const batchNotes = collection.deckNotes.filter(
+    (n) => batchSet.has(n.deckId) && n.deletedAt === batchAt,
+  );
+  const imageCount = collection.cardImages.filter((img) => batchCardIds.has(img.cardId)).length;
+  const reviewHistoryCount = collection.reviewHistory.filter((r) =>
+    batchCardIds.has(r.cardId),
+  ).length;
+
+  return {
+    deck: root,
+    deletedAt: batchAt,
+    subdeckTitles,
+    totalCardCount: batchCards.length,
+    sampleCards: batchCards.slice(0, 12),
+    noteCount: batchNotes.length,
+    noteTitles: batchNotes.slice(0, 8).map((n) => n.title.trim() || 'Untitled Note'),
+    imageCount,
+    reviewHistoryCount,
+  };
+}
+
+export function computeTrashCardPreview(
+  collection: RushCollection,
+  cardId: string,
+): TrashCardPreview | null {
+  const card = collection.cards.find((c) => c.id === cardId && c.deletedAt != null);
+  if (!card || card.deletedAt == null) return null;
+  const deck = collection.decks.find((d) => d.id === card.deckId);
+  return {
+    card,
+    deckTitle: deck?.title.trim() ? deck.title : 'Deleted Deck',
+    parentDeckExists: Boolean(deck),
+    parentDeckIsDeleted: deck?.deletedAt != null,
+    deletedAt: card.deletedAt,
+    imageCount: collection.cardImages.filter((img) => img.cardId === cardId).length,
+    reviewHistoryCount: collection.reviewHistory.filter((r) => r.cardId === cardId).length,
+  };
+}
+
+export function computeTrashImpactSummary(
+  collection: RushCollection,
+  selection: {
+    deckIds?: readonly string[];
+    cardIds?: readonly string[];
+    categoryIds?: readonly string[];
+  },
+): TrashImpactSummary {
+  const deckIds = Array.from(new Set(selection.deckIds ?? []));
+  const cardIds = Array.from(new Set(selection.cardIds ?? []));
+  const categoryIds = Array.from(new Set(selection.categoryIds ?? []));
+  const deckById = new Map(collection.decks.map((d) => [d.id, d]));
+
+  const allDeckIdsToDelete = new Set<string>();
+  let subdeckCount = 0;
+  for (const id of deckIds) {
+    const deck = deckById.get(id);
+    if (!deck || deck.deletedAt == null) continue;
+    for (const bid of collectSameBatchDeletedDeckIds(id, deck.deletedAt, collection.decks)) {
+      if (!allDeckIdsToDelete.has(bid)) {
+        allDeckIdsToDelete.add(bid);
+        if (bid !== id) subdeckCount++;
+      }
+    }
+  }
+
+  const affectedCardIds = new Set<string>();
+  for (const card of collection.cards) {
+    if (card.deletedAt != null && (allDeckIdsToDelete.has(card.deckId) || cardIds.includes(card.id))) {
+      affectedCardIds.add(card.id);
+    }
+  }
+  const noteCount = collection.deckNotes.filter(
+    (n) => n.deletedAt != null && allDeckIdsToDelete.has(n.deckId),
+  ).length;
+  const imageCount = collection.cardImages.filter((img) => affectedCardIds.has(img.cardId)).length;
+  const reviewHistoryCount = collection.reviewHistory.filter((r) =>
+    affectedCardIds.has(r.cardId),
+  ).length;
+
+  return {
+    deckCount: deckIds.length,
+    subdeckCount,
+    cardCount: affectedCardIds.size,
+    noteCount,
+    imageCount,
+    reviewHistoryCount,
+    categoryCount: categoryIds.length,
+  };
+}

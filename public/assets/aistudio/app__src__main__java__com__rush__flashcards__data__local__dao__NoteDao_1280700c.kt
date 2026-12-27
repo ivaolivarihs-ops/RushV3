@@ -60,4 +60,7 @@ interface NoteDao {
 
     @Query("UPDATE deck_notes SET deletedAt = :newDeletedAt WHERE deckId IN (:deckIds) AND deletedAt = :expectedDeletedAt")
     suspend fun setDeletedAtForDecksMatchingBatch(deckIds: List<String>, expectedDeletedAt: Long, newDeletedAt: Long?)
+
+    @Query("SELECT * FROM deck_notes WHERE deckId IN (:deckIds) ORDER BY sortOrder ASC, updatedAt DESC")
+    suspend fun getAllByDeckIdsIncludingDeletedOnce(deckIds: List<String>): List<DeckNoteEntity>
 }

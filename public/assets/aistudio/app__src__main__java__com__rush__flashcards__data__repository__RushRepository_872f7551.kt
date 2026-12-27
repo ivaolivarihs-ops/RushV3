@@ -2933,6 +2933,158 @@ class RushRepository(
         permanentlyDeleteTrashSelection(cardIds = listOf(cardId))
     }
 
+    suspend fun getTrashRetentionDays(): Int {
+        val raw = settingsDao.getValue(KEY_TRASH_RETENTION_DAYS)?.toIntOrNull() ?: 0
+        return DeckOrganizer.normalizeTrashRetentionDays(raw)
+    }
+
+    suspend fun setTrashRetentionDays(days: Int): Int {
+        val normalized = DeckOrganizer.normalizeTrashRetentionDays(days)
+        settingsDao.set(AppSettingsEntity(KEY_TRASH_RETENTION_DAYS, normalized.toString()))
+        notifyMutated()
+        return normalized
+    }
+
+    suspend fun purgeExpiredTrashItems(nowMs: Long = System.currentTimeMillis()): EmptyTrashResult {
+        val retentionDays = getTrashRetentionDays()
+        if (retentionDays <= 0) return EmptyTrashResult(0, 0, 0)
+        val allDecks = deckDao.getAllIncludingDeletedOnce()
+        val deletedCards = cardDao.getDeletedOnce()
+        val deletedCategories = categoryDao.getDeletedOnce()
+        val records = DeckOrganizer.buildUnifiedTrashRecords(allDecks, deletedCards, deletedCategories)
+        val expired = DeckOrganizer.findExpiredTrashRecords(records, retentionDays, nowMs)
+        if (expired.isEmpty()) return EmptyTrashResult(0, 0, 0)
+
+        val deckIds = expired.filterIsInstance<DeckOrganizer.TrashRecord.DeckRecord>().map { it.deck.id }
+        val cardIds = expired.filterIsInstance<DeckOrganizer.TrashRecord.CardRecord>().map { it.card.id }
+        val categoryIds = expired.filterIsInstance<DeckOrganizer.TrashRecord.CategoryRecord>().map { it.category.id }
+        return permanentlyDeleteTrashSelection(
+            deckIds = deckIds,
+            cardIds = cardIds,
+            categoryIds = categoryIds
+        )
+    }
+
+    suspend fun loadTrashDeckPreview(deckId: String): TrashDeckPreview? {
+        val allDecks = deckDao.getAllIncludingDeletedOnce()
+        val root = allDecks.firstOrNull { it.id == deckId && it.deletedAt != null } ?: return null
+        val batchAt = root.deletedAt ?: return null
+        val batchDeckIds = DeckOrganizer.collectSameBatchDeletedDeckIds(deckId, batchAt, allDecks)
+        val deckById = allDecks.associateBy { it.id }
+        val subdeckTitles = batchDeckIds
+            .drop(1)
+            .mapNotNull { deckById[it]?.title }
+
+        val deletedCards = batchDeckIds.chunked(500).flatMap { chunk ->
+            cardDao.getDeletedByDeckIdsOnce(chunk)
+        }.filter { it.deletedAt == batchAt }
+
+        val batchNotes = batchDeckIds.chunked(500).flatMap { chunk ->
+            noteDao.getAllByDeckIdsIncludingDeletedOnce(chunk)
+        }.filter { it.deletedAt == batchAt }
+
+        val cardIds = deletedCards.map { it.id }
+        val imageCount = cardIds.chunked(500).sumOf { chunk ->
+            cardImageDao.getByCardIdsOnce(chunk).size
+        }
+        val reviewHistoryCount = cardIds.chunked(500).sumOf { chunk ->
+            historyDao.getByCardIdsIncludingDeleted(chunk).size
+        }
+
+        return TrashDeckPreview(
+            deck = root,
+            deletedAt = batchAt,
+            subdeckTitles = subdeckTitles,
+            totalCardCount = deletedCards.size,
+            sampleCards = deletedCards.take(12),
+            noteCount = batchNotes.size,
+            noteTitles = batchNotes.take(8).map { it.title.ifBlank { "Untitled Note" } },
+            imageCount = imageCount,
+            reviewHistoryCount = reviewHistoryCount
+        )
+    }
+
+    suspend fun loadTrashCardPreview(cardId: String): TrashCardPreview? {
+        val card = cardDao.getById(cardId) ?: return null
+        val deletedAt = card.deletedAt ?: return null
+        val deck = deckDao.getById(card.deckId)
+        val imageCount = cardImageDao.getByCardOnce(cardId).size
+        val reviewHistoryCount = historyDao.getByCardIdsIncludingDeleted(listOf(cardId)).size
+        return TrashCardPreview(
+            card = card,
+            deckTitle = deck?.title?.takeIf { it.isNotBlank() } ?: "Deleted Deck",
+            parentDeckExists = deck != null,
+            parentDeckIsDeleted = deck?.deletedAt != null,
+            deletedAt = deletedAt,
+            imageCount = imageCount,
+            reviewHistoryCount = reviewHistoryCount
+        )
+    }
+
+    suspend fun loadTrashImpactSummary(
+        deckIds: List<String> = emptyList(),
+        cardIds: List<String> = emptyList(),
+        categoryIds: List<String> = emptyList()
+    ): TrashImpactSummary {
+        val allDecks = deckDao.getAllIncludingDeletedOnce()
+        val deckById = allDecks.associateBy { it.id }
+        val rootDeckIds = deckIds.distinct()
+        val allDeckIdsToDelete = LinkedHashSet<String>()
+        var subdeckCount = 0
+
+        for (id in rootDeckIds) {
+            val deck = deckById[id] ?: continue
+            val batchAt = deck.deletedAt ?: continue
+            val batchIds = DeckOrganizer.collectSameBatchDeletedDeckIds(id, batchAt, allDecks)
+            for (bid in batchIds) {
+                if (allDeckIdsToDelete.add(bid) && bid != id) {
+                    subdeckCount++
+                }
+            }
+        }
+
+        val deckList = allDeckIdsToDelete.toList()
+        val cardsInDecks = if (deckList.isNotEmpty()) {
+            deckList.chunked(500).flatMap { chunk -> cardDao.getDeletedByDeckIdsOnce(chunk) }
+        } else emptyList()
+
+        val notesInDecks = if (deckList.isNotEmpty()) {
+            deckList.chunked(500).flatMap { chunk -> noteDao.getAllByDeckIdsIncludingDeletedOnce(chunk) }
+                .filter { it.deletedAt != null }
+        } else emptyList()
+
+        val allAffectedCardIds = LinkedHashSet<String>()
+        cardsInDecks.forEach { allAffectedCardIds.add(it.id) }
+        cardIds.distinct().forEach { cid ->
+            val card = cardDao.getById(cid)
+            if (card != null && card.deletedAt != null) {
+                allAffectedCardIds.add(card.id)
+            }
+        }
+
+        val cardIdList = allAffectedCardIds.toList()
+        val imageCount = if (cardIdList.isNotEmpty()) {
+            cardIdList.chunked(500).sumOf { chunk -> cardImageDao.getByCardIdsOnce(chunk).size }
+        } else 0
+        val reviewHistoryCount = if (cardIdList.isNotEmpty()) {
+            cardIdList.chunked(500).sumOf { chunk -> historyDao.getByCardIdsIncludingDeleted(chunk).size }
+        } else 0
+
+        return TrashImpactSummary(
+            deckCount = rootDeckIds.size,
+            subdeckCount = subdeckCount,
+            cardCount = allAffectedCardIds.size,
+            noteCount = notesInDecks.size,
+            imageCount = imageCount,
+            reviewHistoryCount = reviewHistoryCount,
+            categoryCount = categoryIds.distinct().size
+        )
+    }
+
+    companion object {
+        const val KEY_TRASH_RETENTION_DAYS = "trash_retention_days"
+    }
+
     suspend fun recordReview(
         card: CardEntity,
         rating: ReviewRating,
@@ -5882,6 +6034,38 @@ sealed interface RestoreCardResult {
     data object AlreadyActive : RestoreCardResult
     data object NotFound : RestoreCardResult
 }
+
+data class TrashDeckPreview(
+    val deck: DeckEntity,
+    val deletedAt: Long,
+    val subdeckTitles: List<String>,
+    val totalCardCount: Int,
+    val sampleCards: List<CardEntity>,
+    val noteCount: Int,
+    val noteTitles: List<String>,
+    val imageCount: Int,
+    val reviewHistoryCount: Int
+)
+
+data class TrashCardPreview(
+    val card: CardEntity,
+    val deckTitle: String,
+    val parentDeckExists: Boolean,
+    val parentDeckIsDeleted: Boolean,
+    val deletedAt: Long,
+    val imageCount: Int,
+    val reviewHistoryCount: Int
+)
+
+data class TrashImpactSummary(
+    val deckCount: Int = 0,
+    val subdeckCount: Int = 0,
+    val cardCount: Int = 0,
+    val noteCount: Int = 0,
+    val imageCount: Int = 0,
+    val reviewHistoryCount: Int = 0,
+    val categoryCount: Int = 0
+)
 
 data class LocalDataSummary(
     val deckCount: Int,

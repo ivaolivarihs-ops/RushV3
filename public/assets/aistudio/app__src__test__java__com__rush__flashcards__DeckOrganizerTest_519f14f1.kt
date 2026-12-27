@@ -351,5 +351,63 @@ class DeckOrganizerTest {
 
         assertTrue(DeckOrganizer.collectSameBatchDeletedDeckIds("a", 999L, listOf(a, b)).isEmpty())
     }
+
+    @Test
+    fun `filterAndSortTrashRecords supports type filters, search queries, and all sort orders`() {
+        val dLarge = DeckOrganizer.TrashRecord.DeckRecord(
+            deck = DeckEntity(id = "d1", title = "Pharmacology", description = "Drugs", deletedAt = 1_000L),
+            totalCards = 120,
+            subdeckCount = 2,
+            deletedAt = 1_000L
+        )
+        val dSmall = DeckOrganizer.TrashRecord.DeckRecord(
+            deck = DeckEntity(id = "d2", title = "Anatomy", description = "Bones", deletedAt = 3_000L),
+            totalCards = 15,
+            subdeckCount = 0,
+            deletedAt = 3_000L
+        )
+        val card = DeckOrganizer.TrashRecord.CardRecord(
+            card = CardEntity(id = "c1", deckId = "d3", front = "Beta blockers", back = "Lower HR", notes = "Cardio", deletedAt = 2_000L),
+            deckTitle = "Cardiology",
+            parentDeckExists = true,
+            parentDeckIsDeleted = false,
+            deletedAt = 2_000L
+        )
+        val all = listOf(dLarge, dSmall, card)
+
+        assertEquals(listOf("deck:d2", "card:c1", "deck:d1"), DeckOrganizer.filterAndSortTrashRecords(all).map { it.selectionKey })
+        assertEquals(listOf("deck:d1", "card:c1", "deck:d2"), DeckOrganizer.filterAndSortTrashRecords(all, sortOrder = DeckOrganizer.TrashSortOrder.OLDEST_FIRST).map { it.selectionKey })
+        assertEquals(listOf("deck:d2", "card:c1", "deck:d1"), DeckOrganizer.filterAndSortTrashRecords(all, sortOrder = DeckOrganizer.TrashSortOrder.NAME_ASC).map { it.selectionKey })
+        assertEquals(listOf("deck:d1", "deck:d2", "card:c1"), DeckOrganizer.filterAndSortTrashRecords(all, sortOrder = DeckOrganizer.TrashSortOrder.CARD_COUNT_DESC).map { it.selectionKey })
+
+        assertEquals(listOf("deck:d1", "deck:d2"), DeckOrganizer.filterAndSortTrashRecords(all, filterMode = DeckOrganizer.TrashFilterMode.DECKS).map { it.selectionKey })
+        assertEquals(listOf("card:c1"), DeckOrganizer.filterAndSortTrashRecords(all, filterMode = DeckOrganizer.TrashFilterMode.FLASHCARDS).map { it.selectionKey })
+        assertEquals(listOf("card:c1"), DeckOrganizer.filterAndSortTrashRecords(all, searchQuery = "lower hr").map { it.selectionKey })
+        assertEquals(listOf("deck:d1"), DeckOrganizer.filterAndSortTrashRecords(all, searchQuery = "pharma").map { it.selectionKey })
+    }
+
+    @Test
+    fun `findExpiredTrashRecords respects Off setting and retention day cutoff`() {
+        val now = 100L * DeckOrganizer.MS_PER_DAY
+        val recent = DeckOrganizer.TrashRecord.DeckRecord(
+            deck = DeckEntity(id = "recent", title = "Recent", deletedAt = now - 10L * DeckOrganizer.MS_PER_DAY),
+            totalCards = 5,
+            subdeckCount = 0,
+            deletedAt = now - 10L * DeckOrganizer.MS_PER_DAY
+        )
+        val old45 = DeckOrganizer.TrashRecord.DeckRecord(
+            deck = DeckEntity(id = "old45", title = "Old 45", deletedAt = now - 45L * DeckOrganizer.MS_PER_DAY),
+            totalCards = 5,
+            subdeckCount = 0,
+            deletedAt = now - 45L * DeckOrganizer.MS_PER_DAY
+        )
+        val records = listOf(recent, old45)
+
+        assertTrue(DeckOrganizer.findExpiredTrashRecords(records, retentionDays = 0, nowMs = now).isEmpty())
+        assertEquals(listOf("deck:old45"), DeckOrganizer.findExpiredTrashRecords(records, retentionDays = 30, nowMs = now).map { it.selectionKey })
+        assertTrue(DeckOrganizer.findExpiredTrashRecords(records, retentionDays = 60, nowMs = now).isEmpty())
+        assertEquals(0, DeckOrganizer.normalizeTrashRetentionDays(45))
+        assertEquals(60, DeckOrganizer.normalizeTrashRetentionDays(60))
+    }
 }
 

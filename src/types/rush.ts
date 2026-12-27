@@ -408,6 +408,7 @@ export interface AppSettings {
   timerEnabled: boolean;
   timerSeconds: number;
   lastDiagnosticAt: number | null;
+  trashRetentionDays?: 0 | 30 | 60 | 90;
 }
 
 export interface RushCollection {

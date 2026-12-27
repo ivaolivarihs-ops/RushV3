@@ -65,10 +65,13 @@ import {
 import {
   buildUnifiedTrashRecords,
   emptyTrash,
+  normalizeTrashRetentionDays,
   permanentlyDeleteTrashSelection,
+  purgeExpiredTrashItems,
   restoreCardFromTrash,
   restoreDeckFromTrash,
   restoreTrashSelection,
+  type TrashRetentionDays,
 } from './utils/trash';
 import { StatisticsView } from './components/StatisticsView';
 import { TrashView } from './components/TrashView';
@@ -76,7 +79,7 @@ import { TrashView } from './components/TrashView';
 export default function App() {
   const [collection, setCollection] = useState<RushCollection | null>(null);
   const [route, setRoute] = useState<Route>({ name: 'home' });
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; onUndo?: () => void; token: number } | null>(null);
   const [showCreateDeck, setShowCreateDeck] = useState(false);
   const [newDeckTitle, setNewDeckTitle] = useState('');
   const [newDeckDesc, setNewDeckDesc] = useState('');
@@ -89,13 +92,13 @@ export default function App() {
   const [showQuickCardEditor, setShowQuickCardEditor] = useState(false);
   const [quickCardDraftPreview, setQuickCardDraftPreview] = useState('');
 
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
+  const notify = useCallback((msg: string, onUndo?: () => void) => {
+    setToast({ message: msg, onUndo, token: Date.now() + Math.random() });
   }, []);
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3200);
+    const t = setTimeout(() => setToast(null), toast.onUndo ? 5500 : 3200);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -106,12 +109,21 @@ export default function App() {
       const saved = loadCollectionFromStorage();
       if (saved) {
         const syncedSaved = syncDetectedCategoriesIntoCollection(saved);
-        if (syncedSaved !== saved) {
-          saveCollectionToStorage(syncedSaved);
+        const retention = normalizeTrashRetentionDays(syncedSaved.settings.trashRetentionDays);
+        const purged = retention > 0 ? purgeExpiredTrashItems(syncedSaved, retention) : null;
+        const finalSaved = purged ? purged.collection : syncedSaved;
+        if (finalSaved !== saved) {
+          saveCollectionToStorage(finalSaved);
         }
         if (active) {
-          setCollection(syncedSaved);
-          applyThemeToDocument(getThemeByKey(syncedSaved.settings.themeKey));
+          setCollection(finalSaved);
+          applyThemeToDocument(getThemeByKey(finalSaved.settings.themeKey));
+          const removedTotal = purged
+            ? purged.deletedDecks + purged.deletedCards + purged.deletedCategories
+            : 0;
+          if (removedTotal > 0) {
+            notify(`Auto-cleaned ${removedTotal} expired Trash item(s)`);
+          }
         }
         return;
       }
@@ -480,6 +492,9 @@ export default function App() {
   const handleDeleteDecks = useCallback(
     (deckIds: readonly string[]) => {
       const now = Date.now();
+      let deletedDeckIds: string[] = [];
+      let deletedCardIds: string[] = [];
+      let deletedNoteIds: string[] = [];
       commit((prev) => {
         const activeDecks = prev.decks.filter((d) => !d.deletedAt);
         const toDelete = new Set<string>();
@@ -488,6 +503,15 @@ export default function App() {
             toDelete.add(did);
           }
         }
+        deletedDeckIds = prev.decks
+          .filter((d) => toDelete.has(d.id) && d.deletedAt == null)
+          .map((d) => d.id);
+        deletedCardIds = prev.cards
+          .filter((c) => toDelete.has(c.deckId) && c.deletedAt == null)
+          .map((c) => c.id);
+        deletedNoteIds = prev.deckNotes
+          .filter((n) => toDelete.has(n.deckId) && n.deletedAt == null)
+          .map((n) => n.id);
         return {
           ...prev,
           decks: prev.decks.map((d) =>
@@ -501,7 +525,27 @@ export default function App() {
           ),
         };
       });
-      notify(`Deleted ${deckIds.length === 1 ? 'deck' : `${deckIds.length} decks`}`);
+      notify(
+        `Moved ${deckIds.length === 1 ? 'deck' : `${deckIds.length} decks`} to Trash`,
+        () => {
+          const dSet = new Set(deletedDeckIds);
+          const cSet = new Set(deletedCardIds);
+          const nSet = new Set(deletedNoteIds);
+          commit((prev) => ({
+            ...prev,
+            decks: prev.decks.map((d) =>
+              dSet.has(d.id) && d.deletedAt === now ? { ...d, deletedAt: null } : d,
+            ),
+            cards: prev.cards.map((c) =>
+              cSet.has(c.id) && c.deletedAt === now ? { ...c, deletedAt: null } : c,
+            ),
+            deckNotes: prev.deckNotes.map((n) =>
+              nSet.has(n.id) && n.deletedAt === now ? { ...n, deletedAt: null } : n,
+            ),
+          }));
+          notify('Restored from Trash');
+        },
+      );
     },
     [commit, notify],
   );
@@ -698,11 +742,20 @@ export default function App() {
             notify('Card updated');
           }}
           onDeleteCard={(cardId) => {
+            const deletedAt = Date.now();
             commit((prev) => ({
               ...prev,
-              cards: prev.cards.map((c) => (c.id === cardId ? { ...c, deletedAt: Date.now() } : c)),
+              cards: prev.cards.map((c) => (c.id === cardId ? { ...c, deletedAt } : c)),
             }));
-            notify('Card deleted');
+            notify('Moved flashcard to Trash', () => {
+              commit((prev) => ({
+                ...prev,
+                cards: prev.cards.map((c) =>
+                  c.id === cardId && c.deletedAt === deletedAt ? { ...c, deletedAt: null } : c,
+                ),
+              }));
+              notify('Flashcard restored');
+            });
           }}
           onToggleFavoriteDeck={handleToggleFavoriteDeck}
           onTogglePinDeck={handleTogglePinDeck}
@@ -736,12 +789,22 @@ export default function App() {
             }));
           }}
           onDeleteNote={(noteId: string) => {
+            const deletedAt = Date.now();
             commit((prev) => ({
               ...prev,
               deckNotes: prev.deckNotes.map((n) =>
-                n.id === noteId ? { ...n, deletedAt: Date.now() } : n,
+                n.id === noteId ? { ...n, deletedAt } : n,
               ),
             }));
+            notify('Note moved to Trash', () => {
+              commit((prev) => ({
+                ...prev,
+                deckNotes: prev.deckNotes.map((n) =>
+                  n.id === noteId && n.deletedAt === deletedAt ? { ...n, deletedAt: null } : n,
+                ),
+              }));
+              notify('Note restored');
+            });
           }}
           onNotify={notify}
         />
@@ -824,9 +887,36 @@ export default function App() {
         collection.cards,
         collection.categories,
       );
+      const retentionDays = normalizeTrashRetentionDays(collection.settings.trashRetentionDays);
       return (
         <TrashView
+          collection={collection}
           records={trashRecords}
+          retentionDays={retentionDays}
+          onSetRetentionDays={(days: TrashRetentionDays) => {
+            const normalized = normalizeTrashRetentionDays(days);
+            const updated: RushCollection = {
+              ...collection,
+              settings: { ...collection.settings, trashRetentionDays: normalized },
+            };
+            const purged =
+              normalized > 0 ? purgeExpiredTrashItems(updated, normalized) : null;
+            const next = purged ? purged.collection : updated;
+            setCollection(next);
+            saveCollectionToStorage(next);
+            if (normalized === 0) {
+              notify('Trash auto-cleanup turned off');
+            } else {
+              const removed = purged
+                ? purged.deletedDecks + purged.deletedCards + purged.deletedCategories
+                : 0;
+              notify(
+                removed > 0
+                  ? `Auto-cleanup set to ${normalized}d (removed ${removed} expired item(s))`
+                  : `Auto-cleanup set to ${normalized}d`,
+              );
+            }
+          }}
           onRestoreDeck={(deckId) => {
             const res = restoreDeckFromTrash(collection, deckId);
             setCollection(res.collection);
@@ -1339,13 +1429,30 @@ export default function App() {
         />
       )}
 
-      {/* Subtle toast feedback */}
+      {/* Subtle toast feedback with optional Undo action */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-20 md:bottom-6 right-4 z-[70] max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-xl text-xs font-medium shadow-lg pointer-events-none rush-card"
+          className="fixed bottom-20 md:bottom-6 right-4 z-[70] max-w-[calc(100vw-2rem)] px-4 py-2.5 rounded-xl text-xs font-medium shadow-lg rush-card flex items-center gap-3"
         >
-          {toast}
+          <span>{toast.message}</span>
+          {toast.onUndo && (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toast.onUndo;
+                setToast(null);
+                fn?.();
+              }}
+              className="px-2.5 py-1 rounded-lg font-bold text-xs shrink-0 hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--rush-primary)',
+                color: 'var(--rush-on-primary)',
+              }}
+            >
+              Undo
+            </button>
+          )}
         </div>
       )}
     </div>

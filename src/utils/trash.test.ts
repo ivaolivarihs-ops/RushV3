@@ -2,13 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { CardEntity, DeckEntity, RushCollection } from '../types/rush';
 import {
+  MS_PER_DAY,
   buildUnifiedTrashRecords,
   collectSameBatchDeletedDeckIds,
+  computeTrashCardPreview,
+  computeTrashDeckPreview,
+  computeTrashImpactSummary,
   emptyTrash,
+  filterAndSortTrashRecords,
+  findExpiredTrashRecords,
   formatTrashDate,
   formatTrashTime,
   formatTrashTimestamp,
+  normalizeTrashRetentionDays,
   permanentlyDeleteTrashSelection,
+  purgeExpiredTrashItems,
   restoreCardFromTrash,
   restoreDeckFromTrash,
   restoreTrashSelection,
@@ -209,4 +217,147 @@ test('restoreTrashSelection and permanentlyDeleteTrashSelection handle bulk oper
   const emptied = emptyTrash(col);
   assert.equal(emptied.collection.decks.filter((d) => d.deletedAt != null).length, 0);
   assert.equal(emptied.collection.cards.filter((c) => c.deletedAt != null).length, 0);
+});
+
+test('filterAndSortTrashRecords filters by type, searches fields, and sorts in all orders', () => {
+  const records = buildUnifiedTrashRecords(
+    [
+      makeDeck({ id: 'd1', title: 'Pharmacology', description: 'Drugs', deletedAt: 1000 }),
+      makeDeck({ id: 'd2', title: 'Anatomy', description: 'Bones', deletedAt: 3000 }),
+      makeDeck({ id: 'd3', title: 'Cardiology', deletedAt: null }),
+    ],
+    [
+      makeCard({ id: 'c1', deckId: 'd1', front: 'Drug A', deletedAt: 1000 }),
+      makeCard({ id: 'c2', deckId: 'd1', front: 'Drug B', deletedAt: 1000 }),
+      makeCard({ id: 'c3', deckId: 'd3', front: 'Beta blockers', back: 'Lower HR', deletedAt: 2000 }),
+    ],
+    [],
+  );
+
+  assert.deepEqual(
+    filterAndSortTrashRecords(records, { sortOrder: 'OLDEST_FIRST' }).map((r) => r.selectionKey),
+    ['deck:d1', 'card:c3', 'deck:d2'],
+  );
+  assert.deepEqual(
+    filterAndSortTrashRecords(records, { sortOrder: 'NAME_ASC' }).map((r) => r.selectionKey),
+    ['deck:d2', 'card:c3', 'deck:d1'],
+  );
+  assert.deepEqual(
+    filterAndSortTrashRecords(records, { sortOrder: 'CARD_COUNT_DESC' }).map((r) => r.selectionKey),
+    ['deck:d1', 'card:c3', 'deck:d2'],
+  );
+  assert.deepEqual(
+    filterAndSortTrashRecords(records, { filterMode: 'DECKS' }).map((r) => r.selectionKey),
+    ['deck:d2', 'deck:d1'],
+  );
+  assert.deepEqual(
+    filterAndSortTrashRecords(records, { filterMode: 'FLASHCARDS' }).map((r) => r.selectionKey),
+    ['card:c3'],
+  );
+  assert.deepEqual(
+    filterAndSortTrashRecords(records, { searchQuery: 'lower hr' }).map((r) => r.selectionKey),
+    ['card:c3'],
+  );
+  assert.deepEqual(
+    filterAndSortTrashRecords(records, { searchQuery: 'pharma' }).map((r) => r.selectionKey),
+    ['deck:d1'],
+  );
+});
+
+test('retention auto-cleanup, previews, and impact warnings calculate accurately', () => {
+  const now = 100 * MS_PER_DAY;
+  const oldDeck = makeDeck({ id: 'd-old', title: 'Old Root', deletedAt: now - 45 * MS_PER_DAY });
+  const oldSub = makeDeck({
+    id: 'd-sub',
+    title: 'Old Sub',
+    parentDeckId: 'd-old',
+    deletedAt: now - 45 * MS_PER_DAY,
+  });
+  const recentDeck = makeDeck({ id: 'd-new', title: 'Recent', deletedAt: now - 5 * MS_PER_DAY });
+  const oldCard = makeCard({ id: 'c-old', deckId: 'd-sub', front: 'Old Q', deletedAt: now - 45 * MS_PER_DAY });
+  const col = makeCollection({
+    decks: [oldDeck, oldSub, recentDeck],
+    cards: [oldCard],
+    deckNotes: [
+      {
+        id: 'n1',
+        deckId: 'd-old',
+        title: 'Summary Note',
+        contentJson: '{}',
+        plainTextPreview: '',
+        contentHash: 'h',
+        sortOrder: 0,
+        createdAt: 1,
+        updatedAt: 1,
+        deletedAt: now - 45 * MS_PER_DAY,
+      },
+    ],
+    cardImages: [
+      {
+        id: 'img1',
+        cardId: 'c-old',
+        side: 'FRONT',
+        fileName: 'a.png',
+        mimeType: 'image/png',
+        sizeBytes: 10,
+        sha256: 'x',
+        sortOrder: 0,
+        createdAt: 1,
+      },
+    ],
+    reviewHistory: [
+      {
+        id: 'rh1',
+        cardId: 'c-old',
+        deckId: 'd-sub',
+        rating: 'GOOD',
+        previousIntervalDays: 1,
+        newIntervalDays: 4,
+        dueAt: null,
+        difficultyAfter: 5,
+        stabilityAfter: 4,
+        reviewedAt: 2,
+        sessionId: 's',
+        durationMs: 1000,
+        deletedAt: null,
+      },
+    ],
+  });
+
+  const preview = computeTrashDeckPreview(col, 'd-old');
+  assert.ok(preview);
+  assert.deepEqual(preview.subdeckTitles, ['Old Sub']);
+  assert.equal(preview.totalCardCount, 1);
+  assert.equal(preview.noteCount, 1);
+  assert.equal(preview.imageCount, 1);
+  assert.equal(preview.reviewHistoryCount, 1);
+
+  const cardPreview = computeTrashCardPreview(col, 'c-old');
+  assert.ok(cardPreview);
+  assert.equal(cardPreview.imageCount, 1);
+  assert.equal(cardPreview.reviewHistoryCount, 1);
+
+  const impact = computeTrashImpactSummary(col, { deckIds: ['d-old'] });
+  assert.equal(impact.deckCount, 1);
+  assert.equal(impact.subdeckCount, 1);
+  assert.equal(impact.cardCount, 1);
+  assert.equal(impact.noteCount, 1);
+  assert.equal(impact.imageCount, 1);
+  assert.equal(impact.reviewHistoryCount, 1);
+
+  assert.equal(normalizeTrashRetentionDays(45), 0);
+  assert.equal(normalizeTrashRetentionDays(30), 30);
+
+  const records = buildUnifiedTrashRecords(col.decks, col.cards, []);
+  assert.equal(findExpiredTrashRecords(records, 0, now).length, 0);
+  assert.deepEqual(
+    findExpiredTrashRecords(records, 30, now).map((r) => r.selectionKey),
+    ['deck:d-old'],
+  );
+
+  const purged = purgeExpiredTrashItems(col, 30, now);
+  assert.equal(purged.deletedDecks, 2);
+  assert.equal(purged.deletedCards, 1);
+  assert.equal(purged.collection.decks.length, 1);
+  assert.equal(purged.collection.decks[0].id, 'd-new');
 });

@@ -1209,4 +1209,104 @@ object DeckOrganizer {
         }
         return result
     }
+
+    enum class TrashFilterMode(val label: String) {
+        ALL("All"),
+        DECKS("Decks"),
+        FLASHCARDS("Flashcards"),
+        CATEGORIES("Categories")
+    }
+
+    enum class TrashSortOrder(val label: String) {
+        NEWEST_FIRST("Newest"),
+        OLDEST_FIRST("Oldest"),
+        NAME_ASC("Name"),
+        CARD_COUNT_DESC("Most cards")
+    }
+
+    val TRASH_RETENTION_OPTIONS: List<Int> = listOf(0, 30, 60, 90)
+    const val MS_PER_DAY: Long = 86_400_000L
+
+    fun normalizeTrashRetentionDays(rawDays: Int): Int {
+        return if (rawDays in TRASH_RETENTION_OPTIONS) rawDays else 0
+    }
+
+    fun formatTrashRetentionLabel(days: Int): String = when (days) {
+        0 -> "Off"
+        else -> "${days}d"
+    }
+
+    fun findExpiredTrashRecords(
+        records: List<TrashRecord>,
+        retentionDays: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<TrashRecord> {
+        if (retentionDays <= 0) return emptyList()
+        val cutoff = nowMs - (retentionDays.toLong() * MS_PER_DAY)
+        return records.filter { it.deletedAt <= cutoff }
+    }
+
+    fun filterAndSortTrashRecords(
+        records: List<TrashRecord>,
+        filterMode: TrashFilterMode = TrashFilterMode.ALL,
+        sortOrder: TrashSortOrder = TrashSortOrder.NEWEST_FIRST,
+        searchQuery: String = ""
+    ): List<TrashRecord> {
+        val needle = searchQuery.trim().lowercase()
+        val filtered = records.filter { rec ->
+            val typeMatch = when (filterMode) {
+                TrashFilterMode.ALL -> true
+                TrashFilterMode.DECKS -> rec is TrashRecord.DeckRecord
+                TrashFilterMode.FLASHCARDS -> rec is TrashRecord.CardRecord
+                TrashFilterMode.CATEGORIES -> rec is TrashRecord.CategoryRecord
+            }
+            if (!typeMatch) return@filter false
+            if (needle.isEmpty()) return@filter true
+            when (rec) {
+                is TrashRecord.DeckRecord ->
+                    rec.deck.title.lowercase().contains(needle) ||
+                        rec.deck.description.lowercase().contains(needle)
+                is TrashRecord.CardRecord ->
+                    rec.deckTitle.lowercase().contains(needle) ||
+                        rec.card.front.lowercase().contains(needle) ||
+                        rec.card.back.lowercase().contains(needle) ||
+                        rec.card.notes.lowercase().contains(needle)
+                is TrashRecord.CategoryRecord ->
+                    rec.category.name.lowercase().contains(needle) ||
+                        rec.category.description.lowercase().contains(needle)
+            }
+        }
+
+        val nameOf: (TrashRecord) -> String = { rec ->
+            when (rec) {
+                is TrashRecord.DeckRecord -> rec.deck.title.lowercase()
+                is TrashRecord.CardRecord -> "${rec.deckTitle.lowercase()} ${rec.card.front.lowercase()}"
+                is TrashRecord.CategoryRecord -> rec.category.name.lowercase()
+            }
+        }
+        val cardCountOf: (TrashRecord) -> Int = { rec ->
+            when (rec) {
+                is TrashRecord.DeckRecord -> rec.totalCards
+                is TrashRecord.CardRecord -> 1
+                is TrashRecord.CategoryRecord -> 0
+            }
+        }
+
+        return when (sortOrder) {
+            TrashSortOrder.NEWEST_FIRST -> filtered.sortedWith(
+                compareByDescending<TrashRecord> { it.deletedAt }.thenBy(nameOf)
+            )
+            TrashSortOrder.OLDEST_FIRST -> filtered.sortedWith(
+                compareBy<TrashRecord> { it.deletedAt }.thenBy(nameOf)
+            )
+            TrashSortOrder.NAME_ASC -> filtered.sortedWith(
+                compareBy<TrashRecord>(nameOf).thenByDescending { it.deletedAt }
+            )
+            TrashSortOrder.CARD_COUNT_DESC -> filtered.sortedWith(
+                compareByDescending<TrashRecord>(cardCountOf)
+                    .thenByDescending { it.deletedAt }
+                    .thenBy(nameOf)
+            )
+        }
+    }
 }

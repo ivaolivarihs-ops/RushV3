@@ -26,6 +26,9 @@ import com.rush.flashcards.data.repository.ApkgDuplicateStrategy
 import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.data.repository.GlobalSearchResults
 import com.rush.flashcards.data.repository.RestoreCardResult
+import com.rush.flashcards.data.repository.TrashCardPreview
+import com.rush.flashcards.data.repository.TrashDeckPreview
+import com.rush.flashcards.data.repository.TrashImpactSummary
 import com.rush.flashcards.domain.*
 import com.rush.flashcards.ui.theme.RushAppTheme
 import com.rush.flashcards.domain.GuideCatalog
@@ -454,6 +457,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    data class UndoToastEvent(val message: String, val token: Long = System.nanoTime())
+    private val _undoToast = MutableStateFlow<UndoToastEvent?>(null)
+    val undoToast: StateFlow<UndoToastEvent?> = _undoToast.asStateFlow()
+    fun clearUndoToast() { _undoToast.value = null }
+
+    private val _trashRetentionDays = MutableStateFlow(0)
+    val trashRetentionDays: StateFlow<Int> = _trashRetentionDays.asStateFlow()
+
     private val deckCardsCache = object : LinkedHashMap<String, DeckCardsPagingState>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DeckCardsPagingState>?): Boolean = size > 8
     }
@@ -539,6 +550,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { repo.syncDetectedCategoriesToDatabase() }
+            runCatching {
+                val retention = repo.getTrashRetentionDays()
+                _trashRetentionDays.value = retention
+                if (retention > 0) {
+                    val purged = repo.purgeExpiredTrashItems()
+                    val total = purged.decksDeleted + purged.cardsDeleted + purged.categoriesDeleted
+                    if (total > 0) {
+                        _statusMessage.value = "Auto-cleaned $total expired Trash item(s)"
+                    }
+                }
+            }
         }
     }
     private val _searchQuery = MutableStateFlow("")
@@ -953,7 +975,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 undoRedoManager.record(action)
                 syncUndoState()
             }
-            _statusMessage.value = "Moved ${action?.beforeCards?.size ?: cardIds.size} card(s) to Trash"
+            _undoToast.value = UndoToastEvent("Moved ${action?.beforeCards?.size ?: cardIds.size} card(s) to Trash")
         }
     }
 
@@ -1086,7 +1108,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 undoRedoManager.record(action)
                 syncUndoState()
             }
-            _statusMessage.value = "Moved ${deckIds.distinct().size} deck(s) to Trash"
+            _undoToast.value = UndoToastEvent("Moved ${deckIds.distinct().size} deck(s) to Trash")
         }
     }
 
@@ -1098,7 +1120,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 undoRedoManager.record(action)
                 syncUndoState()
             }
-            _statusMessage.value = "Moved ${cardIds.distinct().size} card(s) to Trash"
+            _undoToast.value = UndoToastEvent("Moved ${cardIds.distinct().size} card(s) to Trash")
         }
     }
 
@@ -1306,7 +1328,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             val deletedAt = repo.softDeleteDeck(deckId)
             undoRedoManager.record(UndoableAction.SoftDeleteDeck(deckId, deletedAt))
             syncUndoState()
-            _statusMessage.value = "Moved to Trash"
+            _undoToast.value = UndoToastEvent("Moved deck to Trash")
         }
     }
 
@@ -1508,6 +1530,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             repo.softDeleteCard(cardId)
             undoRedoManager.record(UndoableAction.SoftDeleteCard(cardId, System.currentTimeMillis()))
             syncUndoState()
+            _undoToast.value = UndoToastEvent("Moved flashcard to Trash")
         }
     }
 
@@ -1703,6 +1726,38 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 "Trash is already empty"
             }
         }
+    }
+
+    fun setTrashRetentionDays(days: Int) {
+        viewModelScope.launch {
+            val normalized = withContext(Dispatchers.IO) { repo.setTrashRetentionDays(days) }
+            _trashRetentionDays.value = normalized
+            if (normalized > 0) {
+                val purged = withContext(Dispatchers.IO) { repo.purgeExpiredTrashItems() }
+                val total = purged.decksDeleted + purged.cardsDeleted + purged.categoriesDeleted
+                _statusMessage.value = if (total > 0) {
+                    "Auto-cleanup set to ${normalized}d (removed $total expired item(s))"
+                } else {
+                    "Auto-cleanup set to ${normalized}d"
+                }
+            } else {
+                _statusMessage.value = "Trash auto-cleanup turned off"
+            }
+        }
+    }
+
+    suspend fun loadTrashDeckPreview(deckId: String): TrashDeckPreview? =
+        withContext(Dispatchers.IO) { repo.loadTrashDeckPreview(deckId) }
+
+    suspend fun loadTrashCardPreview(cardId: String): TrashCardPreview? =
+        withContext(Dispatchers.IO) { repo.loadTrashCardPreview(cardId) }
+
+    suspend fun loadTrashImpactSummary(
+        deckIds: List<String> = emptyList(),
+        cardIds: List<String> = emptyList(),
+        categoryIds: List<String> = emptyList()
+    ): TrashImpactSummary = withContext(Dispatchers.IO) {
+        repo.loadTrashImpactSummary(deckIds, cardIds, categoryIds)
     }
 
     // --- Google Drive Backup & Sync ---

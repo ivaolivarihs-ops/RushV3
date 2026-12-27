@@ -145,6 +145,7 @@ fun RushAppShell(vm: RushViewModel) {
     val themeMode by vm.themeMode.collectAsState()
     val textScale by vm.textScale.collectAsState()
     val statusMessage by vm.statusMessage.collectAsState()
+    val undoToast by vm.undoToast.collectAsState()
     val canUndo by vm.canUndo.collectAsState()
     val canRedo by vm.canRedo.collectAsState()
     val driveStatus by vm.driveBackupStatus.collectAsState()
@@ -249,6 +250,20 @@ fun RushAppShell(vm: RushViewModel) {
         statusMessage?.let {
             snackbarHostState.showSnackbar(it)
             vm.clearStatusMessage()
+        }
+    }
+
+    LaunchedEffect(undoToast?.token) {
+        undoToast?.let { event ->
+            val result = snackbarHostState.showSnackbar(
+                message = event.message,
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                vm.undo()
+            }
+            vm.clearUndoToast()
         }
     }
 
@@ -854,8 +869,14 @@ fun RushAppShell(vm: RushViewModel) {
                 }
                 composable(RushRoutes.TRASH) {
                     val trashRecords by vm.trashRecords.collectAsState()
+                    val trashRetentionDays by vm.trashRetentionDays.collectAsState()
                     TrashScreen(
                         trashRecords = trashRecords,
+                        retentionDays = trashRetentionDays,
+                        onSetRetentionDays = vm::setTrashRetentionDays,
+                        onLoadDeckPreview = vm::loadTrashDeckPreview,
+                        onLoadCardPreview = vm::loadTrashCardPreview,
+                        onLoadImpactSummary = vm::loadTrashImpactSummary,
                         onRestoreDeck = vm::restoreDeck,
                         onRestoreCard = { cardId, restoreParent, useRecovered, onConflict ->
                             vm.restoreCard(
