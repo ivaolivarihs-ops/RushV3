@@ -1747,7 +1747,7 @@ private fun OrganizerDeckTile(
         ),
         tonalElevation = 0.dp,
         modifier = modifier
-            .height(128.dp)
+            .height(166.dp)
             .clip(tileShape)
             .clickable(
                 interactionSource = tileInteraction,
@@ -1758,10 +1758,10 @@ private fun OrganizerDeckTile(
             }
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 11.dp, vertical = 9.dp)
+                .padding(horizontal = 12.dp, vertical = 12.dp)
         ) {
             if (badgeLabel != null) {
                 AdaptiveFitText(
@@ -1783,9 +1783,10 @@ private fun OrganizerDeckTile(
                 AdaptiveFitText(
                     text = deckSummary.deck.title,
                     style = MaterialTheme.typography.bodyMedium,
-                    maxFontSize = 13.5.sp,
+                    maxFontSize = 15.sp,
                     minFontSize = 10.sp,
                     maxLines = 2,
+                    maxHeight = 40.dp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
@@ -2167,15 +2168,15 @@ private fun CategoricalProgramCard(
         shape = tileShape,
         modifier = modifier
             .fillMaxWidth()
-            .height(128.dp)
+            .height(158.dp)
             .clip(tileShape)
             .clickable(onClick = onPrimaryClick)
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 11.dp, vertical = 9.dp)
+                .padding(horizontal = 12.dp, vertical = 11.dp)
         ) {
             // Top Row: Subtle color dot + unboxed level metadata + quick icon actions
             Row(
@@ -2252,16 +2253,16 @@ private fun CategoricalProgramCard(
 
             // Middle: Adaptive Title + Card/Mastered summary + Always-Visible 0/0/0 counters
             Column(
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.5.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 AdaptiveFitText(
                     text = node.name,
                     style = MaterialTheme.typography.titleSmall,
-                    maxFontSize = 14.sp,
-                    minFontSize = 8.5.sp,
+                    maxFontSize = 15.5.sp,
+                    minFontSize = 9.5.sp,
                     maxLines = 2,
-                    maxHeight = 36.dp,
+                    maxHeight = 42.dp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth()
@@ -2269,7 +2270,7 @@ private fun CategoricalProgramCard(
                 AdaptiveFitText(
                     text = "${node.totalCards} ${if (node.totalCards == 1) "card" else "cards"} • ${node.learnedCards} mastered",
                     style = MaterialTheme.typography.labelSmall,
-                    maxFontSize = 11.sp,
+                    maxFontSize = 11.5.sp,
                     minFontSize = 8.sp,
                     maxLines = 1,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2279,8 +2280,8 @@ private fun CategoricalProgramCard(
                     newCards = node.newCards,
                     learningCards = node.learningCards,
                     reviewCards = node.reviewCards,
-                    maxFontSize = 10.5.sp,
-                    minFontSize = 7.5.sp,
+                    maxFontSize = 11.5.sp,
+                    minFontSize = 8.sp,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -2902,15 +2903,15 @@ private fun NestedCategoryItemCard(
         shape = cardShape,
         modifier = Modifier
             .fillMaxWidth()
-            .height(124.dp)
+            .height(152.dp)
             .clip(cardShape)
             .clickable(onClick = onPrimaryClick)
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 11.dp, vertical = 10.dp)
         ) {
             // Top Row: Level dot + label + compact icon actions
             Row(
@@ -2993,10 +2994,10 @@ private fun NestedCategoryItemCard(
                 AdaptiveFitText(
                     text = node.name,
                     style = MaterialTheme.typography.titleSmall,
-                    maxFontSize = 13.5.sp,
-                    minFontSize = 8.5.sp,
+                    maxFontSize = 15.sp,
+                    minFontSize = 9.sp,
                     maxLines = 2,
-                    maxHeight = 36.dp,
+                    maxHeight = 40.dp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth()
@@ -3004,8 +3005,8 @@ private fun NestedCategoryItemCard(
                 AdaptiveFitText(
                     text = "${node.totalCards} ${if (node.totalCards == 1) "card" else "cards"} • ${node.learnedCards} mastered",
                     style = MaterialTheme.typography.labelSmall,
-                    maxFontSize = 10.5.sp,
-                    minFontSize = 7.5.sp,
+                    maxFontSize = 11.sp,
+                    minFontSize = 8.sp,
                     maxLines = 1,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth()
@@ -3014,8 +3015,8 @@ private fun NestedCategoryItemCard(
                     newCards = node.newCards,
                     learningCards = node.learningCards,
                     reviewCards = node.reviewCards,
-                    maxFontSize = 10.sp,
-                    minFontSize = 7.5.sp,
+                    maxFontSize = 11.sp,
+                    minFontSize = 8.sp,
                     modifier = Modifier.fillMaxWidth()
                 )
             }

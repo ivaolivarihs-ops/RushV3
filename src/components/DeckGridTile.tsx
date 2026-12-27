@@ -37,7 +37,7 @@ export interface DeckGridTileProps {
   onToggleSelect?: () => void;
 }
 
-const RING_SIZE = 44;
+const RING_SIZE = 46;
 const RING_STROKE = 3.5;
 const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -116,7 +116,7 @@ export function DeckGridTile({
   return (
     <div
       data-testid={`deck-tile-${item.deck.id}`}
-      className="relative rounded-[18px] px-3 pt-2 pb-2.5 rush-card min-h-[112px] w-full min-w-0 flex flex-col gap-1.5 select-none transition-transform hover:-translate-y-[1px]"
+      className="relative rounded-[18px] px-3 pt-2.5 pb-3 rush-card h-[144px] sm:h-[148px] w-full min-w-0 flex flex-col gap-1 select-none transition-transform hover:-translate-y-[1px]"
       style={
         isSelected
           ? {
@@ -128,7 +128,7 @@ export function DeckGridTile({
       }
     >
       {/* Compact top row: Folder/Subdeck badge + Star & ⋮ menu */}
-      <div className="flex items-center justify-between gap-1 h-6 shrink-0">
+      <div className="flex items-center justify-between gap-1 h-7 shrink-0">
         <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
           {isSelectionMode && (
             <button
@@ -193,10 +193,10 @@ export function DeckGridTile({
               onToggleFavorite();
             }}
             aria-label={item.deck.isFavorite ? `Unfavorite ${item.deck.title}` : `Favorite ${item.deck.title}`}
-            className="w-6 h-6 rounded-lg flex items-center justify-center hover:opacity-80"
+            className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-80"
           >
             <Star
-              className="w-4 h-4"
+              className="w-[18px] h-[18px]"
               fill={item.deck.isFavorite ? 'currentColor' : 'none'}
               style={{
                 color: item.deck.isFavorite ? 'var(--rush-primary)' : 'var(--rush-on-muted)',
@@ -213,10 +213,10 @@ export function DeckGridTile({
                   setMenuOpen((prev) => !prev);
                 }}
                 aria-label={`Deck options for ${item.deck.title}`}
-                className="w-6 h-6 rounded-lg flex items-center justify-center hover:opacity-80"
+                className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-80"
                 style={{ color: 'var(--rush-on-muted)' }}
               >
-                <MoreVertical className="w-4 h-4" />
+                <MoreVertical className="w-[18px] h-[18px]" />
               </button>
 
               {menuOpen && (
@@ -336,72 +336,80 @@ export function DeckGridTile({
         </div>
       </div>
 
-      {/* Compact content row: readable 2-line title + card count + always-visible 0 / 0 / 0 beside centered ring */}
+      {/* Balanced body: full-width bold adaptive title + aligned stats & progress ring */}
       <button
         type="button"
         onClick={handleTileClick}
-        className="w-full flex-1 min-h-0 flex items-center justify-between gap-2 text-left overflow-hidden focus:outline-none"
+        className="w-full flex-1 min-h-0 flex flex-col gap-1 text-left overflow-hidden focus:outline-none"
       >
-        <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5 overflow-hidden">
-          <h3
-            title={item.deck.title}
-            className="w-full min-w-0 font-bold tracking-tight text-[13.5px] leading-[1.2] line-clamp-2 min-h-[2.4em]"
-          >
-            {item.deck.title}
-          </h3>
-          <span
-            className="text-[11.5px] leading-tight font-medium tabular-nums truncate"
-            style={{ color: 'var(--rush-on-muted)' }}
-          >
-            {item.totalCards} Card{item.totalCards === 1 ? '' : 's'}
-          </span>
-          <AdaptiveDeckCounters
-            newCards={item.newCards}
-            learningCards={item.learningCards}
-            reviewCards={item.reviewCards}
-            maxFontSize={11.5}
-            minFontSize={8}
+        <div className="w-full flex-1 min-h-0 flex items-center overflow-hidden">
+          <AdaptiveFitText
+            as="h3"
+            text={item.deck.title}
+            maxFontSize={17}
+            minFontSize={10}
+            maxLines={2}
+            maxHeight={44}
+            className="font-bold tracking-tight"
           />
         </div>
 
-        {/* Circular Progress Ring */}
-        <div
-          className="relative shrink-0 flex items-center justify-center"
-          style={{ width: `${RING_SIZE}px`, height: `${RING_SIZE}px` }}
-          aria-label={`${progress}% completed`}
-        >
-          <svg
-            width={RING_SIZE}
-            height={RING_SIZE}
-            viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
-            className="-rotate-90"
-          >
-            <circle
-              cx={RING_SIZE / 2}
-              cy={RING_SIZE / 2}
-              r={RING_RADIUS}
-              fill="none"
-              stroke="color-mix(in srgb, var(--rush-on-surface) 14%, transparent)"
-              strokeWidth={RING_STROKE}
+        <div className="w-full shrink-0 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5 overflow-hidden">
+            <span
+              className="text-[12.5px] leading-[15px] font-medium tabular-nums truncate"
+              style={{ color: 'var(--rush-on-muted)' }}
+            >
+              {item.totalCards} Card{item.totalCards === 1 ? '' : 's'}
+            </span>
+            <AdaptiveDeckCounters
+              newCards={item.newCards}
+              learningCards={item.learningCards}
+              reviewCards={item.reviewCards}
+              maxFontSize={12.5}
+              minFontSize={8.5}
             />
-            <circle
-              cx={RING_SIZE / 2}
-              cy={RING_SIZE / 2}
-              r={RING_RADIUS}
-              fill="none"
-              stroke="var(--rush-primary)"
-              strokeWidth={RING_STROKE}
-              strokeLinecap="round"
-              strokeDasharray={RING_CIRCUMFERENCE}
-              strokeDashoffset={dashOffset}
-            />
-          </svg>
-          <span
-            className="absolute text-[11px] font-bold tabular-nums"
-            style={{ color: 'var(--rush-primary)' }}
+          </div>
+
+          {/* Circular Progress Ring */}
+          <div
+            className="relative shrink-0 flex items-center justify-center"
+            style={{ width: `${RING_SIZE}px`, height: `${RING_SIZE}px` }}
+            aria-label={`${progress}% completed`}
           >
-            {progress}%
-          </span>
+            <svg
+              width={RING_SIZE}
+              height={RING_SIZE}
+              viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
+              className="-rotate-90"
+            >
+              <circle
+                cx={RING_SIZE / 2}
+                cy={RING_SIZE / 2}
+                r={RING_RADIUS}
+                fill="none"
+                stroke="color-mix(in srgb, var(--rush-on-surface) 14%, transparent)"
+                strokeWidth={RING_STROKE}
+              />
+              <circle
+                cx={RING_SIZE / 2}
+                cy={RING_SIZE / 2}
+                r={RING_RADIUS}
+                fill="none"
+                stroke="var(--rush-primary)"
+                strokeWidth={RING_STROKE}
+                strokeLinecap="round"
+                strokeDasharray={RING_CIRCUMFERENCE}
+                strokeDashoffset={dashOffset}
+              />
+            </svg>
+            <span
+              className="absolute text-[11px] font-bold tabular-nums"
+              style={{ color: 'var(--rush-primary)' }}
+            >
+              {progress}%
+            </span>
+          </div>
         </div>
       </button>
     </div>

@@ -436,8 +436,6 @@ fun DeckCard(
     modifier: Modifier = Modifier
 ) {
     val progress = DeckOrganizer.completionPercent(item.totalCards, item.knownCards)
-    val fontScale = LocalDensity.current.fontScale
-    val ringSize = (48f * fontScale.coerceIn(1f, 1.45f)).dp
     val resolvedCategoryPath = remember(item.programName, item.courseName, item.topicName, item.categoryName) {
         listOfNotNull(
             item.programName?.trim()?.takeIf { it.isNotEmpty() },
@@ -495,20 +493,21 @@ fun DeckCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
+                    .heightIn(min = 84.dp)
+                    .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp)
             ) {
             DeckProgressRing(
                 progress = progress,
                 trackColor = trackColor,
-                baseSize = 44.dp,
+                baseSize = 46.dp,
                 strokeWidth = 3.5.dp
             )
 
             Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                 modifier = Modifier.weight(1f)
             ) {
                 Row(
@@ -543,10 +542,10 @@ fun DeckCard(
                     AdaptiveFitText(
                         text = item.deck.title,
                         style = MaterialTheme.typography.titleMedium,
-                        maxFontSize = 15.5.sp,
-                        minFontSize = 9.sp,
+                        maxFontSize = 16.sp,
+                        minFontSize = 10.sp,
                         maxLines = 2,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
                     )
@@ -710,7 +709,8 @@ fun MainDeckGridTile(
     modifier: Modifier = Modifier
 ) {
     val progress = DeckOrganizer.completionPercent(item.totalCards, item.knownCards)
-    val ringSize = 42.dp
+    val tileHeight = 144.dp
+    val ringSize = 46.dp
     var menuExpanded by remember { mutableStateOf(false) }
     val tileShape = RoundedCornerShape(18.dp)
     val tokens = LocalRushThemeTokens.current
@@ -729,7 +729,7 @@ fun MainDeckGridTile(
             shape = tileShape,
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight()
+                .height(tileHeight)
                 .alpha(if (isMoveBlocked) 0.45f else 1f)
                 .clip(tileShape)
                 .drawWithContent {
@@ -762,8 +762,8 @@ fun MainDeckGridTile(
             Column(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 10.dp)
+                    .fillMaxSize()
+                    .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 12.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -799,12 +799,13 @@ fun MainDeckGridTile(
                                     shape = RoundedCornerShape(6.dp),
                                     border = if (tokens.isGlossy) BorderStroke(0.75.dp, tokens.borderTop.copy(alpha = 0.55f)) else null
                                 ) {
-                                    Text(
+                                    AdaptiveFitText(
                                         text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (tokens.isGlossy && tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxFontSize = 11.sp,
+                                        minFontSize = 7.5.sp,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        color = if (tokens.isGlossy && tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                     )
                                 }
@@ -874,35 +875,42 @@ fun MainDeckGridTile(
                     }
                 }
 
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(end = 2.dp)
+                ) {
+                    AdaptiveFitText(
+                        text = item.deck.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxFontSize = 17.sp,
+                        minFontSize = 10.sp,
+                        maxLines = 2,
+                        maxHeight = 46.dp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(end = 4.dp)
+                        .padding(end = 2.dp)
                 ) {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = item.deck.title,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontSize = 13.5.sp,
-                                lineHeight = 16.5.sp
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            minLines = 2,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
                             text = "${item.totalCards} Card${if (item.totalCards == 1) "" else "s"}",
                             style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 11.5.sp,
-                                lineHeight = 14.sp
+                                fontSize = 12.5.sp,
+                                lineHeight = 15.sp
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -913,10 +921,10 @@ fun MainDeckGridTile(
                             newCards = item.newCards,
                             learningCards = item.learningCards,
                             reviewCards = item.reviewCards,
-                            maxFontSize = 11.5.sp,
-                            minFontSize = 8.sp,
+                            maxFontSize = 12.5.sp,
+                            minFontSize = 8.5.sp,
                             modifier = Modifier.fillMaxWidth(),
-                            useIntrinsicSafeLayout = true
+                            useIntrinsicSafeLayout = false
                         )
                     }
 
