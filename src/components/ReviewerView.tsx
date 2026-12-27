@@ -9,19 +9,44 @@ import type {
 } from '../types/rush';
 import {
   buildRecallStudyQueue,
+  collectNewlyDueMinuteCards,
+  computeRecallSessionStatus,
   isMinuteBasedLearningCard,
-  nextDueTimestamp,
+  remainingSecondsUntil,
 } from '../utils/deckOrganizer';
 import { parseClozeSegments, resolveEffectiveCardType, resolveMcqMetadata } from '../utils/noteCodec';
 
 function formatCountdown(totalSec: number): string {
   const s = Math.max(0, Math.floor(totalSec));
-  const hrs = Math.floor(s / 3600);
+  const days = Math.floor(s / 86400);
+  const hrs = Math.floor((s % 86400) / 3600);
   const mins = Math.floor((s % 3600) / 60);
   const secs = s % 60;
+  if (days > 0) return `${days}d ${hrs}h`;
   if (hrs > 0) return `${hrs}h ${mins}m ${secs}s`;
   if (mins > 0) return `${mins}m ${secs}s`;
   return `${secs}s`;
+}
+
+function formatScheduledTime(epochMs: number): string {
+  const target = new Date(epochMs);
+  const now = new Date();
+  const sameDay =
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate();
+  const timeStr = target.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (sameDay) return timeStr;
+  const dateStr = target.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${dateStr}, ${timeStr}`;
+}
+
+function formatScheduledDate(epochMs: number): string {
+  return new Date(epochMs).toLocaleDateString([], {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
 }
 
 interface ReviewerViewProps {
@@ -43,7 +68,6 @@ export function ReviewerView({
   onTagCramDifficulty,
   onExit,
 }: ReviewerViewProps) {
-  const [sessionNow] = useState(() => Date.now());
   const [tickNow, setTickNow] = useState(() => Date.now());
 
   const typedCards = useMemo(
@@ -55,67 +79,211 @@ export function ReviewerView({
     [cards, filter],
   );
 
-  // Snapshot the queue at session entry so rating cards doesn't shift indices unexpectedly.
-  const queue = useMemo(() => {
-    if (mode === 'RECALL') {
-      return buildRecallStudyQueue(typedCards, sessionNow);
-    }
-    return typedCards;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, filter, deck.id, sessionNow]);
-
-  const nextLockedDueAt = useMemo(
-    () => (mode === 'RECALL' ? nextDueTimestamp(typedCards, tickNow) : null),
-    [mode, typedCards, tickNow],
+  const typedCardsById = useMemo(
+    () => new Map(typedCards.map((c) => [c.id, c])),
+    [typedCards],
   );
 
+  // Initialize queue once per deck/mode/filter session; later updates only append newly due cards
+  // so rating cards never shifts active indices or resets in-progress reviews.
+  const [queue, setQueue] = useState<CardEntity[]>(() => {
+    const now = Date.now();
+    return mode === 'RECALL' ? buildRecallStudyQueue(typedCards, now) : typedCards;
+  });
   const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
   const [completed, setCompleted] = useState(0);
 
-  const card = queue[index];
+  // Reset cleanly if user switches deck, mode, or card filter.
+  useEffect(() => {
+    const now = Date.now();
+    setQueue(mode === 'RECALL' ? buildRecallStudyQueue(typedCards, now) : typedCards);
+    setIndex(0);
+    setRevealed(false);
+    setSelectedChoice(null);
+    setCompleted(0);
+    setTickNow(now);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deck.id, mode, filter]);
+
+  const unreviewedCardIds = useMemo(() => {
+    const set = new Set<string>();
+    for (let i = index; i < queue.length; i++) {
+      set.add(queue[i].id);
+    }
+    return set;
+  }, [queue, index]);
+
+  // Cards NOT currently unreviewed in the active queue that belong to this deck/filter.
+  const trackedPendingSource = useMemo(
+    () => (mode === 'RECALL' ? typedCards.filter((c) => !unreviewedCardIds.has(c.id)) : []),
+    [mode, typedCards, unreviewedCardIds],
+  );
+
+  const recallStatus = useMemo(
+    () => computeRecallSessionStatus(trackedPendingSource, tickNow),
+    [trackedPendingSource, tickNow],
+  );
+
+  // Recalculate true remaining time whenever the tab regains visibility or focus.
+  useEffect(() => {
+    const syncNow = () => setTickNow(Date.now());
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncNow();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', syncNow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', syncNow);
+    };
+  }, []);
+
+  const promoteCardsIntoQueue = (cardsToAdd: readonly CardEntity[]) => {
+    if (cardsToAdd.length === 0) return;
+    setQueue((prev) => {
+      const existingUnreviewed = new Set<string>();
+      for (let i = index; i < prev.length; i++) {
+        existingUnreviewed.add(prev[i].id);
+      }
+      const freshAdditions: CardEntity[] = [];
+      const addedIds = new Set<string>();
+      for (const c of cardsToAdd) {
+        if (!existingUnreviewed.has(c.id) && !addedIds.has(c.id)) {
+          addedIds.add(c.id);
+          freshAdditions.push(c);
+        }
+      }
+      if (freshAdditions.length === 0) return prev;
+      return [...prev, ...freshAdditions];
+    });
+  };
+
+  // Automatically promote minute-based learning/relearning cards the moment their dueAt arrives.
+  useEffect(() => {
+    if (mode !== 'RECALL') return;
+    const newlyDue = collectNewlyDueMinuteCards(trackedPendingSource, unreviewedCardIds, tickNow);
+    if (newlyDue.length > 0) {
+      promoteCardsIntoQueue(newlyDue);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, trackedPendingSource, unreviewedCardIds, tickNow]);
+
+  // Schedule a targeted timer for mid-session wakeup, or a 1s countdown while waiting or showing early badge.
+  const currentEntry = queue[index];
+  const card = currentEntry ? (typedCardsById.get(currentEntry.id) ?? currentEntry) : undefined;
+  const isWaitingScreen = !card || index >= queue.length;
+  const waitingOnMinuteCards = isWaitingScreen && mode === 'RECALL' && recallStatus.pendingMinuteCount > 0;
+  const earliestDayDueAt =
+    mode === 'RECALL' ? computeRecallSessionStatus(typedCards, tickNow).nextDayDueAtMs : null;
 
   useEffect(() => {
-    const needsTick =
-      Boolean(card && mode === 'RECALL' && isMinuteBasedLearningCard(card) && card.dueAt && card.dueAt > tickNow) ||
-      Boolean((!card || index >= queue.length) && mode === 'RECALL' && nextLockedDueAt && nextLockedDueAt > tickNow);
-    if (!needsTick) return;
-    const timer = window.setInterval(() => setTickNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [card, index, queue.length, mode, nextLockedDueAt, tickNow]);
+    if (mode !== 'RECALL') return;
+    const hasEarlyBadge = Boolean(
+      card && isMinuteBasedLearningCard(card) && card.dueAt !== null && card.dueAt > tickNow,
+    );
+    const hasCountdown =
+      hasEarlyBadge ||
+      waitingOnMinuteCards ||
+      Boolean(isWaitingScreen && earliestDayDueAt !== null && earliestDayDueAt > tickNow);
+
+    if (hasCountdown) {
+      const id = window.setInterval(() => setTickNow(Date.now()), 1000);
+      return () => window.clearInterval(id);
+    }
+
+    if (recallStatus.nextMinuteDueAtMs !== null && recallStatus.nextMinuteDueAtMs > tickNow) {
+      const waitMs = Math.max(50, recallStatus.nextMinuteDueAtMs - Date.now() + 60);
+      const id = window.setTimeout(() => setTickNow(Date.now()), waitMs);
+      return () => window.clearTimeout(id);
+    }
+  }, [
+    mode,
+    card,
+    isWaitingScreen,
+    waitingOnMinuteCards,
+    earliestDayDueAt,
+    recallStatus.nextMinuteDueAtMs,
+    tickNow,
+  ]);
 
   const advance = () => {
     setRevealed(false);
     setSelectedChoice(null);
     setCompleted((n) => n + 1);
     setIndex((i) => i + 1);
+    setTickNow(Date.now());
   };
 
-  if (!card || index >= queue.length) {
-    const waitingOnDayLock = mode === 'RECALL' && nextLockedDueAt !== null;
-    const remainingSec = waitingOnDayLock
-      ? Math.max(0, Math.floor((nextLockedDueAt - tickNow) / 1000))
-      : 0;
+  if (isWaitingScreen) {
+    const nextMinuteDueAt = recallStatus.nextMinuteDueAtMs;
+    const minuteRemainingSec =
+      waitingOnMinuteCards && nextMinuteDueAt !== null
+        ? remainingSecondsUntil(nextMinuteDueAt, tickNow)
+        : 0;
+    const dayRemainingSec =
+      earliestDayDueAt !== null ? remainingSecondsUntil(earliestDayDueAt, tickNow) : 0;
+    const showingEmptyDayLock =
+      !waitingOnMinuteCards && mode === 'RECALL' && queue.length === 0 && earliestDayDueAt !== null;
+
     return (
       <div className="px-4 py-16 max-w-lg mx-auto text-center space-y-5">
-        <div className="rounded-2xl p-8 rush-card space-y-4">
-          {waitingOnDayLock ? (
+        <div
+          className="rounded-2xl p-8 rush-card space-y-4"
+          data-testid={
+            waitingOnMinuteCards
+              ? 'session-waiting-minute'
+              : showingEmptyDayLock
+                ? 'session-day-locked'
+                : 'session-complete'
+          }
+        >
+          {waitingOnMinuteCards || showingEmptyDayLock ? (
             <Clock className="w-12 h-12 mx-auto" style={{ color: 'var(--rush-primary)' }} />
           ) : (
             <CheckCircle2 className="w-12 h-12 mx-auto text-emerald-500" />
           )}
+
           <h1 className="text-xl font-bold">
-            {waitingOnDayLock
-              ? 'No cards due right now'
-              : queue.length === 0
-                ? 'No cards to study'
-                : 'Session Complete'}
+            {waitingOnMinuteCards
+              ? 'Available cards completed'
+              : showingEmptyDayLock
+                ? 'No cards due right now'
+                : queue.length === 0
+                  ? 'No cards to study'
+                  : 'Session Complete'}
           </h1>
-          {waitingOnDayLock ? (
+
+          {waitingOnMinuteCards && nextMinuteDueAt !== null ? (
+            <div className="space-y-2">
+              <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }} data-testid="waiting-card-count">
+                {recallStatus.pendingMinuteCount} card{recallStatus.pendingMinuteCount === 1 ? '' : 's'} waiting for next review
+              </p>
+              <p
+                className="text-base font-semibold tabular-nums"
+                style={{ color: 'var(--rush-primary)' }}
+                data-testid="next-card-countdown"
+              >
+                Next card in {formatCountdown(minuteRemainingSec)}
+              </p>
+              <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
+                Available at {formatScheduledTime(nextMinuteDueAt)} · Session stays active automatically.
+              </p>
+            </div>
+          ) : mode === 'RECALL' && earliestDayDueAt !== null ? (
             <div className="space-y-1.5">
-              <p className="text-sm font-semibold tabular-nums" style={{ color: 'var(--rush-primary)' }}>
-                Next card due in {formatCountdown(remainingSec)}
+              {completed > 0 && (
+                <p className="text-sm tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+                  Reviewed {completed} card{completed === 1 ? '' : 's'} in {deck.title}.
+                </p>
+              )}
+              <p
+                className="text-sm font-semibold tabular-nums"
+                style={{ color: 'var(--rush-primary)' }}
+                data-testid="next-day-review-date"
+              >
+                Next review due {formatScheduledDate(earliestDayDueAt)} ({formatCountdown(dayRemainingSec)})
               </p>
               <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
                 Day-based review cards remain locked until their scheduled due date.
@@ -126,8 +294,26 @@ export function ReviewerView({
               Reviewed {completed} card{completed === 1 ? '' : 's'} in {deck.title}.
             </p>
           )}
-          <div className="flex justify-center gap-2.5 pt-2">
-            {!waitingOnDayLock && queue.length > 0 && (
+
+          <div className="flex flex-wrap justify-center gap-2.5 pt-2">
+            {waitingOnMinuteCards && (
+              <button
+                type="button"
+                data-testid="review-early-btn"
+                onClick={() => {
+                  promoteCardsIntoQueue(recallStatus.upcomingMinuteCards);
+                  setTickNow(Date.now());
+                }}
+                className="px-4 py-2.5 rounded-xl text-sm font-medium border"
+                style={{
+                  backgroundColor: 'var(--rush-surface-2)',
+                  borderColor: 'var(--rush-border)',
+                }}
+              >
+                Review Early
+              </button>
+            )}
+            {!waitingOnMinuteCards && !showingEmptyDayLock && queue.length > 0 && mode === 'CRAM' && (
               <button
                 type="button"
                 onClick={() => {
@@ -163,7 +349,7 @@ export function ReviewerView({
   const isCorrect = mcq && selectedChoice ? selectedChoice === mcq.correctLabel : null;
   const earlyRemainingSec =
     mode === 'RECALL' && isMinuteBasedLearningCard(card) && card.dueAt !== null && card.dueAt > tickNow
-      ? Math.max(0, Math.floor((card.dueAt - tickNow) / 1000))
+      ? remainingSecondsUntil(card.dueAt, tickNow)
       : 0;
 
   return (
@@ -181,6 +367,9 @@ export function ReviewerView({
           <div className="text-sm font-semibold truncate">{deck.title}</div>
           <div className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
             {mode === 'RECALL' ? 'Recall' : 'Cram'} · {filter === 'MCQ' ? 'Multiple Choice' : 'Flashcards'} · {index + 1} / {queue.length}
+            {mode === 'RECALL' && recallStatus.pendingMinuteCount > 0
+              ? ` · ${recallStatus.pendingMinuteCount} waiting`
+              : ''}
           </div>
         </div>
       </div>

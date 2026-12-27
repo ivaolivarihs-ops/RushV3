@@ -180,6 +180,92 @@ object DeckOrganizer {
             .minOrNull()
     }
 
+    /**
+     * Computes remaining whole seconds until [targetDueAtMs] from [nowMs], rounding up
+     * while positive so sub-second remainders never flash 0s before the card becomes due.
+     */
+    fun remainingSecondsUntil(targetDueAtMs: Long, nowMs: Long = System.currentTimeMillis()): Long {
+        val diffMs = targetDueAtMs - nowMs
+        if (diffMs <= 0L) return 0L
+        return (diffMs + 999L) / 1000L
+    }
+
+    /**
+     * Snapshot of pending minute-based learning/relearning cards vs strictly locked
+     * future day-based cards for continuous study sessions.
+     */
+    data class RecallSessionStatus(
+        val dueMinuteCards: List<CardEntity>,
+        val upcomingMinuteCards: List<CardEntity>,
+        val nextMinuteDueAtMs: Long?,
+        val nextDayDueAtMs: Long?
+    ) {
+        val pendingMinuteCount: Int get() = upcomingMinuteCards.size
+        val hasPendingMinuteCards: Boolean get() = upcomingMinuteCards.isNotEmpty()
+    }
+
+    /**
+     * Evaluates card states against [nowMs] strictly separating:
+     * - minute-based learning/relearning cards (`intervalDays < 1.0`) that are now due
+     * - pending minute-based learning/relearning cards (`intervalDays < 1.0`) still counting down
+     * - future day-based review/learning cards (`REVIEW` or `intervalDays >= 1.0`) locked until `dueAt`
+     */
+    fun computeRecallSessionStatus(
+        cards: List<CardEntity>,
+        nowMs: Long = System.currentTimeMillis(),
+        cardFilter: StudyCardFilter? = null
+    ): RecallSessionStatus {
+        val typed = filterCardsByStudyType(cards, cardFilter)
+        val dueMinute = mutableListOf<CardEntity>()
+        val upcomingMinute = mutableListOf<CardEntity>()
+        var nextDayDue: Long? = null
+
+        for (card in typed) {
+            val dueAt = card.dueAt ?: continue
+            if (isMinuteBasedLearningCard(card)) {
+                if (dueAt <= nowMs) {
+                    dueMinute.add(card)
+                } else {
+                    upcomingMinute.add(card)
+                }
+            } else if (dueAt > nowMs) {
+                if (nextDayDue == null || dueAt < nextDayDue) {
+                    nextDayDue = dueAt
+                }
+            }
+        }
+
+        dueMinute.sortBy { it.dueAt ?: Long.MAX_VALUE }
+        upcomingMinute.sortBy { it.dueAt ?: Long.MAX_VALUE }
+
+        return RecallSessionStatus(
+            dueMinuteCards = dueMinute,
+            upcomingMinuteCards = upcomingMinute,
+            nextMinuteDueAtMs = upcomingMinute.firstOrNull()?.dueAt,
+            nextDayDueAtMs = nextDayDue
+        )
+    }
+
+    /**
+     * Builds the list of newly eligible cards for continuous study promotion while
+     * excluding any card IDs already sitting unreviewed in the active queue.
+     */
+    fun collectNewlyDueMinuteCards(
+        pendingMinuteCards: Collection<CardEntity>,
+        queuedUnreviewedCardIds: Set<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<CardEntity> {
+        val seen = HashSet<String>()
+        return pendingMinuteCards
+            .asSequence()
+            .filter { isMinuteBasedLearningCard(it) }
+            .filter { it.dueAt != null && it.dueAt <= nowMs }
+            .filter { it.id !in queuedUnreviewedCardIds }
+            .sortedBy { it.dueAt ?: Long.MAX_VALUE }
+            .filter { seen.add(it.id) }
+            .toList()
+    }
+
     fun buildStudyQueue(
         cards: List<CardEntity>,
         nowMs: Long = System.currentTimeMillis(),

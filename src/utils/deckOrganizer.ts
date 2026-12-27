@@ -253,6 +253,82 @@ export function nextDueTimestamp(
   return min;
 }
 
+/**
+ * Remaining whole seconds until targetDueAtMs, rounding up while positive so
+ * sub-second remainders never flash 0s before the card actually becomes due.
+ */
+export function remainingSecondsUntil(targetDueAtMs: number, nowMs = Date.now()): number {
+  const diffMs = targetDueAtMs - nowMs;
+  if (diffMs <= 0) return 0;
+  return Math.ceil(diffMs / 1000);
+}
+
+export interface RecallSessionStatus<T extends CardEntity = CardEntity> {
+  dueMinuteCards: T[];
+  upcomingMinuteCards: T[];
+  pendingMinuteCount: number;
+  nextMinuteDueAtMs: number | null;
+  nextDayDueAtMs: number | null;
+}
+
+/**
+ * Separates pending minute-based learning/relearning cards (intervalDays < 1.0)
+ * from strictly locked future day-based cards (REVIEW or intervalDays >= 1.0).
+ */
+export function computeRecallSessionStatus<T extends CardEntity>(
+  cards: readonly T[],
+  nowMs = Date.now(),
+): RecallSessionStatus<T> {
+  const dueMinuteCards: T[] = [];
+  const upcomingMinuteCards: T[] = [];
+  let nextDayDueAtMs: number | null = null;
+
+  for (const card of cards) {
+    if (card.dueAt === null) continue;
+    if (isMinuteBasedLearningCard(card)) {
+      if (card.dueAt <= nowMs) dueMinuteCards.push(card);
+      else upcomingMinuteCards.push(card);
+    } else if (card.dueAt > nowMs) {
+      if (nextDayDueAtMs === null || card.dueAt < nextDayDueAtMs) {
+        nextDayDueAtMs = card.dueAt;
+      }
+    }
+  }
+
+  dueMinuteCards.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
+  upcomingMinuteCards.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
+
+  return {
+    dueMinuteCards,
+    upcomingMinuteCards,
+    pendingMinuteCount: upcomingMinuteCards.length,
+    nextMinuteDueAtMs: upcomingMinuteCards[0]?.dueAt ?? null,
+    nextDayDueAtMs,
+  };
+}
+
+/**
+ * Selects minute-based learning/relearning cards that are now due and are not
+ * already queued unreviewed in the current session, preventing duplicate appearances.
+ */
+export function collectNewlyDueMinuteCards<T extends CardEntity>(
+  pendingMinuteCards: Iterable<T>,
+  queuedUnreviewedCardIds: ReadonlySet<string>,
+  nowMs = Date.now(),
+): T[] {
+  const seen = new Set<string>();
+  const due: T[] = [];
+  for (const card of pendingMinuteCards) {
+    if (!isMinuteBasedLearningCard(card)) continue;
+    if (card.dueAt === null || card.dueAt > nowMs) continue;
+    if (queuedUnreviewedCardIds.has(card.id) || seen.has(card.id)) continue;
+    seen.add(card.id);
+    due.push(card);
+  }
+  due.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
+  return due;
+}
+
 export function buildRecallStudyQueue<T extends CardEntity>(
   cards: readonly T[],
   nowMs = Date.now(),

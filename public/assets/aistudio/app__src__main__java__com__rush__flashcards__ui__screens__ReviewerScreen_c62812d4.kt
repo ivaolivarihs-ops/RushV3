@@ -25,9 +25,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
@@ -68,6 +71,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 
 private data class RecallPromptState(
@@ -160,8 +168,107 @@ fun ReviewerScreen(
     val promptStates = remember(sessionId) { mutableStateMapOf<String, RecallPromptState>() }
     val latestHistoryIdByPrompt = remember(sessionId) { mutableStateMapOf<String, String>() }
     val practicedCardIds = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
+    // Track cards rated into minute-based learning/relearning steps vs future day-based reviews
+    // directly from ReviewAction.updatedCardState so zero Room polling is needed.
+    val pendingMinuteCards = remember(sessionId) { mutableStateMapOf<String, CardEntity>() }
+    val sessionDayLockedDueByCard = remember(sessionId) { mutableStateMapOf<String, Long>() }
+    var pendingRatingSaves by remember(sessionId) { mutableIntStateOf(0) }
+    var reviewResumeTick by remember(sessionId) { mutableIntStateOf(0) }
+    var liveNowMs by remember(sessionId) { mutableLongStateOf(System.currentTimeMillis()) }
     val reviewSaveMutex = remember(sessionId) { Mutex() }
     val coroutineScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Recalculate remaining time immediately whenever the app returns from background.
+    DisposableEffect(lifecycleOwner, sessionId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                liveNowMs = System.currentTimeMillis()
+                reviewResumeTick += 1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val unreviewedCardIds by remember(activeQueue, index) {
+        derivedStateOf {
+            if (index >= activeQueue.size) emptySet()
+            else activeQueue.subList(index, activeQueue.size).map { it.card.id }.toSet()
+        }
+    }
+
+    val promotePendingCards: (List<CardEntity>) -> Unit = { toPromote ->
+        if (toPromote.isNotEmpty()) {
+            val existingUnreviewed = if (index >= activeQueue.size) emptySet()
+            else activeQueue.subList(index, activeQueue.size).map { it.card.id }.toSet()
+            val deduped = toPromote
+                .filter { it.id !in existingUnreviewed }
+                .distinctBy { it.id }
+            if (deduped.isNotEmpty()) {
+                val expanded = ClozeParser.expandCardsForStudy(deduped)
+                deduped.forEach { pendingMinuteCards.remove(it.id) }
+                val wasWaitingAtEnd = index >= activeQueue.size
+                val updatedQueue = activeQueue + expanded
+                val nextIndex = if (wasWaitingAtEnd) activeQueue.size else index
+                activeQueue = updatedQueue
+                navController.syncQueueSize(updatedQueue.size)
+                if (wasWaitingAtEnd) {
+                    navController.restoreTo(nextIndex)
+                    index = nextIndex
+                }
+            }
+        }
+    }
+
+    // Seed pending minute cards check? No: initial activeQueue already includes all currently due
+    // and early minute-based learning cards; only newly rated cards enter pendingMinuteCards.
+    val recallSessionStatus by remember(liveNowMs, pendingMinuteCards.size, pendingMinuteCards.values.toList()) {
+        derivedStateOf {
+            DeckOrganizer.computeRecallSessionStatus(pendingMinuteCards.values.toList(), nowMs = liveNowMs)
+        }
+    }
+    val earliestPendingMinuteDueAt = recallSessionStatus.nextMinuteDueAtMs
+    val earliestDayDueAtMs = remember(nextDueAtMs, sessionDayLockedDueByCard.values.toList(), liveNowMs) {
+        listOfNotNull(
+            nextDueAtMs?.takeIf { it > liveNowMs },
+            sessionDayLockedDueByCard.values.filter { it > liveNowMs }.minOrNull()
+        ).minOrNull()
+    }
+
+    // Single targeted wakeup for the earliest upcoming minute-based card (zero polling loop while mid-session).
+    LaunchedEffect(sessionId, mode, earliestPendingMinuteDueAt, reviewResumeTick) {
+        if (mode != StudyMode.RECALL) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        liveNowMs = now
+        val newlyDue = DeckOrganizer.collectNewlyDueMinuteCards(
+            pendingMinuteCards = pendingMinuteCards.values,
+            queuedUnreviewedCardIds = unreviewedCardIds,
+            nowMs = now
+        )
+        if (newlyDue.isNotEmpty()) {
+            promotePendingCards(newlyDue)
+            return@LaunchedEffect
+        }
+        val nextMinuteDue = earliestPendingMinuteDueAt ?: return@LaunchedEffect
+        val waitMs = nextMinuteDue - now
+        if (waitMs > 0L) {
+            delay(waitMs + 60L)
+        }
+        val wakeNow = System.currentTimeMillis()
+        liveNowMs = wakeNow
+        val dueAfterWait = DeckOrganizer.collectNewlyDueMinuteCards(
+            pendingMinuteCards = pendingMinuteCards.values,
+            queuedUnreviewedCardIds = if (index >= activeQueue.size) emptySet()
+            else activeQueue.subList(index, activeQueue.size).map { it.card.id }.toSet(),
+            nowMs = wakeNow
+        )
+        if (dueAfterWait.isNotEmpty()) {
+            promotePendingCards(dueAfterWait)
+        }
+    }
 
     LaunchedEffect(sessionId, activeQueue.size) {
         navController.syncQueueSize(activeQueue.size)
@@ -192,8 +299,9 @@ fun ReviewerScreen(
         }
     }
 
-    LaunchedEffect(activeQueue.size, index, nextDueAtMs, mode) {
-        if (mode == StudyMode.RECALL && activeQueue.isEmpty() && nextDueAtMs != null) {
+    // If the session started completely empty with only future day-based cards, wait until dueAt.
+    LaunchedEffect(activeQueue.size, index, nextDueAtMs, mode, pendingMinuteCards.size) {
+        if (mode == StudyMode.RECALL && activeQueue.isEmpty() && pendingMinuteCards.isEmpty() && nextDueAtMs != null) {
             val waitMs = nextDueAtMs - System.currentTimeMillis()
             if (waitMs > 0L) {
                 delay(waitMs + 100L)
@@ -203,16 +311,40 @@ fun ReviewerScreen(
     }
 
     if (activeQueue.isEmpty() || index >= activeQueue.size) {
-        var remainingSeconds by remember(nextDueAtMs) {
+        if (mode == StudyMode.RECALL && pendingRatingSaves > 0) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                CircularProgressIndicator()
+            }
+            return
+        }
+        val waitingOnMinuteCards = mode == StudyMode.RECALL && recallSessionStatus.hasPendingMinuteCards
+        val activeTargetDueAt = if (waitingOnMinuteCards) earliestPendingMinuteDueAt else earliestDayDueAtMs
+        var remainingSeconds by remember(activeTargetDueAt, reviewResumeTick) {
             mutableLongStateOf(
-                nextDueAtMs?.let { ((it - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L) } ?: 0L
+                activeTargetDueAt?.let { DeckOrganizer.remainingSecondsUntil(it, System.currentTimeMillis()) } ?: 0L
             )
         }
-        LaunchedEffect(nextDueAtMs) {
-            while (nextDueAtMs != null) {
-                val secs = ((nextDueAtMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+        LaunchedEffect(activeTargetDueAt, waitingOnMinuteCards, reviewResumeTick) {
+            while (activeTargetDueAt != null) {
+                val now = System.currentTimeMillis()
+                liveNowMs = now
+                val secs = DeckOrganizer.remainingSecondsUntil(activeTargetDueAt, now)
                 remainingSeconds = secs
-                if (secs <= 0L) break
+                if (secs <= 0L) {
+                    if (waitingOnMinuteCards) {
+                        val dueNow = DeckOrganizer.collectNewlyDueMinuteCards(
+                            pendingMinuteCards = pendingMinuteCards.values,
+                            queuedUnreviewedCardIds = emptySet(),
+                            nowMs = now
+                        )
+                        if (dueNow.isNotEmpty()) {
+                            promotePendingCards(dueNow)
+                        }
+                    } else if (activeQueue.isEmpty()) {
+                        onRefreshDue()
+                    }
+                    break
+                }
                 delay(1000L)
             }
         }
@@ -233,16 +365,26 @@ fun ReviewerScreen(
             ) {
                 Text(
                     text = when {
-                        mode == StudyMode.RECALL && nextDueAtMs != null -> "No cards due right now"
+                        waitingOnMinuteCards -> "Available cards completed"
+                        mode == StudyMode.RECALL && activeQueue.isEmpty() && earliestDayDueAtMs != null -> "No cards due right now"
                         activeQueue.isEmpty() -> "No cards to study."
                         else -> "Session Complete!"
                     },
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center
                 )
-                Spacer(Modifier.height(6.dp))
-                if (mode == StudyMode.RECALL && nextDueAtMs != null) {
+                Spacer(Modifier.height(8.dp))
+                if (waitingOnMinuteCards && earliestPendingMinuteDueAt != null) {
+                    val waitingCount = recallSessionStatus.pendingMinuteCount
+                    Text(
+                        text = "$waitingCount card${if (waitingCount == 1) "" else "s"} waiting for next review",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -254,31 +396,93 @@ fun ReviewerScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Next card due in ${formatRemainingCountdown(remainingSeconds)}",
+                            text = "Next card in ${formatRemainingCountdown(remainingSeconds)}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Available at ${formatScheduledAvailabilityTime(earliestPendingMinuteDueAt)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Session stays active and will load automatically when due.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                promotePendingCards(recallSessionStatus.upcomingMinuteCards)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.heightIn(min = 46.dp)
+                        ) {
+                            Text("Review Early")
+                        }
+                        Button(
+                            onClick = onFinish,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.heightIn(min = 46.dp)
+                        ) {
+                            Text("Done")
+                        }
+                    }
+                } else if (mode == StudyMode.RECALL && earliestDayDueAtMs != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Next review due ${formatScheduledDueDate(earliestDayDueAtMs)} (${formatRemainingCountdown(remainingSeconds)})",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center
                         )
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "Day-based review cards remain locked until their FSRS interval expires.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = onFinish,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.heightIn(min = 46.dp)
+                    ) { Text("Done") }
                 } else {
                     Text(
                         if (mode == StudyMode.RECALL) "RECALL FSRS-6 spaced repetition" else "CRAM exam preparation",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = onFinish,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.heightIn(min = 46.dp)
+                    ) { Text("Done") }
                 }
-                Spacer(Modifier.height(14.dp))
-                Button(
-                    onClick = onFinish,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.heightIn(min = 46.dp)
-                ) { Text("Done") }
             }
         }
         return
@@ -286,7 +490,8 @@ fun ReviewerScreen(
 
     val prompt: StudyCardPrompt = activeQueue[index]
     val card = prompt.card
-    val currentPromptState = promptStates[prompt.promptKey] ?: RecallPromptState()
+    val currentPromptKey = "${prompt.promptKey}#$index"
+    val currentPromptState = promptStates[currentPromptKey] ?: RecallPromptState()
     val showAnswer = currentPromptState.showAnswer
     val selectedChoiceLabel = currentPromptState.selectedChoiceLabel
     val recordedRating = currentPromptState.recordedRating
@@ -369,7 +574,7 @@ fun ReviewerScreen(
                     val remaining = activeQueue.subList(index, activeQueue.size).shuffled()
                     activeQueue = activeQueue.subList(0, index) + remaining
                     navController.onShuffleRemaining(index)
-                    promptStates.remove(activeQueue[index].promptKey)
+                    promptStates.remove("${activeQueue[index].promptKey}#$index")
                 }
             } else null
         )
@@ -389,7 +594,7 @@ fun ReviewerScreen(
                     if (!isMcqCard) {
                         Modifier.clickable {
                             if (!showAnswer) {
-                                promptStates[prompt.promptKey] = currentPromptState.copy(showAnswer = true)
+                                promptStates[currentPromptKey] = currentPromptState.copy(showAnswer = true)
                             }
                         }
                     } else {
@@ -406,14 +611,14 @@ fun ReviewerScreen(
             ) {
                 if (mode == StudyMode.RECALL && DeckOrganizer.isMinuteBasedLearningCard(baseCardSnapshot)) {
                     val targetDueAt = baseCardSnapshot.dueAt
-                    var earlyRemainingSec by remember(baseCardSnapshot.id, targetDueAt) {
+                    var earlyRemainingSec by remember(baseCardSnapshot.id, targetDueAt, reviewResumeTick) {
                         mutableLongStateOf(
-                            targetDueAt?.let { ((it - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L) } ?: 0L
+                            targetDueAt?.let { DeckOrganizer.remainingSecondsUntil(it, System.currentTimeMillis()) } ?: 0L
                         )
                     }
-                    LaunchedEffect(baseCardSnapshot.id, targetDueAt) {
+                    LaunchedEffect(baseCardSnapshot.id, targetDueAt, reviewResumeTick) {
                         while (targetDueAt != null) {
-                            val secs = ((targetDueAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                            val secs = DeckOrganizer.remainingSecondsUntil(targetDueAt, System.currentTimeMillis())
                             earlyRemainingSec = secs
                             if (secs <= 0L) break
                             delay(1000L)
@@ -536,7 +741,7 @@ fun ReviewerScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable(enabled = !isAnswered) {
-                                        promptStates[prompt.promptKey] = currentPromptState.copy(
+                                        promptStates[currentPromptKey] = currentPromptState.copy(
                                             selectedChoiceLabel = normalizedChoiceLabel,
                                             showAnswer = true
                                         )
@@ -736,7 +941,7 @@ fun ReviewerScreen(
         }
 
         val submitRecallRating: (ReviewRating) -> Unit = { rating ->
-            val promptKey = prompt.promptKey
+            val promptKey = currentPromptKey
             val prevState = promptStates[promptKey] ?: RecallPromptState()
             val snapshot = prevState.originalCardSnapshot ?: card
             promptStates[promptKey] = prevState.copy(
@@ -744,18 +949,38 @@ fun ReviewerScreen(
                 recordedRating = rating,
                 originalCardSnapshot = snapshot
             )
+            // Keep UI continuity responsive immediately by predicting pending minute state only after
+            // FSRS returns the authoritative updatedCardState from Room transaction.
             if (onRecordOrReplaceReview != null) {
+                pendingRatingSaves += 1
                 coroutineScope.launch {
-                    reviewSaveMutex.withLock {
-                        val prevHistoryId = latestHistoryIdByPrompt[promptKey] ?: promptStates[promptKey]?.historyEntryId
-                        val action = onRecordOrReplaceReview(snapshot, rating, sessionId, prevHistoryId)
-                        latestHistoryIdByPrompt[promptKey] = action.historyEntry.id
-                        val latest = promptStates[promptKey] ?: RecallPromptState()
-                        promptStates[promptKey] = latest.copy(
-                            showAnswer = true,
-                            originalCardSnapshot = snapshot,
-                            historyEntryId = action.historyEntry.id
-                        )
+                    try {
+                        reviewSaveMutex.withLock {
+                            val prevHistoryId = latestHistoryIdByPrompt[promptKey] ?: promptStates[promptKey]?.historyEntryId
+                            val action = onRecordOrReplaceReview(snapshot, rating, sessionId, prevHistoryId)
+                            latestHistoryIdByPrompt[promptKey] = action.historyEntry.id
+                            val latest = promptStates[promptKey] ?: RecallPromptState()
+                            promptStates[promptKey] = latest.copy(
+                                showAnswer = true,
+                                originalCardSnapshot = snapshot,
+                                historyEntryId = action.historyEntry.id
+                            )
+                            val updatedCard = action.updatedCardState
+                            val nowAfterSave = System.currentTimeMillis()
+                            liveNowMs = nowAfterSave
+                            if (DeckOrganizer.isMinuteBasedLearningCard(updatedCard) && updatedCard.dueAt != null) {
+                                sessionDayLockedDueByCard.remove(updatedCard.id)
+                                pendingMinuteCards[updatedCard.id] = updatedCard
+                            } else if (updatedCard.dueAt != null && updatedCard.dueAt > nowAfterSave) {
+                                pendingMinuteCards.remove(updatedCard.id)
+                                sessionDayLockedDueByCard[updatedCard.id] = updatedCard.dueAt
+                            } else {
+                                pendingMinuteCards.remove(updatedCard.id)
+                                sessionDayLockedDueByCard.remove(updatedCard.id)
+                            }
+                        }
+                    } finally {
+                        pendingRatingSaves = (pendingRatingSaves - 1).coerceAtLeast(0)
                     }
                 }
             } else {
@@ -814,7 +1039,7 @@ fun ReviewerScreen(
                 }
             } else {
                 Button(
-                    onClick = { promptStates[prompt.promptKey] = currentPromptState.copy(showAnswer = true) },
+                    onClick = { promptStates[currentPromptKey] = currentPromptState.copy(showAnswer = true) },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -828,7 +1053,7 @@ fun ReviewerScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!showAnswer) {
                     OutlinedButton(
-                        onClick = { promptStates[prompt.promptKey] = currentPromptState.copy(showAnswer = true) },
+                        onClick = { promptStates[currentPromptKey] = currentPromptState.copy(showAnswer = true) },
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
@@ -1862,6 +2087,24 @@ private fun formatRemainingCountdown(totalSec: Long): String {
         mins > 0 -> "${mins}m ${secs}s"
         else -> "${secs}s"
     }
+}
+
+private fun formatScheduledAvailabilityTime(epochMs: Long): String {
+    val zone = ZoneId.systemDefault()
+    val target = Instant.ofEpochMilli(epochMs).atZone(zone)
+    val today = LocalDate.now(zone)
+    val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
+    return if (target.toLocalDate() == today) {
+        target.format(timeFmt)
+    } else {
+        target.format(DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.getDefault()))
+    }
+}
+
+private fun formatScheduledDueDate(epochMs: Long): String {
+    val zone = ZoneId.systemDefault()
+    val target = Instant.ofEpochMilli(epochMs).atZone(zone)
+    return target.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault()))
 }
 
 internal fun resolveReviewerMcqMetadata(card: CardEntity): McqMetadata? {

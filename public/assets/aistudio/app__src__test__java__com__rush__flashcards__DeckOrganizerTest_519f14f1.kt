@@ -533,6 +533,72 @@ class DeckOrganizerTest {
         assertEquals(listOf("m1"), queue.map { it.id })
         assertEquals(now + 86_400_000L, DeckOrganizer.nextDueTimestamp(listOf(minuteLearning, dayLearning, dayReview), nowMs = now))
     }
+
+    @Test
+    fun `computeRecallSessionStatus orders multiple pending minute cards accurately and separates day-based reviews`() {
+        val now = 1_000_000L
+        val cardA = CardEntity(
+            id = "A", deckId = "d", front = "A", back = "A",
+            status = CardStatus.LEARNING, intervalDays = 1.0 / 1440.0, dueAt = now + 20_000L
+        )
+        val cardB = CardEntity(
+            id = "B", deckId = "d", front = "B", back = "B",
+            status = CardStatus.LEARNING, intervalDays = 5.0 / 1440.0, dueAt = now + 180_000L
+        )
+        val cardC = CardEntity(
+            id = "C", deckId = "d", front = "C", back = "C",
+            status = CardStatus.RELEARNING, intervalDays = 10.0 / 1440.0, dueAt = now + 480_000L
+        )
+        val dayCard = CardEntity(
+            id = "DAY", deckId = "d", front = "D", back = "D",
+            status = CardStatus.REVIEW, intervalDays = 3.0, dueAt = now + 3L * 86_400_000L
+        )
+
+        // Initially 3 pending minute cards; earliest is Card A (20s), day-based is tracked separately
+        val initial = DeckOrganizer.computeRecallSessionStatus(listOf(cardC, dayCard, cardB, cardA), nowMs = now)
+        assertEquals(3, initial.pendingMinuteCount)
+        assertTrue(initial.hasPendingMinuteCards)
+        assertEquals(now + 20_000L, initial.nextMinuteDueAtMs)
+        assertEquals(20L, DeckOrganizer.remainingSecondsUntil(initial.nextMinuteDueAtMs!!, now))
+        assertEquals(now + 3L * 86_400_000L, initial.nextDayDueAtMs)
+        assertTrue(initial.dueMinuteCards.isEmpty())
+
+        // Sub-second remainder rounds up to 1s instead of flashing 0s prematurely
+        assertEquals(1L, DeckOrganizer.remainingSecondsUntil(now + 400L, now))
+        assertEquals(0L, DeckOrganizer.remainingSecondsUntil(now, now))
+
+        // After 25s: Card A is due, Card B (155s) is next; day-based card stays excluded
+        val after25s = DeckOrganizer.computeRecallSessionStatus(listOf(cardC, dayCard, cardB, cardA), nowMs = now + 25_000L)
+        assertEquals(listOf("A"), after25s.dueMinuteCards.map { it.id })
+        assertEquals(2, after25s.pendingMinuteCount)
+        assertEquals(now + 180_000L, after25s.nextMinuteDueAtMs)
+        assertEquals(155L, DeckOrganizer.remainingSecondsUntil(after25s.nextMinuteDueAtMs!!, now + 25_000L))
+
+        // Duplicate protection: if Card A is already unreviewed in queue, do not promote it again
+        assertTrue(
+            DeckOrganizer.collectNewlyDueMinuteCards(
+                pendingMinuteCards = listOf(cardA, cardB, cardC),
+                queuedUnreviewedCardIds = setOf("A"),
+                nowMs = now + 25_000L
+            ).isEmpty()
+        )
+
+        // Returning from background after 4 minutes promotes BOTH Card A and Card B in chronological order
+        val afterResume = DeckOrganizer.collectNewlyDueMinuteCards(
+            pendingMinuteCards = listOf(cardC, cardB, cardA, dayCard),
+            queuedUnreviewedCardIds = emptySet(),
+            nowMs = now + 240_000L
+        )
+        assertEquals(listOf("A", "B"), afterResume.map { it.id })
+
+        // When only day-based card remains, no pending minute cards exist (session can complete cleanly)
+        val onlyDay = DeckOrganizer.computeRecallSessionStatus(listOf(dayCard), nowMs = now + 600_000L)
+        assertFalse(onlyDay.hasPendingMinuteCards)
+        assertEquals(0, onlyDay.pendingMinuteCount)
+        assertNull(onlyDay.nextMinuteDueAtMs)
+        assertEquals(now + 3L * 86_400_000L, onlyDay.nextDayDueAtMs)
+    }
 }
+
 
 

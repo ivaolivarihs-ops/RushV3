@@ -353,3 +353,93 @@ test('minute-based learning/relearning cards stay accessible before countdown fi
   assert.equal(nextDueTimestamp([l1m, l5m, r10m], NOW), null);
   assert.equal(nextDueTimestamp([l1m, rev4d, rev1d], NOW), NOW + 86_400_000);
 });
+
+test('continuous study session accurately tracks multiple pending minute cards, resume catch-up, and day-based separation', async () => {
+  const {
+    collectNewlyDueMinuteCards,
+    computeRecallSessionStatus,
+    remainingSecondsUntil,
+  } = await import('./deckOrganizer');
+
+  const cardA = makeCard({
+    id: 'A',
+    deckId: 'd',
+    front: 'A',
+    back: 'A',
+    status: 'LEARNING',
+    intervalDays: 1 / 1440,
+    dueAt: NOW + 20_000,
+  });
+  const cardB = makeCard({
+    id: 'B',
+    deckId: 'd',
+    front: 'B',
+    back: 'B',
+    status: 'LEARNING',
+    intervalDays: 5 / 1440,
+    dueAt: NOW + 180_000,
+  });
+  const cardC = makeCard({
+    id: 'C',
+    deckId: 'd',
+    front: 'C',
+    back: 'C',
+    status: 'RELEARNING',
+    intervalDays: 10 / 1440,
+    dueAt: NOW + 480_000,
+  });
+  const dayCard = makeCard({
+    id: 'DAY',
+    deckId: 'd',
+    front: 'DAY',
+    back: 'DAY',
+    status: 'REVIEW',
+    intervalDays: 3,
+    dueAt: NOW + 3 * 86_400_000,
+  });
+
+  // Initial state: 3 pending minute cards, earliest is Card A (20s); day card tracked separately
+  const s0 = computeRecallSessionStatus([cardC, dayCard, cardB, cardA], NOW);
+  assert.equal(s0.pendingMinuteCount, 3);
+  assert.equal(s0.nextMinuteDueAtMs, NOW + 20_000);
+  assert.equal(remainingSecondsUntil(s0.nextMinuteDueAtMs!, NOW), 20);
+  assert.equal(s0.nextDayDueAtMs, NOW + 3 * 86_400_000);
+  assert.equal(s0.dueMinuteCards.length, 0);
+
+  // Sub-second rounding up avoids premature 0s flash
+  assert.equal(remainingSecondsUntil(NOW + 250, NOW), 1);
+  assert.equal(remainingSecondsUntil(NOW, NOW), 0);
+
+  // After 25s: Card A is due, Card B (155s) is next; day card stays locked
+  const s25 = computeRecallSessionStatus([cardC, dayCard, cardB, cardA], NOW + 25_000);
+  assert.deepEqual(s25.dueMinuteCards.map((c) => c.id), ['A']);
+  assert.equal(s25.pendingMinuteCount, 2);
+  assert.equal(s25.nextMinuteDueAtMs, NOW + 180_000);
+  assert.equal(remainingSecondsUntil(s25.nextMinuteDueAtMs!, NOW + 25_000), 155);
+
+  // Duplicate guard prevents re-adding cards already queued unreviewed
+  assert.deepEqual(
+    collectNewlyDueMinuteCards([cardA, cardB, cardC], new Set(['A']), NOW + 25_000),
+    [],
+  );
+
+  // Background resume after 4 minutes catches up BOTH Card A and Card B in due order
+  const resumed = collectNewlyDueMinuteCards(
+    [cardC, cardB, cardA, dayCard],
+    new Set(),
+    NOW + 240_000,
+  );
+  assert.deepEqual(resumed.map((c) => c.id), ['A', 'B']);
+
+  // Scheduling fields are completely preserved
+  assert.equal(cardA.dueAt, NOW + 20_000);
+  assert.equal(cardB.dueAt, NOW + 180_000);
+  assert.equal(cardC.dueAt, NOW + 480_000);
+
+  // Only day-based card left -> zero pending minute cards, completion screen allowed
+  const onlyDay = computeRecallSessionStatus([dayCard], NOW + 600_000);
+  assert.equal(onlyDay.pendingMinuteCount, 0);
+  assert.equal(onlyDay.nextMinuteDueAtMs, null);
+  assert.equal(onlyDay.nextDayDueAtMs, NOW + 3 * 86_400_000);
+});
+
