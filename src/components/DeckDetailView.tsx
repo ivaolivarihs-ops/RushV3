@@ -88,6 +88,7 @@ interface DeckDetailViewProps {
   onUncategorizeDeck?: (deckId: string) => void;
   onSetDeckAsNormal?: (deckId: string) => void;
   onCreateCategoryForDeck?: (deckId: string, name: string) => void;
+  onDeleteCategory?: (categoryId: string) => void;
   onCreateCategoryQuick: (name: string, level: CategoryLevel, parentId: string | null) => CategoryEntity;
   onMoveDecks: (deckIds: readonly string[], targetParentId: string | null) => void;
   onDeleteDecks: (deckIds: readonly string[]) => void;
@@ -118,6 +119,7 @@ export function DeckDetailView({
   onUncategorizeDeck,
   onSetDeckAsNormal,
   onCreateCategoryForDeck,
+  onDeleteCategory,
   onCreateCategoryQuick,
   onMoveDecks,
   onDeleteDecks,
@@ -847,6 +849,7 @@ export function DeckDetailView({
               ? (name) => onCreateCategoryForDeck(categorizingDeckTarget.id, name)
               : undefined
           }
+          onDeleteCategory={onDeleteCategory}
           onClose={() => setCategorizingDeckTarget(null)}
         />
       )}

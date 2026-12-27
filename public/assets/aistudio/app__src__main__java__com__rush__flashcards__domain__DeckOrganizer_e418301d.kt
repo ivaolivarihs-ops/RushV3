@@ -140,17 +140,41 @@ object DeckOrganizer {
         return cards.filter { CardTypeDetector.matchesStudyFilter(it, cardFilter) }
     }
 
+    /**
+     * Short minute-based learning/relearning steps (sub-day interval < 1.0 day) remain
+     * accessible before their countdown finishes so learners are not locked out on
+     * 1m/5m/10m steps. Day-based intervals (REVIEW or intervalDays >= 1.0) remain strictly
+     * enforced by [dueAt].
+     */
+    fun isMinuteBasedLearningCard(card: CardEntity): Boolean {
+        return (card.status == CardStatus.LEARNING || card.status == CardStatus.RELEARNING) &&
+            card.intervalDays < 1.0
+    }
+
+    fun isEarlyMinuteLearningCard(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
+        return isMinuteBasedLearningCard(card) && card.dueAt != null && card.dueAt > nowMs
+    }
+
     fun isCardDueForRecall(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
         return (card.status == CardStatus.NEW && card.dueAt == null) ||
             (card.dueAt != null && card.dueAt <= nowMs)
     }
 
+    fun isCardAvailableForRecall(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
+        return isCardDueForRecall(card, nowMs) || isMinuteBasedLearningCard(card)
+    }
+
+    /**
+     * Returns the earliest future due timestamp among strictly locked day-based cards.
+     * Minute-based learning/relearning cards are excluded so they never trigger a lockout screen.
+     */
     fun nextDueTimestamp(
         cards: List<CardEntity>,
         nowMs: Long = System.currentTimeMillis(),
         cardFilter: StudyCardFilter? = null
     ): Long? {
         return filterCardsByStudyType(cards, cardFilter)
+            .filter { !isMinuteBasedLearningCard(it) }
             .mapNotNull { it.dueAt }
             .filter { it > nowMs }
             .minOrNull()
@@ -163,9 +187,12 @@ object DeckOrganizer {
     ): List<CardEntity> {
         val typed = filterCardsByStudyType(cards, cardFilter)
         val due = typed.filter { it.dueAt != null && it.dueAt <= nowMs }.sortedBy { it.dueAt }
+        val earlyMinuteLearning = typed
+            .filter { isEarlyMinuteLearningCard(it, nowMs) }
+            .sortedBy { it.dueAt }
         val newCards = typed.filter { it.status == CardStatus.NEW && it.dueAt == null }
         val seen = HashSet<String>()
-        return (due + newCards).filter { seen.add(it.id) }
+        return (due + earlyMinuteLearning + newCards).filter { seen.add(it.id) }
     }
 
     /**
@@ -275,8 +302,19 @@ object DeckOrganizer {
             .filter { it.isNotEmpty() }
             .map { subCards ->
                 val dueAndNew = filterCardsByStudyType(subCards, cardFilter)
-                    .filter { isCardDueForRecall(it, nowMs) }
-                    .sortedBy { it.dueAt ?: Long.MAX_VALUE }
+                    .filter { isCardAvailableForRecall(it, nowMs) }
+                    .sortedWith(
+                        compareBy<CardEntity>(
+                            {
+                                when {
+                                    it.dueAt != null && it.dueAt <= nowMs -> 0
+                                    isEarlyMinuteLearningCard(it, nowMs) -> 1
+                                    else -> 2
+                                }
+                            },
+                            { it.dueAt ?: Long.MAX_VALUE }
+                        )
+                    )
                 ArrayDeque(dueAndNew)
             }
             .filter { it.isNotEmpty() }

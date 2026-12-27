@@ -65,7 +65,8 @@ fun CategoriesScreen(
     isMoveModeActive: Boolean = false,
     blockedDeckIds: Set<String> = emptySet(),
     onStartMoveDecks: ((Set<String>) -> Unit)? = null,
-    onDeleteDecksBatch: (List<String>) -> Unit = {}
+    onDeleteDecksBatch: (List<String>) -> Unit = {},
+    deckCountsByCategory: Map<String, Int> = emptyMap()
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<CategoryEntity?>(null) }
@@ -405,9 +406,11 @@ fun CategoriesScreen(
                                 }
                             } else {
                                 items(programCategories, key = { it.id }) { cat ->
+                                    val deckCount = deckCountsByCategory[cat.id] ?: 0
+                                    val subtitle = if (deckCount > 0) "Program • $deckCount deck(s)" else "Program"
                                     CategoryRowCard(
                                         cat = cat,
-                                        subtitle = "Program",
+                                        subtitle = subtitle,
                                         isMoveModeActive = isMoveModeActive,
                                         isMenuOpen = menuCategoryId == cat.id,
                                         onClick = { onSelectCategory(cat.id) },
@@ -432,9 +435,11 @@ fun CategoriesScreen(
                             } else {
                                 items(courseCategories, key = { it.id }) { cat ->
                                     val parentName = cat.parentCategoryId?.let { categoriesById[it]?.name }
+                                    val deckCount = deckCountsByCategory[cat.id] ?: 0
+                                    val baseSub = if (!parentName.isNullOrBlank()) "Course • Under $parentName" else "Course"
                                     CategoryRowCard(
                                         cat = cat,
-                                        subtitle = if (!parentName.isNullOrBlank()) "Course • Under $parentName" else "Course",
+                                        subtitle = if (deckCount > 0) "$baseSub • $deckCount deck(s)" else baseSub,
                                         isMoveModeActive = isMoveModeActive,
                                         isMenuOpen = menuCategoryId == cat.id,
                                         onClick = { onSelectCategory(cat.id) },
@@ -489,13 +494,15 @@ fun CategoriesScreen(
                                         }
                                     }
                                     items(topicsInGroup, key = { it.id }) { cat ->
-                                        val subtitle = if (parentCourse != null) {
+                                        val deckCount = deckCountsByCategory[cat.id] ?: 0
+                                        val baseSub = if (parentCourse != null) {
                                             "Topic • ${parentCourse.name}"
                                         } else if (cat.level == CategoryLevel.GENERAL) {
                                             "General"
                                         } else {
                                             "Topic • Unassigned"
                                         }
+                                        val subtitle = if (deckCount > 0) "$baseSub • $deckCount deck(s)" else baseSub
                                         CategoryRowCard(
                                             cat = cat,
                                             subtitle = subtitle,
@@ -566,13 +573,32 @@ fun CategoriesScreen(
     }
 
     deleteTarget?.let { target ->
+        val affectedDecks = deckCountsByCategory[target.id] ?: 0
+        val childCount = remember(categories, target.id) {
+            categories.count { it.deletedAt == null && it.parentCategoryId == target.id }
+        }
+        val parentLabel = target.parentCategoryId?.let { pid -> categoriesById[pid]?.name } ?: "top-level"
         RushDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Delete Category?") },
             text = {
-                Text(
-                    "Delete \"${target.name}\"? Your decks, subdecks, flashcards, and review history will NOT be deleted — any decks in this category will remain intact with no category assigned."
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Delete \"${target.name}\"?"
+                    )
+                    Text(
+                        text = "$affectedDecks associated deck(s) will be kept with their flashcards and review history intact.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (childCount > 0) {
+                        Text(
+                            text = "$childCount child category(ies) will NOT be deleted — they will be moved up to $parentLabel.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(

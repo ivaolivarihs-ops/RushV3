@@ -140,7 +140,8 @@ fun DeckDetailScreen(
     onUpdateCategoryAndHierarchy: ((String?, String?, String?, HierarchyLevel?, Map<HierarchyLevel, String>, String?, Boolean) -> Unit)? = null,
     onUncategorizeDeck: (() -> Unit)? = null,
     onSetDeckAsNormal: (() -> Unit)? = null,
-    onCreateCategoryForDeck: ((String) -> Unit)? = null
+    onCreateCategoryForDeck: ((String) -> Unit)? = null,
+    onDeleteCategory: ((CategoryEntity) -> Unit)? = null
 ) {
     if (deck == null) {
         Box(modifier = Modifier.fillMaxSize().padding(24.dp)) {
@@ -1740,6 +1741,12 @@ fun DeckDetailScreen(
                     onCreateCategory(name)
                 }
                 closeUnifiedDialog()
+            },
+            onDeleteCategory = onDeleteCategory?.let { handler ->
+                { cat ->
+                    handler(cat)
+                    closeUnifiedDialog()
+                }
             },
             onDismiss = closeUnifiedDialog
         )

@@ -1908,8 +1908,16 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             if (action != null) {
                 undoRedoManager.record(action)
                 syncUndoState()
+                val deckCount = action.beforeAffectedDecks.size
+                val childCount = action.beforeChildCategories.size
+                val parts = buildList {
+                    add("$deckCount deck(s) kept")
+                    if (childCount > 0) add("$childCount child category(ies) moved up")
+                }
+                _statusMessage.value = "Deleted category '${category.name}'. ${parts.joinToString("; ")}."
+            } else {
+                _statusMessage.value = "Category '${category.name}' was already deleted."
             }
-            _statusMessage.value = "Deleted category '${category.name}'. Associated decks and cards were kept."
         }
     }
 

@@ -174,6 +174,7 @@ export function HomeView({
   onUncategorizeDeck,
   onSetDeckAsNormal,
   onCreateCategoryForDeck,
+  onDeleteCategory,
   onCreateCategoryQuick,
   onMoveDecks,
   onDeleteDecks,
@@ -203,6 +204,7 @@ export function HomeView({
   onUncategorizeDeck?: (deckId: string) => void;
   onSetDeckAsNormal?: (deckId: string) => void;
   onCreateCategoryForDeck?: (deckId: string, name: string) => void;
+  onDeleteCategory?: (categoryId: string) => void;
   onCreateCategoryQuick: (name: string, level: CategoryLevel, parentId: string | null) => CategoryEntity;
   onMoveDecks: (deckIds: readonly string[], targetParentId: string | null) => void;
   onDeleteDecks: (deckIds: readonly string[]) => void;
@@ -500,6 +502,7 @@ export function HomeView({
               ? (name) => onCreateCategoryForDeck(categorizingDeck.id, name)
               : undefined
           }
+          onDeleteCategory={onDeleteCategory}
           onClose={() => setCategorizingDeck(null)}
         />
       )}
@@ -567,6 +570,7 @@ export function CategoriesView({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
   const [showCreateCategory, setShowCreateCategory] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<CategoryEntity | null>(null);
 
   const hierarchyMetadata = useMemo(
     () => collection.categorizationMetadata ?? reconcileCategorizationMetadata(collection),
@@ -798,10 +802,8 @@ export function CategoriesView({
 
         <button
           type="button"
-          onClick={() => {
-            if (selectedCategoryId === cat.id) setSelectedCategoryId(null);
-            onDeleteCategory(cat.id);
-          }}
+          data-testid={`category-delete-${cat.id}`}
+          onClick={() => setDeleteTarget(cat)}
           aria-label={`Delete ${cat.name}`}
           className="p-2 rounded-lg text-red-500 hover:bg-red-500/10"
         >
@@ -976,6 +978,72 @@ export function CategoriesView({
           onClose={() => setShowCreateCategory(false)}
         />
       )}
+      {deleteTarget && (() => {
+        const affectedDecks = activeDecks.filter(
+          (d) =>
+            d.categoryId === deleteTarget.id ||
+            d.programCategoryId === deleteTarget.id ||
+            d.courseCategoryId === deleteTarget.id ||
+            d.topicCategoryId === deleteTarget.id,
+        ).length;
+        const childCount = active.filter((c) => c.parentCategoryId === deleteTarget.id).length;
+        const parentLabel = deleteTarget.parentCategoryId
+          ? categoriesById.get(deleteTarget.parentCategoryId)?.name ?? 'top-level'
+          : 'top-level';
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            data-testid="categories-delete-confirm-modal"
+          >
+            <div className="w-full max-w-md rounded-2xl p-6 space-y-4 rush-card">
+              <div className="flex items-center gap-2.5 text-rose-500">
+                <Trash2 className="w-5 h-5 shrink-0" />
+                <h2 className="text-lg font-bold" style={{ color: 'var(--rush-on-surface)' }}>
+                  Delete Category?
+                </h2>
+              </div>
+              <div className="space-y-2 text-sm">
+                <p className="font-semibold">Delete &ldquo;{deleteTarget.name}&rdquo;?</p>
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
+                  {affectedDecks} associated deck{affectedDecks === 1 ? '' : 's'} will be kept with
+                  all flashcards and review history intact.
+                </p>
+                {childCount > 0 && (
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
+                    {childCount} child categor{childCount === 1 ? 'y' : 'ies'} will NOT be deleted —
+                    they will be moved up to {parentLabel}.
+                  </p>
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(null)}
+                  className="px-4 py-2 rounded-xl text-sm font-medium"
+                  style={{ backgroundColor: 'var(--rush-surface-2)' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="categories-delete-confirm-btn"
+                  onClick={() => {
+                    const targetId = deleteTarget.id;
+                    if (selectedCategoryId === targetId) setSelectedCategoryId(null);
+                    setDeleteTarget(null);
+                    onDeleteCategory(targetId);
+                  }}
+                  className="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

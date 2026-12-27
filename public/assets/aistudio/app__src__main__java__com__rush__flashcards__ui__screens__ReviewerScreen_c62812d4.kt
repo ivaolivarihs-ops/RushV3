@@ -42,6 +42,7 @@ import com.rush.flashcards.domain.CardTypeDetector
 import com.rush.flashcards.domain.ClozeParser
 import com.rush.flashcards.domain.CramScoreSummary
 import com.rush.flashcards.domain.CramSessionEngine
+import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.domain.McqMetadata
 import com.rush.flashcards.domain.SchedulingOutcome
 import com.rush.flashcards.domain.SessionNavigationController
@@ -261,7 +262,7 @@ fun ReviewerScreen(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Cards are locked until their FSRS review interval expires.",
+                        "Day-based review cards remain locked until their FSRS interval expires.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -403,6 +404,48 @@ fun ReviewerScreen(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (mode == StudyMode.RECALL && DeckOrganizer.isMinuteBasedLearningCard(baseCardSnapshot)) {
+                    val targetDueAt = baseCardSnapshot.dueAt
+                    var earlyRemainingSec by remember(baseCardSnapshot.id, targetDueAt) {
+                        mutableLongStateOf(
+                            targetDueAt?.let { ((it - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L) } ?: 0L
+                        )
+                    }
+                    LaunchedEffect(baseCardSnapshot.id, targetDueAt) {
+                        while (targetDueAt != null) {
+                            val secs = ((targetDueAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                            earlyRemainingSec = secs
+                            if (secs <= 0L) break
+                            delay(1000L)
+                        }
+                    }
+                    if (earlyRemainingSec > 0L) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Due in ${formatRemainingCountdown(earlyRemainingSec)} • Early review allowed",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)

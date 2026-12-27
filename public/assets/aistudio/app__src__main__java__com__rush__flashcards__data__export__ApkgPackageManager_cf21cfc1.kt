@@ -76,7 +76,8 @@ data class ApkgCategoryDefinition(
     val name: String,
     val description: String = "",
     val colorHex: String = "#7C4DFF",
-    val parentName: String? = null
+    val parentName: String? = null,
+    val level: String? = null
 )
 
 @Serializable
@@ -1666,10 +1667,17 @@ class ApkgPackageManager(
                     name = cat.name.trim(),
                     description = cat.description,
                     colorHex = cat.colorHex,
-                    parentName = cat.parentCategoryId?.let { activeCatsById[it]?.name?.trim() }
+                    parentName = cat.parentCategoryId?.let { activeCatsById[it]?.name?.trim() },
+                    level = cat.level.name
                 )
             }
-            .distinctBy { it.name.lowercase() }
+            .distinctBy {
+                Triple(
+                    it.parentName?.trim()?.lowercase(),
+                    it.level?.trim()?.uppercase(),
+                    it.name.trim().lowercase()
+                )
+            }
 
         if (deckEntries.isEmpty() && cardEntries.isEmpty() && exportedDefs.isEmpty()) return null
 

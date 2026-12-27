@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowLeft, CheckCircle2, RotateCcw, XCircle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowLeft, CheckCircle2, Clock, RotateCcw, XCircle } from 'lucide-react';
 import type {
   CardEntity,
   CramDifficulty,
@@ -7,7 +7,22 @@ import type {
   ReviewRating,
   StudyCardFilter,
 } from '../types/rush';
+import {
+  buildRecallStudyQueue,
+  isMinuteBasedLearningCard,
+  nextDueTimestamp,
+} from '../utils/deckOrganizer';
 import { parseClozeSegments, resolveEffectiveCardType, resolveMcqMetadata } from '../utils/noteCodec';
+
+function formatCountdown(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m ${secs}s`;
+  if (mins > 0) return `${mins}m ${secs}s`;
+  return `${secs}s`;
+}
 
 interface ReviewerViewProps {
   deck: DeckEntity;
@@ -28,13 +43,30 @@ export function ReviewerView({
   onTagCramDifficulty,
   onExit,
 }: ReviewerViewProps) {
-  const queue = useMemo(
+  const [sessionNow] = useState(() => Date.now());
+  const [tickNow, setTickNow] = useState(() => Date.now());
+
+  const typedCards = useMemo(
     () =>
       cards.filter((c) => {
         const eff = resolveEffectiveCardType(c);
         return filter === 'MCQ' ? eff === 'MULTIPLE_CHOICE' : eff !== 'MULTIPLE_CHOICE';
       }),
     [cards, filter],
+  );
+
+  // Snapshot the queue at session entry so rating cards doesn't shift indices unexpectedly.
+  const queue = useMemo(() => {
+    if (mode === 'RECALL') {
+      return buildRecallStudyQueue(typedCards, sessionNow);
+    }
+    return typedCards;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, filter, deck.id, sessionNow]);
+
+  const nextLockedDueAt = useMemo(
+    () => (mode === 'RECALL' ? nextDueTimestamp(typedCards, tickNow) : null),
+    [mode, typedCards, tickNow],
   );
 
   const [index, setIndex] = useState(0);
@@ -44,6 +76,15 @@ export function ReviewerView({
 
   const card = queue[index];
 
+  useEffect(() => {
+    const needsTick =
+      Boolean(card && mode === 'RECALL' && isMinuteBasedLearningCard(card) && card.dueAt && card.dueAt > tickNow) ||
+      Boolean((!card || index >= queue.length) && mode === 'RECALL' && nextLockedDueAt && nextLockedDueAt > tickNow);
+    if (!needsTick) return;
+    const timer = window.setInterval(() => setTickNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [card, index, queue.length, mode, nextLockedDueAt, tickNow]);
+
   const advance = () => {
     setRevealed(false);
     setSelectedChoice(null);
@@ -52,29 +93,56 @@ export function ReviewerView({
   };
 
   if (!card || index >= queue.length) {
+    const waitingOnDayLock = mode === 'RECALL' && nextLockedDueAt !== null;
+    const remainingSec = waitingOnDayLock
+      ? Math.max(0, Math.floor((nextLockedDueAt - tickNow) / 1000))
+      : 0;
     return (
       <div className="px-4 py-16 max-w-lg mx-auto text-center space-y-5">
         <div className="rounded-2xl p-8 rush-card space-y-4">
-          <CheckCircle2 className="w-12 h-12 mx-auto text-emerald-500" />
-          <h1 className="text-xl font-bold">Session Complete</h1>
-          <p className="text-sm tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-            Reviewed {completed} card{completed === 1 ? '' : 's'} in {deck.title}.
-          </p>
+          {waitingOnDayLock ? (
+            <Clock className="w-12 h-12 mx-auto" style={{ color: 'var(--rush-primary)' }} />
+          ) : (
+            <CheckCircle2 className="w-12 h-12 mx-auto text-emerald-500" />
+          )}
+          <h1 className="text-xl font-bold">
+            {waitingOnDayLock
+              ? 'No cards due right now'
+              : queue.length === 0
+                ? 'No cards to study'
+                : 'Session Complete'}
+          </h1>
+          {waitingOnDayLock ? (
+            <div className="space-y-1.5">
+              <p className="text-sm font-semibold tabular-nums" style={{ color: 'var(--rush-primary)' }}>
+                Next card due in {formatCountdown(remainingSec)}
+              </p>
+              <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
+                Day-based review cards remain locked until their scheduled due date.
+              </p>
+            </div>
+          ) : (
+            <p className="text-sm tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+              Reviewed {completed} card{completed === 1 ? '' : 's'} in {deck.title}.
+            </p>
+          )}
           <div className="flex justify-center gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={() => {
-                setIndex(0);
-                setCompleted(0);
-                setRevealed(false);
-                setSelectedChoice(null);
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium"
-              style={{ backgroundColor: 'var(--rush-surface-2)' }}
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span>Study Again</span>
-            </button>
+            {!waitingOnDayLock && queue.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIndex(0);
+                  setCompleted(0);
+                  setRevealed(false);
+                  setSelectedChoice(null);
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium"
+                style={{ backgroundColor: 'var(--rush-surface-2)' }}
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Study Again</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onExit}
@@ -93,6 +161,10 @@ export function ReviewerView({
   const mcq = effType === 'MULTIPLE_CHOICE' ? resolveMcqMetadata(card) : null;
   const clozeSegs = effType === 'CLOZE' ? parseClozeSegments(card.front) : null;
   const isCorrect = mcq && selectedChoice ? selectedChoice === mcq.correctLabel : null;
+  const earlyRemainingSec =
+    mode === 'RECALL' && isMinuteBasedLearningCard(card) && card.dueAt !== null && card.dueAt > tickNow
+      ? Math.max(0, Math.floor((card.dueAt - tickNow) / 1000))
+      : 0;
 
   return (
     <div className="px-4 sm:px-6 py-5 max-w-3xl mx-auto space-y-5 pb-24">
@@ -126,6 +198,20 @@ export function ReviewerView({
 
       {/* Card surface */}
       <div className="rounded-3xl p-6 sm:p-8 rush-card space-y-6">
+        {earlyRemainingSec > 0 && (
+          <div
+            data-testid="early-learning-badge"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border text-xs font-medium tabular-nums"
+            style={{
+              backgroundColor: 'var(--rush-primary-container)',
+              color: 'var(--rush-on-primary-container)',
+              borderColor: 'var(--rush-border)',
+            }}
+          >
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>Due in {formatCountdown(earlyRemainingSec)} · Early review allowed</span>
+          </div>
+        )}
         {mcq ? (
           <div className="space-y-5">
             <h2 className="text-lg sm:text-xl font-semibold leading-snug">{mcq.question}</h2>

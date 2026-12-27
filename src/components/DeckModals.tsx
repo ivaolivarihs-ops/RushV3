@@ -419,6 +419,7 @@ export function CategorizeDeckModal({
   onUncategorize,
   onSetNormal,
   onCreateCategoryForDeck,
+  onDeleteCategory,
   onClose,
 }: {
   deck: DeckEntity;
@@ -442,13 +443,45 @@ export function CategorizeDeckModal({
   onUncategorize?: () => void;
   onSetNormal?: () => void;
   onCreateCategoryForDeck?: (name: string) => void;
+  onDeleteCategory?: (categoryId: string) => void;
   onClose: () => void;
 }) {
   const [showCreatePrompt, setShowCreatePrompt] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
+  const [showDeletePicker, setShowDeletePicker] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<CategoryEntity | null>(null);
 
   const activeDecks = useMemo(() => allDecks.filter((d) => !d.deletedAt), [allDecks]);
   const activeCategories = useMemo(() => categories.filter((c) => !c.deletedAt), [categories]);
+  const activeCategoriesById = useMemo(
+    () => new Map(activeCategories.map((c) => [c.id, c])),
+    [activeCategories],
+  );
+  const linkedCategories = useMemo(() => {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    const seeds = [
+      deck.topicCategoryId,
+      deck.courseCategoryId,
+      deck.programCategoryId,
+      deck.categoryId,
+    ];
+    for (const seed of seeds) {
+      let cur = seed ?? null;
+      const visited = new Set<string>();
+      while (cur && !visited.has(cur)) {
+        visited.add(cur);
+        const cat = activeCategoriesById.get(cur);
+        if (!cat) break;
+        if (!seen.has(cat.id)) {
+          seen.add(cat.id);
+          ids.push(cat.id);
+        }
+        cur = cat.parentCategoryId ?? null;
+      }
+    }
+    return ids.map((id) => activeCategoriesById.get(id)!).filter(Boolean);
+  }, [deck, activeCategoriesById]);
 
   const isExcluded = isExcludedFromCategorization(categorizationRecord);
   const isNormalDeck = categorizationRecord?.source === 'NORMAL';
@@ -585,6 +618,159 @@ export function CategorizeDeckModal({
             </button>
           </div>
         </form>
+      </div>
+    );
+  }
+
+  if (deleteTarget) {
+    const affectedDeckCount = activeDecks.filter(
+      (d) =>
+        d.categoryId === deleteTarget.id ||
+        d.programCategoryId === deleteTarget.id ||
+        d.courseCategoryId === deleteTarget.id ||
+        d.topicCategoryId === deleteTarget.id,
+    ).length;
+    const childCount = activeCategories.filter((c) => c.parentCategoryId === deleteTarget.id).length;
+    const parentLabel = deleteTarget.parentCategoryId
+      ? activeCategoriesById.get(deleteTarget.parentCategoryId)?.name ?? 'top-level'
+      : 'top-level';
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-category-direct-title"
+        data-testid="delete-category-confirm-modal"
+      >
+        <div className="w-full max-w-md rounded-2xl p-6 space-y-4 rush-card">
+          <div className="flex items-center gap-2.5 text-rose-500">
+            <Trash2 className="w-5 h-5 shrink-0" />
+            <h2
+              id="delete-category-direct-title"
+              className="text-lg font-bold"
+              style={{ color: 'var(--rush-on-surface)' }}
+            >
+              Delete Category?
+            </h2>
+          </div>
+          <div className="space-y-2 text-sm">
+            <p className="font-semibold">Delete &ldquo;{deleteTarget.name}&rdquo;?</p>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
+              {affectedDeckCount} associated deck{affectedDeckCount === 1 ? '' : 's'} will be kept
+              with all flashcards and review history intact.
+            </p>
+            {childCount > 0 && (
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
+                {childCount} child categor{childCount === 1 ? 'y' : 'ies'} will NOT be deleted — they
+                will be moved up to {parentLabel}.
+              </p>
+            )}
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setDeleteTarget(null)}
+              className="px-4 py-2 rounded-xl text-sm font-medium"
+              style={{ backgroundColor: 'var(--rush-surface-2)' }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              data-testid="delete-category-confirm-btn"
+              onClick={() => {
+                const targetId = deleteTarget.id;
+                setDeleteTarget(null);
+                onDeleteCategory?.(targetId);
+                onClose();
+              }}
+              className="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 text-white hover:bg-rose-700"
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (showDeletePicker) {
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="select-category-delete-title"
+      >
+        <div className="w-full max-w-md rounded-2xl p-6 space-y-4 rush-card">
+          <div className="flex items-center justify-between gap-2">
+            <h2 id="select-category-delete-title" className="text-lg font-bold">
+              Select Category to Delete
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowDeletePicker(false)}
+              aria-label="Close"
+              className="p-1.5 rounded-lg hover:opacity-75"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="space-y-2">
+            {linkedCategories.map((cat) => {
+              const lvl = normalizeCategoryLevel(cat.level);
+              const lvlLabel =
+                lvl === 'PROGRAM'
+                  ? 'Program'
+                  : lvl === 'COURSE'
+                    ? 'Course'
+                    : lvl === 'TOPIC'
+                      ? 'Topic'
+                      : 'General';
+              const count = activeDecks.filter(
+                (d) =>
+                  d.categoryId === cat.id ||
+                  d.programCategoryId === cat.id ||
+                  d.courseCategoryId === cat.id ||
+                  d.topicCategoryId === cat.id,
+              ).length;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => {
+                    setShowDeletePicker(false);
+                    setDeleteTarget(cat);
+                  }}
+                  className="w-full rounded-xl px-3.5 py-3 border text-left flex items-center gap-3 hover:opacity-90"
+                  style={{
+                    backgroundColor: 'var(--rush-surface-2)',
+                    borderColor: 'var(--rush-border)',
+                  }}
+                >
+                  <Trash2 className="w-4 h-4 shrink-0 text-rose-500" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold truncate">{cat.name}</div>
+                    <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+                      {lvlLabel} · {count} deck{count === 1 ? '' : 's'}
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-on-muted)' }} />
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setShowDeletePicker(false)}
+              className="px-4 py-2 rounded-xl text-sm font-medium"
+              style={{ backgroundColor: 'var(--rush-surface-2)' }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -773,6 +959,41 @@ export function CategorizeDeckModal({
               <ChevronRight className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-on-muted)' }} />
             )}
           </button>
+
+          {onDeleteCategory && (
+            <button
+              type="button"
+              data-testid="category-action-delete"
+              disabled={linkedCategories.length === 0}
+              onClick={() => {
+                if (linkedCategories.length === 1) {
+                  setDeleteTarget(linkedCategories[0]);
+                } else if (linkedCategories.length > 1) {
+                  setShowDeletePicker(true);
+                }
+              }}
+              className="w-full rounded-xl px-3.5 py-3 border text-left flex items-center gap-3 transition-opacity hover:opacity-90 disabled:opacity-45"
+              style={{
+                backgroundColor: 'var(--rush-surface-2)',
+                borderColor: 'var(--rush-border)',
+              }}
+            >
+              <Trash2 className="w-5 h-5 shrink-0 text-rose-500" />
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-semibold">Delete Category</div>
+                <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+                  {linkedCategories.length === 1
+                    ? `Delete "${linkedCategories[0].name}" (keeps decks & cards)`
+                    : linkedCategories.length > 1
+                      ? 'Choose a linked category to delete (keeps decks & cards)'
+                      : 'No category assigned to this deck'}
+                </div>
+              </div>
+              {linkedCategories.length > 0 && (
+                <ChevronRight className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-on-muted)' }} />
+              )}
+            </button>
+          )}
         </div>
 
         <div className="flex justify-end pt-1">

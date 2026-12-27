@@ -199,6 +199,82 @@ export function completionPercent(totalCards: number, knownCards: number): numbe
   return Math.max(0, Math.min(100, Math.floor((knownCards / totalCards) * 100)));
 }
 
+/**
+ * Short minute-based learning/relearning steps (intervalDays < 1.0) remain accessible
+ * before their countdown finishes. Day-based intervals (REVIEW or intervalDays >= 1.0)
+ * remain strictly enforced by dueAt.
+ */
+export function isMinuteBasedLearningCard(card: Pick<CardEntity, 'status' | 'intervalDays'>): boolean {
+  return (
+    (card.status === 'LEARNING' || card.status === 'RELEARNING') &&
+    card.intervalDays < 1.0
+  );
+}
+
+export function isEarlyMinuteLearningCard(
+  card: Pick<CardEntity, 'status' | 'intervalDays' | 'dueAt'>,
+  nowMs = Date.now(),
+): boolean {
+  return isMinuteBasedLearningCard(card) && card.dueAt !== null && card.dueAt > nowMs;
+}
+
+export function isCardDueForRecall(
+  card: Pick<CardEntity, 'status' | 'dueAt'>,
+  nowMs = Date.now(),
+): boolean {
+  return (
+    (card.status === 'NEW' && card.dueAt === null) ||
+    (card.dueAt !== null && card.dueAt <= nowMs)
+  );
+}
+
+export function isCardAvailableForRecall(
+  card: Pick<CardEntity, 'status' | 'intervalDays' | 'dueAt'>,
+  nowMs = Date.now(),
+): boolean {
+  return isCardDueForRecall(card, nowMs) || isMinuteBasedLearningCard(card);
+}
+
+/**
+ * Earliest future dueAt strictly among day-based locked cards (excludes minute-based
+ * learning/relearning cards so they never lock out study sessions).
+ */
+export function nextDueTimestamp(
+  cards: readonly Pick<CardEntity, 'status' | 'intervalDays' | 'dueAt'>[],
+  nowMs = Date.now(),
+): number | null {
+  let min: number | null = null;
+  for (const c of cards) {
+    if (isMinuteBasedLearningCard(c)) continue;
+    if (c.dueAt !== null && c.dueAt > nowMs && (min === null || c.dueAt < min)) {
+      min = c.dueAt;
+    }
+  }
+  return min;
+}
+
+export function buildRecallStudyQueue<T extends CardEntity>(
+  cards: readonly T[],
+  nowMs = Date.now(),
+): T[] {
+  const due = cards
+    .filter((c) => c.dueAt !== null && c.dueAt <= nowMs)
+    .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
+  const earlyMinute = cards
+    .filter((c) => isEarlyMinuteLearningCard(c, nowMs))
+    .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
+  const fresh = cards.filter((c) => c.status === 'NEW' && c.dueAt === null);
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const card of [...due, ...earlyMinute, ...fresh]) {
+    if (!seen.has(card.id)) {
+      seen.add(card.id);
+      result.push(card);
+    }
+  }
+  return result;
+}
+
 export function computeHierarchicalDeckStats(
   allDecks: readonly DeckEntity[],
   allCards: readonly CardEntity[],

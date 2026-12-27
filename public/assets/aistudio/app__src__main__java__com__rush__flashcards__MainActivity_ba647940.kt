@@ -655,6 +655,20 @@ fun RushAppShell(vm: RushViewModel) {
                     val catDecks by remember(selectedCatId) {
                         selectedCatId?.let { vm.observeDecksByCategory(it) } ?: kotlinx.coroutines.flow.flowOf(emptyList())
                     }.collectAsState(initial = emptyList())
+                    val deckCountsByCategory = remember(allDecks) {
+                        val counts = mutableMapOf<String, Int>()
+                        allDecks.forEach { dws ->
+                            val d = dws.deck
+                            val seen = HashSet<String>()
+                            listOfNotNull(d.categoryId, d.programCategoryId, d.courseCategoryId, d.topicCategoryId)
+                                .forEach { cid ->
+                                    if (seen.add(cid)) {
+                                        counts[cid] = (counts[cid] ?: 0) + 1
+                                    }
+                                }
+                        }
+                        counts
+                    }
                     CategoriesScreen(
                         categories = categories,
                         selectedCategoryDecks = catDecks,
@@ -674,7 +688,8 @@ fun RushAppShell(vm: RushViewModel) {
                         isMoveModeActive = isMoveModeActive,
                         blockedDeckIds = blockedDeckIdsInMove,
                         onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = null) },
-                        onDeleteDecksBatch = vm::deleteDecksBatch
+                        onDeleteDecksBatch = vm::deleteDecksBatch,
+                        deckCountsByCategory = deckCountsByCategory
                     )
                 }
                 composable(RushRoutes.FAVORITES) {
@@ -748,7 +763,8 @@ fun RushAppShell(vm: RushViewModel) {
                         },
                         onUncategorizeDeck = vm::uncategorizeDeck,
                         onSetDeckAsNormal = vm::setDeckAsNormal,
-                        onCreateCategoryForDeck = vm::createCategoryForDeck
+                        onCreateCategoryForDeck = vm::createCategoryForDeck,
+                        onDeleteCategory = vm::deleteCategory
                     )
                 }
                 composable(RushRoutes.IMPORT) {
@@ -1099,7 +1115,8 @@ fun RushAppShell(vm: RushViewModel) {
                         },
                         onUncategorizeDeck = { vm.uncategorizeDeck(deckId) },
                         onSetDeckAsNormal = { vm.setDeckAsNormal(deckId) },
-                        onCreateCategoryForDeck = { name -> vm.createCategoryForDeck(deckId, name) }
+                        onCreateCategoryForDeck = { name -> vm.createCategoryForDeck(deckId, name) },
+                        onDeleteCategory = vm::deleteCategory
                     )
                 }
                 composable(

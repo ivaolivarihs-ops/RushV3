@@ -116,7 +116,7 @@ export function DeckGridTile({
   return (
     <div
       data-testid={`deck-tile-${item.deck.id}`}
-      className="relative rounded-[18px] px-3 pt-2.5 pb-3 rush-card h-[144px] sm:h-[148px] w-full min-w-0 flex flex-col gap-1 select-none transition-transform hover:-translate-y-[1px]"
+      className={`relative rounded-[18px] px-3 pt-2.5 pb-3 rush-card h-[144px] sm:h-[148px] w-full min-w-0 flex flex-col gap-1 select-none transition-transform hover:-translate-y-[1px] ${menuOpen ? 'z-40' : ''}`}
       style={
         isSelected
           ? {

@@ -527,5 +527,43 @@ class HierarchyCategorizerTest {
         assertEquals(HierarchyCategorizer.SOURCE_NORMAL, normalMeta.records["d_quick"]?.source)
         assertNull(HierarchyCategorizer.getAssignedLevel(normalMeta.records["d_quick"]))
     }
+
+    @Test
+    fun `marking decks uncategorized after category deletion prevents auto-sync resurrection`() {
+        val deck = DeckEntity(id = "d_imp", title = "Cardiology")
+        val card = CardEntity(id = "c_imp", deckId = "d_imp", front = "Q", back = "A")
+        val initialPlan = HierarchyCategorizer.syncDetectedCategories(
+            decks = listOf(deck),
+            cards = listOf(card),
+            history = emptyList(),
+            existingCategories = emptyList(),
+            existingMetadata = HierarchyCategorizer.reconcileMetadata(
+                decks = listOf(deck),
+                cards = listOf(card),
+                history = emptyList(),
+                existingMetadata = null
+            )
+        )
+        assertEquals(1, initialPlan.categoriesToInsert.size)
+
+        // Simulate deleting the category: deck loses refs and is marked UNCATEGORIZED
+        val uncatMeta = HierarchyCategorizer.markDecksUncategorized(
+            existingMetadata = initialPlan.updatedMetadata,
+            decks = listOf(deck),
+            cards = listOf(card),
+            history = emptyList(),
+            deckIds = setOf("d_imp")
+        )
+        val afterDeleteSync = HierarchyCategorizer.syncDetectedCategories(
+            decks = listOf(deck),
+            cards = listOf(card),
+            history = emptyList(),
+            existingCategories = emptyList(),
+            existingMetadata = uncatMeta
+        )
+        assertTrue(afterDeleteSync.categoriesToInsert.isEmpty())
+        assertEquals(HierarchyCategorizer.SOURCE_UNCATEGORIZED, afterDeleteSync.updatedMetadata.records["d_imp"]?.source)
+    }
 }
+
 

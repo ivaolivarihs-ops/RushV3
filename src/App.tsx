@@ -38,6 +38,7 @@ import {
 } from './utils/deckOrganizer';
 import {
   confirmDeckCategorization,
+  deleteCategorySafely,
   inferCategoryTargetForDeck,
   markDecksUncategorized,
   resetDeckCategorizationToAuto,
@@ -691,36 +692,19 @@ export default function App() {
   const handleDeleteCategory = useCallback(
     (id: string) => {
       const now = Date.now();
+      let summaryMsg = 'Category removed';
       commit((prev) => {
-        const nextCategories = prev.categories.map((c) =>
-          c.id === id ? { ...c, deletedAt: now } : c,
-        );
-        const remainingMap = new Map(
-          nextCategories.filter((c) => !c.deletedAt).map((c) => [c.id, c]),
-        );
-        return {
-          ...prev,
-          categories: nextCategories,
-          decks: prev.decks.map((d) => {
-            const cleared = {
-              categoryId: d.categoryId === id ? null : d.categoryId,
-              programCategoryId: d.programCategoryId === id ? null : (d.programCategoryId ?? null),
-              courseCategoryId: d.courseCategoryId === id ? null : (d.courseCategoryId ?? null),
-              topicCategoryId: d.topicCategoryId === id ? null : (d.topicCategoryId ?? null),
-            };
-            const resolved = resolveDeckCategorizationIds(cleared, remainingMap);
-            return {
-              ...d,
-              categoryId: resolved.categoryId,
-              programCategoryId: resolved.programCategoryId,
-              courseCategoryId: resolved.courseCategoryId,
-              topicCategoryId: resolved.topicCategoryId,
-            };
-          }),
-          cards: prev.cards.map((c) => (c.categoryId === id ? { ...c, categoryId: null } : c)),
-        };
+        const result = deleteCategorySafely(prev, id, now);
+        if (result.deletedCategory) {
+          const childPart =
+            result.reparentedChildCount > 0
+              ? `; ${result.reparentedChildCount} child category(ies) moved up`
+              : '';
+          summaryMsg = `Deleted "${result.deletedCategory.name}". ${result.affectedDeckCount} deck(s) kept${childPart}.`;
+        }
+        return result.nextCollection;
       });
-      notify('Category removed');
+      notify(summaryMsg);
     },
     [commit, notify],
   );
@@ -832,6 +816,7 @@ export default function App() {
       onUncategorizeDeck={handleUncategorizeDeck}
       onSetDeckAsNormal={handleSetDeckAsNormal}
       onCreateCategoryForDeck={handleCreateCategoryForDeck}
+      onDeleteCategory={handleDeleteCategory}
       onCreateCategoryQuick={handleCreateCategoryQuick}
       onMoveDecks={handleMoveDecks}
       onDeleteDecks={handleDeleteDecks}
@@ -908,6 +893,7 @@ export default function App() {
           onUncategorizeDeck={handleUncategorizeDeck}
           onSetDeckAsNormal={handleSetDeckAsNormal}
           onCreateCategoryForDeck={handleCreateCategoryForDeck}
+          onDeleteCategory={handleDeleteCategory}
           onCreateCategoryQuick={handleCreateCategoryQuick}
           onMoveDecks={handleMoveDecks}
           onDeleteDecks={handleDeleteDecks}
@@ -1563,6 +1549,7 @@ export default function App() {
           onCreateCategoryForDeck={(name) =>
             handleCreateCategoryForDeck(globalCategorizingDeck.id, name)
           }
+          onDeleteCategory={handleDeleteCategory}
           onClose={() => setGlobalCategorizingDeckId(null)}
         />
       )}

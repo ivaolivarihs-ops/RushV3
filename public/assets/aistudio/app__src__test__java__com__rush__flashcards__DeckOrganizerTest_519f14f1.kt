@@ -409,5 +409,130 @@ class DeckOrganizerTest {
         assertEquals(0, DeckOrganizer.normalizeTrashRetentionDays(45))
         assertEquals(60, DeckOrganizer.normalizeTrashRetentionDays(60))
     }
+
+    @Test
+    fun `minute-based learning and relearning cards remain accessible before countdown finishes without mutating scheduling`() {
+        val now = 1_000_000L
+        val learning1m = CardEntity(
+            id = "l1",
+            deckId = "d",
+            front = "L1",
+            back = "A1",
+            status = CardStatus.LEARNING,
+            intervalDays = 1.0 / 1440.0,
+            stability = 1.2,
+            difficulty = 5.4,
+            dueAt = now + 60_000L
+        )
+        val learning5m = CardEntity(
+            id = "l5",
+            deckId = "d",
+            front = "L5",
+            back = "A5",
+            status = CardStatus.LEARNING,
+            intervalDays = 5.0 / 1440.0,
+            stability = 1.8,
+            difficulty = 5.1,
+            dueAt = now + 300_000L
+        )
+        val relearning10m = CardEntity(
+            id = "r10",
+            deckId = "d",
+            front = "R10",
+            back = "A10",
+            status = CardStatus.RELEARNING,
+            intervalDays = 10.0 / 1440.0,
+            stability = 2.4,
+            difficulty = 6.2,
+            dueAt = now + 600_000L
+        )
+        val dayReview = CardEntity(
+            id = "rev1d",
+            deckId = "d",
+            front = "REV",
+            back = "A",
+            status = CardStatus.REVIEW,
+            intervalDays = 1.0,
+            dueAt = now + 86_400_000L
+        )
+        val dueNow = CardEntity(
+            id = "due",
+            deckId = "d",
+            front = "DUE",
+            back = "A",
+            status = CardStatus.REVIEW,
+            intervalDays = 2.0,
+            dueAt = now - 5_000L
+        )
+        val newCard = CardEntity(id = "new", deckId = "d", front = "N", back = "A", status = CardStatus.NEW)
+
+        val allCards = listOf(dayReview, relearning10m, newCard, learning5m, dueNow, learning1m)
+        val queue = DeckOrganizer.buildStudyQueue(allCards, nowMs = now)
+        assertEquals(listOf("due", "l1", "l5", "r10", "new"), queue.map { it.id })
+
+        val combined = DeckOrganizer.buildCombinedMainDeckQueue(
+            cardsBySubdeck = mapOf("d" to allCards),
+            nowMs = now,
+            random = Random(1)
+        )
+        assertEquals(listOf("due", "l1", "l5", "r10", "new"), combined.map { it.id })
+
+        // Preserves scheduling fields untouched
+        val queuedL1 = queue.first { it.id == "l1" }
+        assertEquals(now + 60_000L, queuedL1.dueAt)
+        assertEquals(1.0 / 1440.0, queuedL1.intervalDays, 1e-9)
+        assertEquals(1.2, queuedL1.stability, 1e-9)
+        assertEquals(5.4, queuedL1.difficulty, 1e-9)
+
+        // nextDueTimestamp ignores minute-based cards and only reports future day-based cards
+        assertEquals(now + 86_400_000L, DeckOrganizer.nextDueTimestamp(allCards, nowMs = now))
+        assertNull(DeckOrganizer.nextDueTimestamp(listOf(learning1m, learning5m, relearning10m), nowMs = now))
+    }
+
+    @Test
+    fun `day-based review and day-based learning cards stay strictly locked even alongside minute-based cards`() {
+        val now = 1_000_000L
+        val minuteLearning = CardEntity(
+            id = "m1",
+            deckId = "d",
+            front = "M",
+            back = "A",
+            status = CardStatus.LEARNING,
+            intervalDays = 5.0 / 1440.0,
+            dueAt = now + 300_000L
+        )
+        val dayLearning = CardEntity(
+            id = "dl1",
+            deckId = "d",
+            front = "DL",
+            back = "A",
+            status = CardStatus.LEARNING,
+            intervalDays = 1.0,
+            dueAt = now + 86_400_000L
+        )
+        val dayReview = CardEntity(
+            id = "rev4d",
+            deckId = "d",
+            front = "R",
+            back = "A",
+            status = CardStatus.REVIEW,
+            intervalDays = 4.0,
+            dueAt = now + 4L * 86_400_000L
+        )
+
+        assertTrue(DeckOrganizer.isMinuteBasedLearningCard(minuteLearning))
+        assertTrue(DeckOrganizer.isEarlyMinuteLearningCard(minuteLearning, now))
+        assertTrue(DeckOrganizer.isCardAvailableForRecall(minuteLearning, now))
+        assertFalse(DeckOrganizer.isCardDueForRecall(minuteLearning, now))
+
+        assertFalse(DeckOrganizer.isMinuteBasedLearningCard(dayLearning))
+        assertFalse(DeckOrganizer.isCardAvailableForRecall(dayLearning, now))
+        assertFalse(DeckOrganizer.isCardAvailableForRecall(dayReview, now))
+
+        val queue = DeckOrganizer.buildStudyQueue(listOf(minuteLearning, dayLearning, dayReview), nowMs = now)
+        assertEquals(listOf("m1"), queue.map { it.id })
+        assertEquals(now + 86_400_000L, DeckOrganizer.nextDueTimestamp(listOf(minuteLearning, dayLearning, dayReview), nowMs = now))
+    }
 }
+
 

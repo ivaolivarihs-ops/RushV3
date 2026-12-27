@@ -239,6 +239,9 @@ interface CardDao {
     @Query("UPDATE cards SET categoryId = :categoryId, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setCategory(id: String, categoryId: String?, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE cards SET categoryId = NULL, updatedAt = :updatedAt WHERE categoryId = :categoryId")
+    suspend fun clearCategoryFromCards(categoryId: String, updatedAt: Long = System.currentTimeMillis())
+
     @Query("UPDATE cards SET deletedAt = :deletedAt WHERE id = :id")
     suspend fun setDeletedAt(id: String, deletedAt: Long?)
 

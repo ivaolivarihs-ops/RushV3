@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -138,7 +139,8 @@ fun LearningHistoryScreen(
     onUpdateDeckCategoryAndHierarchy: ((String, String?, String?, String?, HierarchyLevel?, Map<HierarchyLevel, String>, String?, Boolean) -> Unit)? = null,
     onUncategorizeDeck: ((String) -> Unit)? = null,
     onSetDeckAsNormal: ((String) -> Unit)? = null,
-    onCreateCategoryForDeck: ((String, String) -> Unit)? = null
+    onCreateCategoryForDeck: ((String, String) -> Unit)? = null,
+    onDeleteCategory: ((CategoryEntity) -> Unit)? = null
 ) {
     LaunchedEffect(Unit) {
         onRequestRefreshDashboard()
@@ -734,6 +736,10 @@ fun LearningHistoryScreen(
                         )
                         onCreateCategoryWithLevel(name, parentId, lvl)
                     }
+                    editingHierarchyDeckId = null
+                },
+                onDeleteCategory = { cat ->
+                    onDeleteCategory?.invoke(cat)
                     editingHierarchyDeckId = null
                 },
                 onDismiss = { editingHierarchyDeckId = null }
@@ -3296,11 +3302,34 @@ internal fun DeckCategoryUnifiedDialog(
     onUncategorize: () -> Unit = {},
     onSetNormal: () -> Unit = {},
     onCreateCategory: (String) -> Unit = {},
+    onDeleteCategory: ((CategoryEntity) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val activeDecks = remember(allDecks) { allDecks.filter { it.deletedAt == null } }
+    val activeCategories = remember(categories) { categories.filter { it.deletedAt == null } }
+    val categoriesById = remember(activeCategories) { activeCategories.associateBy { it.id } }
+    val linkedCategories = remember(deck, categoriesById) {
+        val ids = LinkedHashSet<String>()
+        listOfNotNull(
+            deck.topicCategoryId,
+            deck.courseCategoryId,
+            deck.programCategoryId,
+            deck.categoryId
+        ).forEach { startId ->
+            var cursor: String? = startId
+            val visited = HashSet<String>()
+            while (cursor != null && visited.add(cursor)) {
+                val cat = categoriesById[cursor] ?: break
+                ids.add(cat.id)
+                cursor = cat.parentCategoryId
+            }
+        }
+        ids.mapNotNull { categoriesById[it] }
+    }
     var showCreateCategoryPrompt by remember(deck.id) { mutableStateOf(false) }
     var newCategoryName by remember(deck.id) { mutableStateOf("") }
+    var showDeleteCategoryPicker by remember(deck.id) { mutableStateOf(false) }
+    var deleteCategoryTarget by remember(deck.id) { mutableStateOf<CategoryEntity?>(null) }
 
     val assignedLevel = HierarchyCategorizer.getAssignedLevel(record)
     val isExcluded = HierarchyCategorizer.isExcludedFromCategorization(record)
@@ -3402,6 +3431,119 @@ internal fun DeckCategoryUnifiedDialog(
         return
     }
 
+    deleteCategoryTarget?.let { target ->
+        val affectedDeckCount = remember(activeDecks, target.id) {
+            activeDecks.count {
+                it.categoryId == target.id ||
+                    it.programCategoryId == target.id ||
+                    it.courseCategoryId == target.id ||
+                    it.topicCategoryId == target.id
+            }
+        }
+        val childCount = remember(activeCategories, target.id) {
+            activeCategories.count { it.parentCategoryId == target.id }
+        }
+        val parentLabel = target.parentCategoryId?.let { pid -> categoriesById[pid]?.name } ?: "top-level"
+        RushDialog(
+            onDismissRequest = { deleteCategoryTarget = null },
+            title = {
+                Text(
+                    text = "Delete Category?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Delete \"${target.name}\"?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "$affectedDeckCount associated deck(s) will be kept with their flashcards and review history intact.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (childCount > 0) {
+                        Text(
+                            text = "$childCount child category(ies) will NOT be deleted — they will be moved up to $parentLabel.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toDelete = target
+                        deleteCategoryTarget = null
+                        onDeleteCategory?.invoke(toDelete)
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCategoryTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+        return
+    }
+
+    if (showDeleteCategoryPicker) {
+        RushDialog(
+            onDismissRequest = { showDeleteCategoryPicker = false },
+            title = {
+                Text(
+                    text = "Select Category to Delete",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    linkedCategories.forEach { cat ->
+                        val lvlLabel = when (cat.level) {
+                            CategoryLevel.PROGRAM -> "Program"
+                            CategoryLevel.COURSE -> "Course"
+                            CategoryLevel.TOPIC -> "Topic"
+                            CategoryLevel.GENERAL -> "General"
+                        }
+                        val count = activeDecks.count {
+                            it.categoryId == cat.id ||
+                                it.programCategoryId == cat.id ||
+                                it.courseCategoryId == cat.id ||
+                                it.topicCategoryId == cat.id
+                        }
+                        CategoryActionRow(
+                            icon = Icons.Rounded.Delete,
+                            title = cat.name,
+                            subtitle = "$lvlLabel • $count deck(s)",
+                            tint = MaterialTheme.colorScheme.error,
+                            onClick = {
+                                showDeleteCategoryPicker = false
+                                deleteCategoryTarget = cat
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showDeleteCategoryPicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+        return
+    }
+
     RushDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -3491,6 +3633,27 @@ internal fun DeckCategoryUnifiedDialog(
                         onDismiss()
                     }
                 )
+                if (onDeleteCategory != null) {
+                    val canDelete = linkedCategories.isNotEmpty()
+                    CategoryActionRow(
+                        icon = Icons.Rounded.Delete,
+                        title = "Delete Category",
+                        subtitle = when {
+                            linkedCategories.size == 1 -> "Delete \"${linkedCategories.first().name}\" (keeps decks & cards)"
+                            linkedCategories.size > 1 -> "Choose a linked category to delete (keeps decks & cards)"
+                            else -> "No category assigned to this deck"
+                        },
+                        tint = if (canDelete) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        enabled = canDelete,
+                        onClick = {
+                            if (linkedCategories.size == 1) {
+                                deleteCategoryTarget = linkedCategories.first()
+                            } else if (linkedCategories.size > 1) {
+                                showDeleteCategoryPicker = true
+                            }
+                        }
+                    )
+                }
             }
         },
         confirmButton = {},
@@ -3507,6 +3670,7 @@ private fun CategoryActionRow(
     subtitle: String,
     tint: Color,
     selected: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Surface(
@@ -3519,7 +3683,7 @@ private fun CategoryActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

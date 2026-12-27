@@ -1915,23 +1915,95 @@ class RushRepository(
             val categoryDefByLowerName = packageResult.categoryMetadata.categories
                 .associateBy { it.name.trim().lowercase() }
 
-            suspend fun resolveOrCreateCategoryId(rawName: String?): String? {
+            fun resolveImportedLevel(rawLevel: String?, parentCategoryId: String?, catNameLower: String): CategoryLevel {
+                rawLevel?.trim()?.uppercase()?.let { lvlName ->
+                    runCatching { CategoryLevel.valueOf(lvlName) }.getOrNull()?.let { return it }
+                }
+                val parentCat = parentCategoryId?.let { pid -> existingCategories.firstOrNull { it.id == pid } }
+                if (parentCat != null) {
+                    return when (parentCat.level) {
+                        CategoryLevel.PROGRAM -> CategoryLevel.COURSE
+                        CategoryLevel.COURSE, CategoryLevel.TOPIC, CategoryLevel.GENERAL -> CategoryLevel.TOPIC
+                    }
+                }
+                val isReferencedAsParent = packageResult.categoryMetadata.categories.any {
+                    it.parentName?.trim()?.lowercase() == catNameLower
+                }
+                return if (isReferencedAsParent) CategoryLevel.PROGRAM else CategoryLevel.GENERAL
+            }
+
+            fun resolveChainCategoryIds(catId: String?): Triple<String?, String?, String?> {
+                var progId: String? = null
+                var courseId: String? = null
+                var topicId: String? = null
+                var cursorId = catId
+                val visited = HashSet<String>()
+                while (cursorId != null && visited.add(cursorId)) {
+                    val cat = existingCategories.firstOrNull { it.id == cursorId } ?: break
+                    when (cat.level) {
+                        CategoryLevel.PROGRAM -> if (progId == null) progId = cat.id
+                        CategoryLevel.COURSE -> if (courseId == null) courseId = cat.id
+                        CategoryLevel.TOPIC -> if (topicId == null) topicId = cat.id
+                        CategoryLevel.GENERAL -> Unit
+                    }
+                    cursorId = cat.parentCategoryId
+                }
+                return Triple(progId, courseId, topicId)
+            }
+
+            suspend fun resolveOrCreateCategoryId(rawName: String?, visiting: MutableSet<String> = mutableSetOf()): String? {
                 if (!includeCategorization) return null
                 val cleanName = rawName
                     ?.trim()
                     ?.takeIf { it.isNotBlank() && !it.equals("Uncategorized", ignoreCase = true) }
                     ?: return null
-                val existingCat = existingCategories.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
-                if (existingCat != null) return existingCat.id
+                val lower = cleanName.lowercase()
+                val def = categoryDefByLowerName[lower]
 
-                val def = categoryDefByLowerName[cleanName.lowercase()]
-                val parentId = def?.parentName?.let { pName ->
-                    if (!pName.equals(cleanName, ignoreCase = true)) resolveOrCreateCategoryId(pName) else null
+                if (!visiting.add(lower)) return null
+                val parentId = try {
+                    def?.parentName?.let { pName ->
+                        if (!pName.equals(cleanName, ignoreCase = true)) resolveOrCreateCategoryId(pName, visiting) else null
+                    }
+                } finally {
+                    visiting.remove(lower)
                 }
+
+                val inferredLevel = resolveImportedLevel(def?.level, parentId, lower)
+                val exactMatch = existingCategories.firstOrNull {
+                    it.parentCategoryId == parentId &&
+                        it.level == inferredLevel &&
+                        it.name.trim().equals(cleanName, ignoreCase = true)
+                }
+                if (exactMatch != null) return exactMatch.id
+
+                val fallbackMatch = existingCategories.firstOrNull {
+                    it.parentCategoryId == parentId &&
+                        it.name.trim().equals(cleanName, ignoreCase = true) &&
+                        (it.level == CategoryLevel.GENERAL || inferredLevel == CategoryLevel.GENERAL || def?.level == null)
+                } ?: existingCategories.firstOrNull {
+                    it.name.trim().equals(cleanName, ignoreCase = true) &&
+                        (parentId == null || it.parentCategoryId == null || it.parentCategoryId == parentId)
+                }
+                if (fallbackMatch != null) {
+                    if (fallbackMatch.level == CategoryLevel.GENERAL && inferredLevel != CategoryLevel.GENERAL) {
+                        val upgraded = fallbackMatch.copy(
+                            level = inferredLevel,
+                            parentCategoryId = fallbackMatch.parentCategoryId ?: parentId,
+                            updatedAt = now
+                        )
+                        categoryDao.upsert(upgraded)
+                        val idx = existingCategories.indexOfFirst { it.id == fallbackMatch.id }
+                        if (idx >= 0) existingCategories[idx] = upgraded
+                    }
+                    return fallbackMatch.id
+                }
+
                 val createdCat = CategoryEntity(
                     id = UUID.randomUUID().toString(),
                     name = cleanName,
-                    parentCategoryId = parentId,
+                    parentCategoryId = if (inferredLevel == CategoryLevel.PROGRAM) null else parentId,
+                    level = inferredLevel,
                     description = def?.description.orEmpty(),
                     colorHex = def?.colorHex?.takeIf { it.isNotBlank() } ?: "#7C4DFF",
                     sortOrder = existingCategories.size,
@@ -1945,7 +2017,11 @@ class RushRepository(
             }
 
             if (includeCategorization) {
-                packageResult.categoryMetadata.categories.forEach { def ->
+                // Create root categories before children so parent levels resolve deterministically
+                val sortedDefs = packageResult.categoryMetadata.categories.sortedBy {
+                    if (it.parentName.isNullOrBlank()) 0 else 1
+                }
+                sortedDefs.forEach { def ->
                     resolveOrCreateCategoryId(def.name)
                 }
             }
@@ -1982,9 +2058,17 @@ class RushRepository(
                         val matchingExisting = existingDecks.firstOrNull {
                             it.parentDeckId == currentParentId && it.title.equals(segTitle, ignoreCase = true)
                         }
+                        val (resolvedProgId, resolvedCourseId, resolvedTopicId) =
+                            if (includeCategorization && isLeaf) resolveChainCategoryIds(resolvedCategoryId) else Triple(null, null, null)
                         if (matchingExisting != null) {
                             val updatedLeaf = if (includeCategorization && isLeaf && matchingExisting.categoryId == null && resolvedCategoryId != null) {
-                                matchingExisting.copy(categoryId = resolvedCategoryId, updatedAt = now).also {
+                                matchingExisting.copy(
+                                    categoryId = resolvedCategoryId,
+                                    programCategoryId = matchingExisting.programCategoryId ?: resolvedProgId,
+                                    courseCategoryId = matchingExisting.courseCategoryId ?: resolvedCourseId,
+                                    topicCategoryId = matchingExisting.topicCategoryId ?: resolvedTopicId,
+                                    updatedAt = now
+                                ).also {
                                     deckDao.upsert(it)
                                 }
                             } else {
@@ -2000,6 +2084,9 @@ class RushRepository(
                                 title = segTitle,
                                 description = if (isLeaf) "Imported from Anki (.apkg)" else "Imported Anki Deck",
                                 categoryId = if (includeCategorization && isLeaf) resolvedCategoryId else null,
+                                programCategoryId = resolvedProgId,
+                                courseCategoryId = resolvedCourseId,
+                                topicCategoryId = resolvedTopicId,
                                 parentDeckId = currentParentId,
                                 isMainDeck = !isLeaf,
                                 sourceType = DeckSourceType.LOCAL,
@@ -3410,7 +3497,8 @@ class RushRepository(
                     applyCategoryMutationState(
                         targetCategory = action.beforeCategory,
                         removeCategoryId = action.afterCategory?.id,
-                        affectedDecks = action.beforeAffectedDecks
+                        affectedDecks = action.beforeAffectedDecks,
+                        childCategories = action.beforeChildCategories
                     )
                 }
             }
@@ -3500,7 +3588,8 @@ class RushRepository(
                     applyCategoryMutationState(
                         targetCategory = action.afterCategory,
                         removeCategoryId = action.beforeCategory?.id,
-                        affectedDecks = action.afterAffectedDecks
+                        affectedDecks = action.afterAffectedDecks,
+                        childCategories = action.afterChildCategories
                     )
                 }
             }
@@ -3656,20 +3745,36 @@ class RushRepository(
     private suspend fun applyCategoryMutationState(
         targetCategory: CategoryEntity?,
         removeCategoryId: String?,
-        affectedDecks: List<DeckEntity>
+        affectedDecks: List<DeckEntity>,
+        childCategories: List<CategoryEntity> = emptyList()
     ) {
+        val now = System.currentTimeMillis()
         if (targetCategory != null) {
             val validParentCat = targetCategory.parentCategoryId?.takeIf { categoryDao.getById(it) != null }
             val sanitizedCat = targetCategory.copy(parentCategoryId = validParentCat)
             categoryDao.insertIgnore(listOf(sanitizedCat))
             categoryDao.updateAll(listOf(sanitizedCat))
         } else if (removeCategoryId != null) {
-            val now = System.currentTimeMillis()
+            val removed = categoryDao.getById(removeCategoryId)
+            categoryDao.reparentChildren(removeCategoryId, removed?.parentCategoryId, now)
             deckDao.clearCategoryFromDecks(removeCategoryId, now)
             deckDao.clearProgramCategoryFromDecks(removeCategoryId, now)
             deckDao.clearCourseCategoryFromDecks(removeCategoryId, now)
             deckDao.clearTopicCategoryFromDecks(removeCategoryId, now)
+            cardDao.clearCategoryFromCards(removeCategoryId, now)
             categoryDao.permanentlyDelete(removeCategoryId)
+        }
+        if (childCategories.isNotEmpty()) {
+            val existingCatIds = categoryDao.getAllIncludingDeletedOnce().map { it.id }.toSet()
+            val sanitizedChildren = childCategories
+                .filter { it.id in existingCatIds }
+                .map { child ->
+                    val validParent = child.parentCategoryId?.takeIf { it in existingCatIds && it != child.id }
+                    child.copy(parentCategoryId = validParent)
+                }
+            if (sanitizedChildren.isNotEmpty()) {
+                categoryDao.updateAll(sanitizedChildren)
+            }
         }
         if (affectedDecks.isNotEmpty()) {
             val existingDeckIds = deckDao.getByIds(affectedDecks.map { it.id }.distinct())
@@ -3766,17 +3871,31 @@ class RushRepository(
         val action = db.withTransaction {
             val beforeCategory = categoryDao.getById(categoryId) ?: return@withTransaction null
             if (beforeCategory.deletedAt != null) return@withTransaction null
-            val beforeAffectedDecks = deckDao.getAllOnce().filter {
+            val allActiveDecks = deckDao.getAllOnce()
+            val beforeAffectedDecks = allActiveDecks.filter {
                 it.categoryId == categoryId ||
                     it.programCategoryId == categoryId ||
                     it.courseCategoryId == categoryId ||
                     it.topicCategoryId == categoryId
             }
+            val beforeChildCategories = categoryDao.getChildrenOnce(categoryId)
+            val promotedParentId = beforeCategory.parentCategoryId
+                ?.takeIf { it != categoryId && categoryDao.getById(it)?.deletedAt == null }
+            val afterChildCategories = beforeChildCategories.map {
+                it.copy(parentCategoryId = promotedParentId, updatedAt = now)
+            }
+
+            // Reparent direct children first so no child category is orphaned or silently deleted.
+            if (beforeChildCategories.isNotEmpty()) {
+                categoryDao.reparentChildren(categoryId, promotedParentId, now)
+            }
             deckDao.clearCategoryFromDecks(categoryId, now)
             deckDao.clearProgramCategoryFromDecks(categoryId, now)
             deckDao.clearCourseCategoryFromDecks(categoryId, now)
             deckDao.clearTopicCategoryFromDecks(categoryId, now)
+            cardDao.clearCategoryFromCards(categoryId, now)
             categoryDao.setDeletedAt(categoryId, now)
+
             val afterCategory = beforeCategory.copy(deletedAt = now, updatedAt = now)
             val afterAffectedDecks = beforeAffectedDecks.map { d ->
                 val nextProg = d.programCategoryId?.takeIf { it != categoryId }
@@ -3792,12 +3911,49 @@ class RushRepository(
                     updatedAt = now
                 )
             }
+
+            // Prevent auto-sync from resurrecting the deleted category for decks left without any category.
+            val clearedDeckIds = afterAffectedDecks
+                .filter {
+                    it.categoryId == null &&
+                        it.programCategoryId == null &&
+                        it.courseCategoryId == null &&
+                        it.topicCategoryId == null
+                }
+                .map { it.id }
+                .toSet()
+            val storedMeta = HierarchyCategorizer.decodeMetadata(
+                settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+            )
+            val updatedDecksById = afterAffectedDecks.associateBy { it.id }
+            val currentDecksSnapshot = allActiveDecks.map { updatedDecksById[it.id] ?: it }
+            val metaAfterUncat = if (clearedDeckIds.isNotEmpty()) {
+                HierarchyCategorizer.markDecksUncategorized(storedMeta, clearedDeckIds, currentDecksSnapshot, now)
+            } else {
+                storedMeta
+            }
+            val reconciledMeta = HierarchyCategorizer.reconcileMetadata(
+                decks = currentDecksSnapshot,
+                cards = emptyList(),
+                categories = categoryDao.getAllOnce(),
+                existing = metaAfterUncat,
+                now = now
+            )
+            settingsDao.set(
+                AppSettingsEntity(
+                    HierarchyCategorizer.SETTINGS_METADATA_KEY,
+                    HierarchyCategorizer.encodeMetadata(reconciledMeta)
+                )
+            )
+
             UndoableAction.CategoryMutation(
                 description = "Delete category '${beforeCategory.name}'",
                 beforeCategory = beforeCategory,
                 afterCategory = afterCategory,
                 beforeAffectedDecks = beforeAffectedDecks,
-                afterAffectedDecks = afterAffectedDecks
+                afterAffectedDecks = afterAffectedDecks,
+                beforeChildCategories = beforeChildCategories,
+                afterChildCategories = afterChildCategories
             )
         }
         if (action != null) notifyMutated()
@@ -3810,11 +3966,46 @@ class RushRepository(
     suspend fun permanentlyDeleteCategory(categoryId: String) {
         val now = System.currentTimeMillis()
         db.withTransaction {
+            val target = categoryDao.getById(categoryId)
+            val promotedParentId = target?.parentCategoryId
+                ?.takeIf { it != categoryId && categoryDao.getById(it)?.deletedAt == null }
+            categoryDao.reparentChildren(categoryId, promotedParentId, now)
+            val allActiveDecks = deckDao.getAllOnce()
+            val clearedDeckIds = allActiveDecks
+                .filter {
+                    it.categoryId == categoryId ||
+                        it.programCategoryId == categoryId ||
+                        it.courseCategoryId == categoryId ||
+                        it.topicCategoryId == categoryId
+                }
+                .filter { d ->
+                    val nextProg = d.programCategoryId?.takeIf { it != categoryId }
+                    val nextCourse = d.courseCategoryId?.takeIf { it != categoryId }
+                    val nextTopic = d.topicCategoryId?.takeIf { it != categoryId }
+                    val nextCat = d.categoryId?.takeIf { it != categoryId }
+                    nextProg == null && nextCourse == null && nextTopic == null && nextCat == null
+                }
+                .map { it.id }
+                .toSet()
             deckDao.clearCategoryFromDecks(categoryId, now)
             deckDao.clearProgramCategoryFromDecks(categoryId, now)
             deckDao.clearCourseCategoryFromDecks(categoryId, now)
             deckDao.clearTopicCategoryFromDecks(categoryId, now)
+            cardDao.clearCategoryFromCards(categoryId, now)
             categoryDao.permanentlyDelete(categoryId)
+            if (clearedDeckIds.isNotEmpty()) {
+                val decksNow = deckDao.getAllOnce()
+                val storedMeta = HierarchyCategorizer.decodeMetadata(
+                    settingsDao.getValue(HierarchyCategorizer.SETTINGS_METADATA_KEY)
+                )
+                val updatedMeta = HierarchyCategorizer.markDecksUncategorized(storedMeta, clearedDeckIds, decksNow, now)
+                settingsDao.set(
+                    AppSettingsEntity(
+                        HierarchyCategorizer.SETTINGS_METADATA_KEY,
+                        HierarchyCategorizer.encodeMetadata(updatedMeta)
+                    )
+                )
+            }
         }
         notifyMutated()
     }
@@ -4327,14 +4518,27 @@ class RushRepository(
             }
 
             val activeMatchByName = activeByParentLevelAndName[key]
+                ?: activeById.values.firstOrNull { candidate ->
+                    candidate.parentCategoryId == resolvedParentId &&
+                        candidate.name.trim().equals(cleanName, ignoreCase = true) &&
+                        (candidate.level == CategoryLevel.GENERAL || cat.level == CategoryLevel.GENERAL)
+                }
             if (activeMatchByName != null) {
                 idRemap[cat.id] = activeMatchByName.id
-                if (cat.isPinned && !activeMatchByName.isPinned) {
-                    val pinnedCopy = activeMatchByName.copy(isPinned = true, updatedAt = maxOf(cat.updatedAt, now))
-                    categoryDao.upsert(pinnedCopy)
-                    activeById[pinnedCopy.id] = pinnedCopy
-                    allById[pinnedCopy.id] = pinnedCopy
-                    activeByParentLevelAndName[key] = pinnedCopy
+                val shouldUpgradeLevel = activeMatchByName.level == CategoryLevel.GENERAL && cat.level != CategoryLevel.GENERAL
+                val shouldPin = cat.isPinned && !activeMatchByName.isPinned
+                if (shouldUpgradeLevel || shouldPin) {
+                    val upgraded = activeMatchByName.copy(
+                        level = if (shouldUpgradeLevel) cat.level else activeMatchByName.level,
+                        isPinned = activeMatchByName.isPinned || cat.isPinned,
+                        updatedAt = maxOf(cat.updatedAt, now)
+                    )
+                    categoryDao.upsert(upgraded)
+                    activeById[upgraded.id] = upgraded
+                    allById[upgraded.id] = upgraded
+                    activeByParentLevelAndName[
+                        Triple(upgraded.parentCategoryId, upgraded.level, upgraded.name.trim().lowercase())
+                    ] = upgraded
                 }
                 continue
             }

@@ -416,5 +416,45 @@ class DeckNotesAndApkgTest {
         assertTrue(!preview.contains("https://heart.org"))
         assertTrue(!preview.contains("**"))
     }
+
+    @Test
+    fun `apkg category definitions preserve optional level and deduplicate by parent level and name`() {
+        val defs = listOf(
+            com.rush.flashcards.data.export.ApkgCategoryDefinition(
+                name = "Cardiology",
+                colorHex = "#7C4DFF",
+                parentName = "Medicine",
+                level = "COURSE"
+            ),
+            com.rush.flashcards.data.export.ApkgCategoryDefinition(
+                name = "Cardiology",
+                colorHex = "#7C4DFF",
+                parentName = "Medicine",
+                level = "COURSE"
+            ),
+            com.rush.flashcards.data.export.ApkgCategoryDefinition(
+                name = "Cardiology",
+                colorHex = "#00BCD4",
+                parentName = "Nursing",
+                level = "COURSE"
+            )
+        )
+        val deduped = defs.distinctBy { Triple(it.parentName, it.level, it.name) }
+        assertEquals(2, deduped.size)
+        assertEquals("COURSE", deduped[0].level)
+        assertEquals("Medicine", deduped[0].parentName)
+        assertEquals("Nursing", deduped[1].parentName)
+
+        val encoded = com.rush.flashcards.domain.util.RushJson.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(com.rush.flashcards.data.export.ApkgCategoryDefinition.serializer()),
+            deduped
+        )
+        val decoded = com.rush.flashcards.domain.util.RushJson.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(com.rush.flashcards.data.export.ApkgCategoryDefinition.serializer()),
+            encoded
+        )
+        assertEquals(deduped, decoded)
+    }
 }
+
 

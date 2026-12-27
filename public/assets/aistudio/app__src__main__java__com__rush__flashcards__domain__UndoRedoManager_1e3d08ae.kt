@@ -125,7 +125,9 @@ sealed interface UndoableAction {
         val beforeCategory: CategoryEntity?,
         val afterCategory: CategoryEntity?,
         val beforeAffectedDecks: List<DeckEntity> = emptyList(),
-        val afterAffectedDecks: List<DeckEntity> = emptyList()
+        val afterAffectedDecks: List<DeckEntity> = emptyList(),
+        val beforeChildCategories: List<CategoryEntity> = emptyList(),
+        val afterChildCategories: List<CategoryEntity> = emptyList()
     ) : UndoableAction
 }
 

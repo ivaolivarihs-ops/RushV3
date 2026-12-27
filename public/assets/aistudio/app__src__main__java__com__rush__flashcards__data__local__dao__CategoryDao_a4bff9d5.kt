@@ -76,6 +76,12 @@ interface CategoryDao {
     @Query("UPDATE categories SET deletedAt = :deletedAt WHERE id = :id")
     suspend fun setDeletedAt(id: String, deletedAt: Long?)
 
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND parentCategoryId = :parentId ORDER BY sortOrder ASC, name ASC")
+    suspend fun getChildrenOnce(parentId: String): List<CategoryEntity>
+
+    @Query("UPDATE categories SET parentCategoryId = :newParentId, updatedAt = :updatedAt WHERE parentCategoryId = :oldParentId")
+    suspend fun reparentChildren(oldParentId: String, newParentId: String?, updatedAt: Long = System.currentTimeMillis())
+
     @Query("DELETE FROM categories WHERE id = :id")
     suspend fun permanentlyDelete(id: String)
 

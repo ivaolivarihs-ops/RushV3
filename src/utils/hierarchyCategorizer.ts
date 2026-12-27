@@ -763,6 +763,129 @@ export function markDecksUncategorized(
   };
 }
 
+export interface CategoryDeletionResult {
+  nextCollection: RushCollection;
+  deletedCategory: CategoryEntity | null;
+  affectedDeckCount: number;
+  reparentedChildCount: number;
+}
+
+/**
+ * Safely deletes any category (manual, auto-detected, or imported) without deleting decks,
+ * flashcards, review history, or child categories. Direct child categories are promoted to
+ * the deleted category's parent (or top-level) to eliminate orphaned references, and decks
+ * left with no remaining category are marked UNCATEGORIZED so auto-sync never resurrects it.
+ */
+export function deleteCategorySafely(
+  collection: RushCollection,
+  categoryId: string,
+  nowMs = Date.now(),
+): CategoryDeletionResult {
+  const target = collection.categories.find((c) => c.id === categoryId && !c.deletedAt) ?? null;
+  if (!target) {
+    return {
+      nextCollection: collection,
+      deletedCategory: null,
+      affectedDeckCount: 0,
+      reparentedChildCount: 0,
+    };
+  }
+
+  const activeCategoriesById = new Map(
+    collection.categories.filter((c) => !c.deletedAt).map((c) => [c.id, c]),
+  );
+  const promotedParentId =
+    target.parentCategoryId &&
+    target.parentCategoryId !== categoryId &&
+    activeCategoriesById.has(target.parentCategoryId)
+      ? target.parentCategoryId
+      : null;
+
+  let reparentedChildCount = 0;
+  const nextCategories = collection.categories.map((cat) => {
+    if (cat.id === categoryId) {
+      return { ...cat, deletedAt: nowMs, updatedAt: nowMs };
+    }
+    if (!cat.deletedAt && cat.parentCategoryId === categoryId) {
+      reparentedChildCount++;
+      return { ...cat, parentCategoryId: promotedParentId, updatedAt: nowMs };
+    }
+    return cat;
+  });
+
+  const remainingMap = new Map(
+    nextCategories.filter((c) => !c.deletedAt).map((c) => [c.id, c]),
+  );
+
+  let affectedDeckCount = 0;
+  const clearedDeckIds: string[] = [];
+  const nextDecks = collection.decks.map((d) => {
+    if (d.deletedAt) return d;
+    const isAffected =
+      d.categoryId === categoryId ||
+      d.programCategoryId === categoryId ||
+      d.courseCategoryId === categoryId ||
+      d.topicCategoryId === categoryId;
+    if (!isAffected) return d;
+    affectedDeckCount++;
+    const cleared = {
+      categoryId: d.categoryId === categoryId ? null : d.categoryId,
+      programCategoryId: d.programCategoryId === categoryId ? null : (d.programCategoryId ?? null),
+      courseCategoryId: d.courseCategoryId === categoryId ? null : (d.courseCategoryId ?? null),
+      topicCategoryId: d.topicCategoryId === categoryId ? null : (d.topicCategoryId ?? null),
+    };
+    const resolved = resolveDeckCategorizationIds(cleared, remainingMap);
+    if (
+      !resolved.categoryId &&
+      !resolved.programCategoryId &&
+      !resolved.courseCategoryId &&
+      !resolved.topicCategoryId
+    ) {
+      clearedDeckIds.push(d.id);
+    }
+    return {
+      ...d,
+      categoryId: resolved.categoryId,
+      programCategoryId: resolved.programCategoryId,
+      courseCategoryId: resolved.courseCategoryId,
+      topicCategoryId: resolved.topicCategoryId,
+      updatedAt: nowMs,
+    };
+  });
+
+  const nextCards = collection.cards.map((c) =>
+    c.categoryId === categoryId ? { ...c, categoryId: null, updatedAt: nowMs } : c,
+  );
+
+  const baseMeta =
+    clearedDeckIds.length > 0
+      ? markDecksUncategorized(collection.categorizationMetadata, clearedDeckIds, nextDecks, nowMs)
+      : collection.categorizationMetadata;
+
+  const nextMetadata = reconcileCategorizationMetadata(
+    {
+      decks: nextDecks,
+      cards: nextCards,
+      categories: nextCategories,
+      categorizationMetadata: baseMeta,
+    },
+    { nowMs },
+  );
+
+  return {
+    nextCollection: {
+      ...collection,
+      categories: nextCategories,
+      decks: nextDecks,
+      cards: nextCards,
+      categorizationMetadata: nextMetadata,
+    },
+    deletedCategory: target,
+    affectedDeckCount,
+    reparentedChildCount,
+  };
+}
+
 export function inferCategoryTargetForDeck(
   deckId: string,
   decks: readonly DeckEntity[],
