@@ -340,8 +340,10 @@ test('minute-based learning/relearning cards stay accessible before countdown fi
   assert.equal(isCardAvailableForRecall(rev1d, NOW), false);
   assert.equal(isCardAvailableForRecall(dayLearning, NOW), false);
 
-  const queue = buildRecallStudyQueue([rev4d, r10m, fresh, dayLearning, l5m, dueNow, rev1d, l1m], NOW);
-  assert.deepEqual(queue.map((c) => c.id), ['due', 'l1m', 'l5m', 'r10m', 'new']);
+  // Immediate queue only includes due + NEW cards; future 1m/5m/10m cards never display prematurely
+  const allCards = [rev4d, r10m, fresh, dayLearning, l5m, dueNow, rev1d, l1m];
+  const queue = buildRecallStudyQueue(allCards, NOW);
+  assert.deepEqual(queue.map((c) => c.id), ['due', 'new']);
 
   // Scheduling data remains unmodified
   assert.equal(l1m.dueAt, NOW + 60_000);

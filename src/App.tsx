@@ -43,6 +43,7 @@ import {
   resolveDeckCategorizationIds,
   wouldCreateDeckCycle,
 } from './utils/deckOrganizer';
+import { scheduleRecallCard } from './utils/recallScheduler';
 import {
   confirmDeckCategorization,
   deleteCategoriesBatchSafely,
@@ -821,23 +822,11 @@ export default function App() {
 
   const handleRateCard = (cardId: string, rating: ReviewRating, reviewType: ReviewType = 'SCHEDULED') => {
     const now = Date.now();
-    const day = 86_400_000;
-    const mult = rating === 'AGAIN' ? 0.01 : rating === 'HARD' ? 1 : rating === 'GOOD' ? 4 : 9;
     commit((prev) => {
       const target = prev.cards.find((c) => c.id === cardId);
       if (!target) return prev;
-      const nextCard: CardEntity = {
-        ...target,
-        status: rating === 'AGAIN' ? 'RELEARNING' : 'REVIEW',
-        intervalDays: mult,
-        previousIntervalDays: target.intervalDays,
-        reviewCount: target.reviewCount + 1,
-        correctCount: target.correctCount + (rating === 'AGAIN' ? 0 : 1),
-        lapses: target.lapses + (rating === 'AGAIN' ? 1 : 0),
-        lastReviewedAt: now,
-        dueAt: now + mult * day,
-        updatedAt: now,
-      };
+      const outcome = scheduleRecallCard(target, rating, now);
+      const nextCard: CardEntity = outcome.updatedCard;
       return {
         ...prev,
         cards: prev.cards.map((c) => (c.id === cardId ? nextCard : c)),
@@ -850,10 +839,10 @@ export default function App() {
             deckId: target.deckId,
             rating,
             previousIntervalDays: target.intervalDays,
-            newIntervalDays: mult,
-            dueAt: now + mult * day,
-            difficultyAfter: target.difficulty,
-            stabilityAfter: Math.max(target.stability, mult),
+            newIntervalDays: outcome.intervalDays,
+            dueAt: outcome.dueAt,
+            difficultyAfter: nextCard.difficulty,
+            stabilityAfter: nextCard.stability,
             reviewedAt: now,
             sessionId: 'web-session',
             durationMs: 2500,

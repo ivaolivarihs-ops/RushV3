@@ -151,8 +151,12 @@ object DeckOrganizer {
             card.intervalDays < 1.0
     }
 
-    fun isEarlyMinuteLearningCard(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
+    fun isPendingMinuteLearningCard(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
         return isMinuteBasedLearningCard(card) && card.dueAt != null && card.dueAt > nowMs
+    }
+
+    fun isEarlyMinuteLearningCard(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
+        return isPendingMinuteLearningCard(card, nowMs)
     }
 
     fun isCardDueForRecall(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -163,6 +167,30 @@ object DeckOrganizer {
     fun isCardAvailableForRecall(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
         return isCardDueForRecall(card, nowMs) || isMinuteBasedLearningCard(card)
     }
+
+    /**
+     * Collects future minute-based learning/relearning cards (`dueAt > nowMs`) that belong to
+     * an active continuous Recall session and must wait until their actual `dueAt` timestamp.
+     */
+    fun collectPendingMinuteCards(
+        cards: List<CardEntity>,
+        nowMs: Long = System.currentTimeMillis(),
+        cardFilter: StudyCardFilter? = null
+    ): List<CardEntity> {
+        val seen = HashSet<String>()
+        return filterCardsByStudyType(cards, cardFilter)
+            .asSequence()
+            .filter { isPendingMinuteLearningCard(it, nowMs) }
+            .sortedWith(compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id }))
+            .filter { seen.add(it.id) }
+            .toList()
+    }
+
+    data class RecallSessionSeed(
+        val immediateQueue: List<CardEntity>,
+        val pendingMinuteCards: List<CardEntity>,
+        val nextDayDueAtMs: Long?
+    )
 
     /**
      * Returns the earliest future due timestamp among strictly locked day-based cards.
@@ -235,8 +263,9 @@ object DeckOrganizer {
             }
         }
 
-        dueMinute.sortBy { it.dueAt ?: Long.MAX_VALUE }
-        upcomingMinute.sortBy { it.dueAt ?: Long.MAX_VALUE }
+        val dueComparator = compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id })
+        dueMinute.sortWith(dueComparator)
+        upcomingMinute.sortWith(dueComparator)
 
         return RecallSessionStatus(
             dueMinuteCards = dueMinute,
@@ -261,7 +290,7 @@ object DeckOrganizer {
             .filter { isMinuteBasedLearningCard(it) }
             .filter { it.dueAt != null && it.dueAt <= nowMs }
             .filter { it.id !in queuedUnreviewedCardIds }
-            .sortedBy { it.dueAt ?: Long.MAX_VALUE }
+            .sortedWith(compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id }))
             .filter { seen.add(it.id) }
             .toList()
     }
@@ -272,13 +301,12 @@ object DeckOrganizer {
         cardFilter: StudyCardFilter? = null
     ): List<CardEntity> {
         val typed = filterCardsByStudyType(cards, cardFilter)
-        val due = typed.filter { it.dueAt != null && it.dueAt <= nowMs }.sortedBy { it.dueAt }
-        val earlyMinuteLearning = typed
-            .filter { isEarlyMinuteLearningCard(it, nowMs) }
-            .sortedBy { it.dueAt }
+        val due = typed
+            .filter { it.dueAt != null && it.dueAt <= nowMs }
+            .sortedWith(compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id }))
         val newCards = typed.filter { it.status == CardStatus.NEW && it.dueAt == null }
         val seen = HashSet<String>()
-        return (due + earlyMinuteLearning + newCards).filter { seen.add(it.id) }
+        return (due + newCards).filter { seen.add(it.id) }
     }
 
     /**
@@ -388,17 +416,12 @@ object DeckOrganizer {
             .filter { it.isNotEmpty() }
             .map { subCards ->
                 val dueAndNew = filterCardsByStudyType(subCards, cardFilter)
-                    .filter { isCardAvailableForRecall(it, nowMs) }
+                    .filter { isCardDueForRecall(it, nowMs) }
                     .sortedWith(
                         compareBy<CardEntity>(
-                            {
-                                when {
-                                    it.dueAt != null && it.dueAt <= nowMs -> 0
-                                    isEarlyMinuteLearningCard(it, nowMs) -> 1
-                                    else -> 2
-                                }
-                            },
-                            { it.dueAt ?: Long.MAX_VALUE }
+                            { if (it.dueAt != null && it.dueAt <= nowMs) 0 else 1 },
+                            { it.dueAt ?: Long.MAX_VALUE },
+                            { it.id }
                         )
                     )
                 ArrayDeque(dueAndNew)

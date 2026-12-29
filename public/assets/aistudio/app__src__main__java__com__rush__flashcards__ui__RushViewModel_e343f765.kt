@@ -995,6 +995,37 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun loadRecallSessionSeed(
+        mainDeckId: String,
+        cardFilter: StudyCardFilter? = null
+    ): DeckOrganizer.RecallSessionSeed {
+        return withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
+            val allCards = cardsBySub.values.flatten()
+            val immediateQueue = DeckOrganizer.buildCombinedMainDeckQueue(
+                cardsBySub,
+                nowMs = now,
+                cardFilter = cardFilter
+            )
+            val pendingMinuteCards = DeckOrganizer.collectPendingMinuteCards(
+                cards = allCards,
+                nowMs = now,
+                cardFilter = cardFilter
+            )
+            val nextDayDueAtMs = DeckOrganizer.nextDueTimestamp(
+                cards = allCards,
+                nowMs = now,
+                cardFilter = cardFilter
+            )
+            DeckOrganizer.RecallSessionSeed(
+                immediateQueue = immediateQueue,
+                pendingMinuteCards = pendingMinuteCards,
+                nextDayDueAtMs = nextDayDueAtMs
+            )
+        }
+    }
+
     fun moveCardsToDeck(cardIds: List<String>, targetDeckId: String) {
         if (cardIds.isEmpty() || _isExecutingMove.value) return
         viewModelScope.launch {

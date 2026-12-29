@@ -200,9 +200,9 @@ export function completionPercent(totalCards: number, knownCards: number): numbe
 }
 
 /**
- * Short minute-based learning/relearning steps (intervalDays < 1.0) remain accessible
- * before their countdown finishes. Day-based intervals (REVIEW or intervalDays >= 1.0)
- * remain strictly enforced by dueAt.
+ * Identifies minute-based learning/relearning steps (`intervalDays < 1.0`) strictly from
+ * scheduling state rather than display labels. Day-based intervals (`REVIEW` or
+ * `intervalDays >= 1.0`) remain strictly excluded from in-session waiting.
  */
 export function isMinuteBasedLearningCard(card: Pick<CardEntity, 'status' | 'intervalDays'>): boolean {
   return (
@@ -211,12 +211,15 @@ export function isMinuteBasedLearningCard(card: Pick<CardEntity, 'status' | 'int
   );
 }
 
-export function isEarlyMinuteLearningCard(
+export function isPendingMinuteLearningCard(
   card: Pick<CardEntity, 'status' | 'intervalDays' | 'dueAt'>,
   nowMs = Date.now(),
 ): boolean {
   return isMinuteBasedLearningCard(card) && card.dueAt !== null && card.dueAt > nowMs;
 }
+
+/** @deprecated Alias preserved for compatibility; prefer isPendingMinuteLearningCard */
+export const isEarlyMinuteLearningCard = isPendingMinuteLearningCard;
 
 export function isCardDueForRecall(
   card: Pick<CardEntity, 'status' | 'dueAt'>,
@@ -228,6 +231,10 @@ export function isCardDueForRecall(
   );
 }
 
+/**
+ * Returns true if a card participates in an active Recall session—either immediately
+ * due/new OR a pending minute-based learning/relearning step that will auto-continue when due.
+ */
 export function isCardAvailableForRecall(
   card: Pick<CardEntity, 'status' | 'intervalDays' | 'dueAt'>,
   nowMs = Date.now(),
@@ -237,7 +244,7 @@ export function isCardAvailableForRecall(
 
 /**
  * Earliest future dueAt strictly among day-based locked cards (excludes minute-based
- * learning/relearning cards so they never lock out study sessions).
+ * learning/relearning cards so they never trigger a day-based completion lock).
  */
 export function nextDueTimestamp(
   cards: readonly Pick<CardEntity, 'status' | 'intervalDays' | 'dueAt'>[],
@@ -295,8 +302,8 @@ export function computeRecallSessionStatus<T extends CardEntity>(
     }
   }
 
-  dueMinuteCards.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
-  upcomingMinuteCards.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
+  dueMinuteCards.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
+  upcomingMinuteCards.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
 
   return {
     dueMinuteCards,
@@ -308,8 +315,29 @@ export function computeRecallSessionStatus<T extends CardEntity>(
 }
 
 /**
- * Selects minute-based learning/relearning cards that are now due and are not
- * already queued unreviewed in the current session, preventing duplicate appearances.
+ * Collects minute-based learning/relearning cards whose scheduled dueAt is still
+ * in the future, ordered chronologically by dueAt, for automatic in-session waiting.
+ */
+export function collectPendingMinuteCards<T extends CardEntity>(
+  cards: readonly T[],
+  nowMs = Date.now(),
+): T[] {
+  const seen = new Set<string>();
+  const pending: T[] = [];
+  for (const card of cards) {
+    if (!isPendingMinuteLearningCard(card, nowMs)) continue;
+    if (seen.has(card.id)) continue;
+    seen.add(card.id);
+    pending.push(card);
+  }
+  pending.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
+  return pending;
+}
+
+/**
+ * Selects minute-based learning/relearning cards that are now due (`dueAt <= nowMs`)
+ * and are not already queued unreviewed in the current session, preventing duplicates
+ * and ensuring cards never display before their actual due timestamp.
  */
 export function collectNewlyDueMinuteCards<T extends CardEntity>(
   pendingMinuteCards: Iterable<T>,
@@ -325,24 +353,27 @@ export function collectNewlyDueMinuteCards<T extends CardEntity>(
     seen.add(card.id);
     due.push(card);
   }
-  due.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
+  due.sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
   return due;
 }
 
+/**
+ * Builds the immediate Recall study queue strictly from cards that are eligible NOW:
+ * due cards (`dueAt <= nowMs`) ordered by `dueAt`, followed by fresh `NEW` cards.
+ * Cards with `dueAt > nowMs` (whether minute-based or day-based) are NEVER displayed
+ * prematurely; pending minute-based cards wait automatically and promote at `dueAt`.
+ */
 export function buildRecallStudyQueue<T extends CardEntity>(
   cards: readonly T[],
   nowMs = Date.now(),
 ): T[] {
   const due = cards
     .filter((c) => c.dueAt !== null && c.dueAt <= nowMs)
-    .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
-  const earlyMinute = cards
-    .filter((c) => isEarlyMinuteLearningCard(c, nowMs))
-    .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0));
+    .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
   const fresh = cards.filter((c) => c.status === 'NEW' && c.dueAt === null);
   const seen = new Set<string>();
   const result: T[] = [];
-  for (const card of [...due, ...earlyMinute, ...fresh]) {
+  for (const card of [...due, ...fresh]) {
     if (!seen.has(card.id)) {
       seen.add(card.id);
       result.push(card);

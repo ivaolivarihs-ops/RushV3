@@ -92,6 +92,7 @@ fun ReviewerScreen(
     cards: List<CardEntity>,
     mode: StudyMode = StudyMode.RECALL,
     nextDueAtMs: Long? = null,
+    initialPendingMinuteCards: List<CardEntity> = emptyList(),
     onRefreshDue: () -> Unit = {},
     imagesByCard: Map<String, List<CardImageEntity>>,
     imageFileProvider: (String) -> File?,
@@ -155,10 +156,13 @@ fun ReviewerScreen(
         return
     }
 
-    // Key the session by ordered card IDs and mode so Room emitting updated FSRS fields
-    // on an existing card never resets index or wipes revealed answers/ratings mid-session.
-    val queueIdentityKey = remember(cards, mode) {
-        "${mode.name}:" + cards.joinToString("|") { it.id }
+    // Key the session by ordered card IDs, initial pending minute cards, and mode so Room emitting
+    // updated FSRS fields on an existing card never resets index or wipes revealed answers mid-session.
+    val queueIdentityKey = remember(cards, initialPendingMinuteCards, mode) {
+        "${mode.name}:" +
+            cards.joinToString("|") { it.id } +
+            "::" +
+            initialPendingMinuteCards.joinToString("|") { it.id }
     }
     val sessionId = remember(queueIdentityKey) { UUID.randomUUID().toString() }
     var activeQueue by remember(queueIdentityKey) { mutableStateOf(ClozeParser.expandCardsForStudy(cards)) }
@@ -169,22 +173,28 @@ fun ReviewerScreen(
     val promptStates = remember(sessionId) { mutableStateMapOf<String, RecallPromptState>() }
     val latestHistoryIdByPrompt = remember(sessionId) { mutableStateMapOf<String, String>() }
     val practicedCardIds = remember(sessionId) { mutableStateMapOf<String, Boolean>() }
-    // Track cards rated into minute-based learning/relearning steps vs future day-based reviews
-    // directly from ReviewAction.updatedCardState so zero Room polling is needed.
-    val pendingMinuteCards = remember(sessionId) { mutableStateMapOf<String, CardEntity>() }
+    // Track cards in minute-based learning/relearning steps vs future day-based reviews directly
+    // from initial session seed + authoritative ReviewAction.updatedCardState (zero Room polling).
+    val pendingMinuteCards = remember(sessionId) {
+        mutableStateMapOf<String, CardEntity>().apply {
+            if (mode == StudyMode.RECALL) {
+                initialPendingMinuteCards
+                    .filter { DeckOrganizer.isMinuteBasedLearningCard(it) && it.dueAt != null }
+                    .forEach { put(it.id, it) }
+            }
+        }
+    }
     val sessionDayLockedDueByCard = remember(sessionId) { mutableStateMapOf<String, Long>() }
     var pendingRatingSaves by remember(sessionId) { mutableIntStateOf(0) }
     var reviewResumeTick by remember(sessionId) { mutableIntStateOf(0) }
-    var liveNowMs by remember(sessionId) { mutableLongStateOf(System.currentTimeMillis()) }
     val reviewSaveMutex = remember(sessionId) { Mutex() }
     val coroutineScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Recalculate remaining time immediately whenever the app returns from background.
+    // Recalculate remaining time and catch up any elapsed minute-based cards on app resume.
     DisposableEffect(lifecycleOwner, sessionId) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                liveNowMs = System.currentTimeMillis()
                 reviewResumeTick += 1
             }
         }
@@ -224,26 +234,36 @@ fun ReviewerScreen(
         }
     }
 
-    // Seed pending minute cards check? No: initial activeQueue already includes all currently due
-    // and early minute-based learning cards; only newly rated cards enter pendingMinuteCards.
-    val recallSessionStatus by remember(liveNowMs, pendingMinuteCards.size, pendingMinuteCards.values.toList()) {
+    // Derive earliest minute due timestamp directly from pendingMinuteCards without per-second state churn.
+    val earliestPendingMinuteDueAt by remember(sessionId) {
         derivedStateOf {
-            DeckOrganizer.computeRecallSessionStatus(pendingMinuteCards.values.toList(), nowMs = liveNowMs)
+            pendingMinuteCards.values
+                .asSequence()
+                .filter { DeckOrganizer.isMinuteBasedLearningCard(it) && it.dueAt != null }
+                .mapNotNull { it.dueAt }
+                .minOrNull()
         }
     }
-    val earliestPendingMinuteDueAt = recallSessionStatus.nextMinuteDueAtMs
-    val earliestDayDueAtMs = remember(nextDueAtMs, sessionDayLockedDueByCard.values.toList(), liveNowMs) {
-        listOfNotNull(
-            nextDueAtMs?.takeIf { it > liveNowMs },
-            sessionDayLockedDueByCard.values.filter { it > liveNowMs }.minOrNull()
-        ).minOrNull()
+    val pendingMinuteCount by remember(sessionId) {
+        derivedStateOf {
+            pendingMinuteCards.values.count { DeckOrganizer.isMinuteBasedLearningCard(it) && it.dueAt != null }
+        }
+    }
+    val earliestDayDueAtMs by remember(sessionId, nextDueAtMs) {
+        derivedStateOf {
+            val nowSnapshot = System.currentTimeMillis()
+            listOfNotNull(
+                nextDueAtMs?.takeIf { it > nowSnapshot },
+                sessionDayLockedDueByCard.values.filter { it > nowSnapshot }.minOrNull()
+            ).minOrNull()
+        }
     }
 
     // Single targeted wakeup for the earliest upcoming minute-based card (zero polling loop while mid-session).
     LaunchedEffect(sessionId, mode, earliestPendingMinuteDueAt, reviewResumeTick) {
         if (mode != StudyMode.RECALL) return@LaunchedEffect
+        val nextMinuteDue = earliestPendingMinuteDueAt ?: return@LaunchedEffect
         val now = System.currentTimeMillis()
-        liveNowMs = now
         val newlyDue = DeckOrganizer.collectNewlyDueMinuteCards(
             pendingMinuteCards = pendingMinuteCards.values,
             queuedUnreviewedCardIds = unreviewedCardIds,
@@ -253,13 +273,11 @@ fun ReviewerScreen(
             promotePendingCards(newlyDue)
             return@LaunchedEffect
         }
-        val nextMinuteDue = earliestPendingMinuteDueAt ?: return@LaunchedEffect
         val waitMs = nextMinuteDue - now
         if (waitMs > 0L) {
-            delay(waitMs + 60L)
+            delay(waitMs + 40L)
         }
         val wakeNow = System.currentTimeMillis()
-        liveNowMs = wakeNow
         val dueAfterWait = DeckOrganizer.collectNewlyDueMinuteCards(
             pendingMinuteCards = pendingMinuteCards.values,
             queuedUnreviewedCardIds = if (index >= activeQueue.size) emptySet()
@@ -312,13 +330,13 @@ fun ReviewerScreen(
     }
 
     if (activeQueue.isEmpty() || index >= activeQueue.size) {
-        if (mode == StudyMode.RECALL && pendingRatingSaves > 0) {
+        val waitingOnMinuteCards = mode == StudyMode.RECALL && pendingMinuteCount > 0 && earliestPendingMinuteDueAt != null
+        if (mode == StudyMode.RECALL && pendingRatingSaves > 0 && !waitingOnMinuteCards) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                 CircularProgressIndicator()
             }
             return
         }
-        val waitingOnMinuteCards = mode == StudyMode.RECALL && recallSessionStatus.hasPendingMinuteCards
         val activeTargetDueAt = if (waitingOnMinuteCards) earliestPendingMinuteDueAt else earliestDayDueAtMs
         var remainingSeconds by remember(activeTargetDueAt, reviewResumeTick) {
             mutableLongStateOf(
@@ -328,10 +346,10 @@ fun ReviewerScreen(
         LaunchedEffect(activeTargetDueAt, waitingOnMinuteCards, reviewResumeTick) {
             while (activeTargetDueAt != null) {
                 val now = System.currentTimeMillis()
-                liveNowMs = now
+                val diffMs = activeTargetDueAt - now
                 val secs = DeckOrganizer.remainingSecondsUntil(activeTargetDueAt, now)
                 remainingSeconds = secs
-                if (secs <= 0L) {
+                if (diffMs <= 0L || secs <= 0L) {
                     if (waitingOnMinuteCards) {
                         val dueNow = DeckOrganizer.collectNewlyDueMinuteCards(
                             pendingMinuteCards = pendingMinuteCards.values,
@@ -346,7 +364,8 @@ fun ReviewerScreen(
                     }
                     break
                 }
-                delay(1000L)
+                val msToNextBoundary = (((diffMs - 1L) % 1000L) + 1L).coerceIn(100L, 1000L)
+                delay(msToNextBoundary)
             }
         }
 
@@ -366,7 +385,7 @@ fun ReviewerScreen(
             ) {
                 Text(
                     text = when {
-                        waitingOnMinuteCards -> "Available cards completed"
+                        waitingOnMinuteCards -> "Next review coming up"
                         mode == StudyMode.RECALL && activeQueue.isEmpty() && earliestDayDueAtMs != null -> "No cards due right now"
                         activeQueue.isEmpty() -> "No cards to study."
                         else -> "Session Complete!"
@@ -376,69 +395,39 @@ fun ReviewerScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 if (waitingOnMinuteCards && earliestPendingMinuteDueAt != null) {
-                    val waitingCount = recallSessionStatus.pendingMinuteCount
-                    Text(
-                        text = "$waitingCount card${if (waitingCount == 1) "" else "s"} waiting for next review",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Schedule,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = "Next card in ${formatRemainingCountdown(remainingSeconds)}",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Available at ${formatScheduledAvailabilityTime(earliestPendingMinuteDueAt)}",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "$pendingMinuteCount card${if (pendingMinuteCount == 1) "" else "s"} queued · Ready at ${formatScheduledAvailabilityTime(earliestPendingMinuteDueAt)}",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Session stays active and will load automatically when due.",
+                        text = "Your Recall session will continue automatically as soon as the card is due.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
-                    Spacer(Modifier.height(16.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                promotePendingCards(recallSessionStatus.upcomingMinuteCards)
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.heightIn(min = 46.dp)
-                        ) {
-                            Text("Review Early")
-                        }
-                        Button(
-                            onClick = onFinish,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.heightIn(min = 46.dp)
-                        ) {
-                            Text("Done")
-                        }
-                    }
                 } else if (mode == StudyMode.RECALL && earliestDayDueAtMs != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -610,48 +599,6 @@ fun ReviewerScreen(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                if (mode == StudyMode.RECALL && DeckOrganizer.isMinuteBasedLearningCard(baseCardSnapshot)) {
-                    val targetDueAt = baseCardSnapshot.dueAt
-                    var earlyRemainingSec by remember(baseCardSnapshot.id, targetDueAt, reviewResumeTick) {
-                        mutableLongStateOf(
-                            targetDueAt?.let { DeckOrganizer.remainingSecondsUntil(it, System.currentTimeMillis()) } ?: 0L
-                        )
-                    }
-                    LaunchedEffect(baseCardSnapshot.id, targetDueAt, reviewResumeTick) {
-                        while (targetDueAt != null) {
-                            val secs = DeckOrganizer.remainingSecondsUntil(targetDueAt, System.currentTimeMillis())
-                            earlyRemainingSec = secs
-                            if (secs <= 0L) break
-                            delay(1000L)
-                        }
-                    }
-                    if (earlyRemainingSec > 0L) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Schedule,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Due in ${formatRemainingCountdown(earlyRemainingSec)} • Early review allowed",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -950,8 +897,23 @@ fun ReviewerScreen(
                 recordedRating = rating,
                 originalCardSnapshot = snapshot
             )
-            // Keep UI continuity responsive immediately by predicting pending minute state only after
-            // FSRS returns the authoritative updatedCardState from Room transaction.
+            // Immediately classify the predicted next state so finishing the last due card
+            // transitions straight into the smooth minute-based waiting state with zero spinner
+            // or completion-screen flash; Room's authoritative updatedCardState reconciles right after.
+            val predictedCard = previews[rating]?.updatedCard
+            val nowOnSubmit = System.currentTimeMillis()
+            if (predictedCard != null) {
+                if (DeckOrganizer.isMinuteBasedLearningCard(predictedCard) && predictedCard.dueAt != null) {
+                    sessionDayLockedDueByCard.remove(predictedCard.id)
+                    pendingMinuteCards[predictedCard.id] = predictedCard
+                } else if (predictedCard.dueAt != null && predictedCard.dueAt > nowOnSubmit) {
+                    pendingMinuteCards.remove(predictedCard.id)
+                    sessionDayLockedDueByCard[predictedCard.id] = predictedCard.dueAt
+                } else {
+                    pendingMinuteCards.remove(predictedCard.id)
+                    sessionDayLockedDueByCard.remove(predictedCard.id)
+                }
+            }
             if (onRecordOrReplaceReview != null) {
                 pendingRatingSaves += 1
                 coroutineScope.launch {
@@ -968,7 +930,6 @@ fun ReviewerScreen(
                             )
                             val updatedCard = action.updatedCardState
                             val nowAfterSave = System.currentTimeMillis()
-                            liveNowMs = nowAfterSave
                             if (DeckOrganizer.isMinuteBasedLearningCard(updatedCard) && updatedCard.dueAt != null) {
                                 sessionDayLockedDueByCard.remove(updatedCard.id)
                                 pendingMinuteCards[updatedCard.id] = updatedCard

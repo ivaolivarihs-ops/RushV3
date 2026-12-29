@@ -411,7 +411,7 @@ class DeckOrganizerTest {
     }
 
     @Test
-    fun `minute-based learning and relearning cards remain accessible before countdown finishes without mutating scheduling`() {
+    fun `minute-based learning and relearning cards wait until dueAt without premature display or mutating scheduling`() {
         val now = 1_000_000L
         val learning1m = CardEntity(
             id = "l1",
@@ -467,22 +467,29 @@ class DeckOrganizerTest {
         val newCard = CardEntity(id = "new", deckId = "d", front = "N", back = "A", status = CardStatus.NEW)
 
         val allCards = listOf(dayReview, relearning10m, newCard, learning5m, dueNow, learning1m)
+        // Immediate queues only include due + NEW cards; future 1m/5m/10m cards never display prematurely
         val queue = DeckOrganizer.buildStudyQueue(allCards, nowMs = now)
-        assertEquals(listOf("due", "l1", "l5", "r10", "new"), queue.map { it.id })
+        assertEquals(listOf("due", "new"), queue.map { it.id })
 
         val combined = DeckOrganizer.buildCombinedMainDeckQueue(
             cardsBySubdeck = mapOf("d" to allCards),
             nowMs = now,
             random = Random(1)
         )
-        assertEquals(listOf("due", "l1", "l5", "r10", "new"), combined.map { it.id })
+        assertEquals(listOf("due", "new"), combined.map { it.id })
 
-        // Preserves scheduling fields untouched
-        val queuedL1 = queue.first { it.id == "l1" }
-        assertEquals(now + 60_000L, queuedL1.dueAt)
-        assertEquals(1.0 / 1440.0, queuedL1.intervalDays, 1e-9)
-        assertEquals(1.2, queuedL1.stability, 1e-9)
-        assertEquals(5.4, queuedL1.difficulty, 1e-9)
+        // Pending minute-based cards stay queued in strict dueAt chronological order with FSRS fields untouched
+        val pendingMinute = DeckOrganizer.collectPendingMinuteCards(allCards, nowMs = now)
+        assertEquals(listOf("l1", "l5", "r10"), pendingMinute.map { it.id })
+        val pendingL1 = pendingMinute.first { it.id == "l1" }
+        assertEquals(now + 60_000L, pendingL1.dueAt)
+        assertEquals(1.0 / 1440.0, pendingL1.intervalDays, 1e-9)
+        assertEquals(1.2, pendingL1.stability, 1e-9)
+        assertEquals(5.4, pendingL1.difficulty, 1e-9)
+
+        // Once 1m elapses, l1 becomes immediately eligible while 5m and 10m stay waiting
+        val at1m = DeckOrganizer.collectNewlyDueMinuteCards(pendingMinute, emptySet(), nowMs = now + 60_000L)
+        assertEquals(listOf("l1"), at1m.map { it.id })
 
         // nextDueTimestamp ignores minute-based cards and only reports future day-based cards
         assertEquals(now + 86_400_000L, DeckOrganizer.nextDueTimestamp(allCards, nowMs = now))
@@ -521,6 +528,7 @@ class DeckOrganizerTest {
         )
 
         assertTrue(DeckOrganizer.isMinuteBasedLearningCard(minuteLearning))
+        assertTrue(DeckOrganizer.isPendingMinuteLearningCard(minuteLearning, now))
         assertTrue(DeckOrganizer.isEarlyMinuteLearningCard(minuteLearning, now))
         assertTrue(DeckOrganizer.isCardAvailableForRecall(minuteLearning, now))
         assertFalse(DeckOrganizer.isCardDueForRecall(minuteLearning, now))
@@ -529,8 +537,11 @@ class DeckOrganizerTest {
         assertFalse(DeckOrganizer.isCardAvailableForRecall(dayLearning, now))
         assertFalse(DeckOrganizer.isCardAvailableForRecall(dayReview, now))
 
+        // Immediate queue is empty while 5m card is still counting down, and pendingMinuteCards holds only m1
         val queue = DeckOrganizer.buildStudyQueue(listOf(minuteLearning, dayLearning, dayReview), nowMs = now)
-        assertEquals(listOf("m1"), queue.map { it.id })
+        assertTrue(queue.isEmpty())
+        val pending = DeckOrganizer.collectPendingMinuteCards(listOf(minuteLearning, dayLearning, dayReview), nowMs = now)
+        assertEquals(listOf("m1"), pending.map { it.id })
         assertEquals(now + 86_400_000L, DeckOrganizer.nextDueTimestamp(listOf(minuteLearning, dayLearning, dayReview), nowMs = now))
     }
 

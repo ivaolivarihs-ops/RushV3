@@ -1209,29 +1209,31 @@ fun RushAppShell(vm: RushViewModel) {
                     val cardFilter = parseStudyCardFilter(entry.arguments?.getString("cardType"))
                     val timerPreferences by vm.timerPreferences.collectAsState()
                     var refreshTick by remember { mutableIntStateOf(0) }
-                    val queueResult by produceState<Pair<List<CardEntity>, Long?>?>(
+                    val sessionSeed by produceState<DeckOrganizer.RecallSessionSeed?>(
                         initialValue = null,
                         key1 = deckId,
                         key2 = cardFilter,
                         key3 = refreshTick
                     ) {
-                        value = vm.loadCombinedMainDeckQueueWithNextDue(deckId, cardFilter)
+                        value = vm.loadRecallSessionSeed(deckId, cardFilter)
                     }
-                    if (queueResult == null) {
+                    if (sessionSeed == null) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                             CircularProgressIndicator()
                         }
                     } else {
+                        val seed = sessionSeed!!
                         val imagesByCard by produceState<Map<String, List<com.rush.flashcards.data.local.entity.CardImageEntity>>>(
                             initialValue = emptyMap(),
-                            key1 = queueResult
+                            key1 = seed
                         ) {
-                            value = vm.loadImagesForCards(queueResult!!.first)
+                            value = vm.loadImagesForCards((seed.immediateQueue + seed.pendingMinuteCards).distinctBy { it.id })
                         }
                         ReviewerScreen(
-                            cards = queueResult!!.first,
+                            cards = seed.immediateQueue,
                             mode = StudyMode.RECALL,
-                            nextDueAtMs = queueResult!!.second,
+                            nextDueAtMs = seed.nextDayDueAtMs,
+                            initialPendingMinuteCards = seed.pendingMinuteCards,
                             onRefreshDue = { refreshTick++ },
                             imagesByCard = imagesByCard,
                             imageFileProvider = vm::getImageFile,
@@ -1274,29 +1276,31 @@ fun RushAppShell(vm: RushViewModel) {
                     val cardFilter = parseStudyCardFilter(entry.arguments?.getString("cardType"))
                     val timerPreferences by vm.timerPreferences.collectAsState()
                     var refreshTick by remember { mutableIntStateOf(0) }
-                    val queueResult by produceState<Pair<List<CardEntity>, Long?>?>(
+                    val sessionSeed by produceState<DeckOrganizer.RecallSessionSeed?>(
                         initialValue = null,
                         key1 = mainDeckId,
                         key2 = cardFilter,
                         key3 = refreshTick
                     ) {
-                        value = vm.loadCombinedMainDeckQueueWithNextDue(mainDeckId, cardFilter)
+                        value = vm.loadRecallSessionSeed(mainDeckId, cardFilter)
                     }
-                    if (queueResult == null) {
+                    if (sessionSeed == null) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                             CircularProgressIndicator()
                         }
                     } else {
+                        val seed = sessionSeed!!
                         val imagesByCard by produceState<Map<String, List<com.rush.flashcards.data.local.entity.CardImageEntity>>>(
                             initialValue = emptyMap(),
-                            key1 = queueResult
+                            key1 = seed
                         ) {
-                            value = vm.loadImagesForCards(queueResult!!.first)
+                            value = vm.loadImagesForCards((seed.immediateQueue + seed.pendingMinuteCards).distinctBy { it.id })
                         }
                         ReviewerScreen(
-                            cards = queueResult!!.first,
+                            cards = seed.immediateQueue,
                             mode = StudyMode.RECALL,
-                            nextDueAtMs = queueResult!!.second,
+                            nextDueAtMs = seed.nextDayDueAtMs,
+                            initialPendingMinuteCards = seed.pendingMinuteCards,
                             onRefreshDue = { refreshTick++ },
                             imagesByCard = imagesByCard,
                             imageFileProvider = vm::getImageFile,
