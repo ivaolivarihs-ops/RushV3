@@ -276,6 +276,25 @@ object DeckOrganizer {
     }
 
     /**
+     * Collects all minute-based learning/relearning cards (`intervalDays < 1.0`) not already
+     * sitting unreviewed in the active queue, sorted chronologically by `(dueAt, id)`, so
+     * Recall sessions can continue seamlessly without waiting for minute-based timers.
+     */
+    fun collectContinuousMinuteCards(
+        pendingMinuteCards: Collection<CardEntity>,
+        queuedUnreviewedCardIds: Set<String>
+    ): List<CardEntity> {
+        val seen = HashSet<String>()
+        return pendingMinuteCards
+            .asSequence()
+            .filter { isMinuteBasedLearningCard(it) }
+            .filter { it.id !in queuedUnreviewedCardIds }
+            .sortedWith(compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id }))
+            .filter { seen.add(it.id) }
+            .toList()
+    }
+
+    /**
      * Builds the list of newly eligible cards for continuous study promotion while
      * excluding any card IDs already sitting unreviewed in the active queue.
      */
@@ -304,9 +323,12 @@ object DeckOrganizer {
         val due = typed
             .filter { it.dueAt != null && it.dueAt <= nowMs }
             .sortedWith(compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id }))
+        val minuteLearning = typed
+            .filter { isPendingMinuteLearningCard(it, nowMs) }
+            .sortedWith(compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id }))
         val newCards = typed.filter { it.status == CardStatus.NEW && it.dueAt == null }
         val seen = HashSet<String>()
-        return (due + newCards).filter { seen.add(it.id) }
+        return (due + minuteLearning + newCards).filter { seen.add(it.id) }
     }
 
     /**
@@ -416,10 +438,16 @@ object DeckOrganizer {
             .filter { it.isNotEmpty() }
             .map { subCards ->
                 val dueAndNew = filterCardsByStudyType(subCards, cardFilter)
-                    .filter { isCardDueForRecall(it, nowMs) }
+                    .filter { isCardAvailableForRecall(it, nowMs) }
                     .sortedWith(
                         compareBy<CardEntity>(
-                            { if (it.dueAt != null && it.dueAt <= nowMs) 0 else 1 },
+                            {
+                                when {
+                                    it.dueAt != null && it.dueAt <= nowMs -> 0
+                                    isPendingMinuteLearningCard(it, nowMs) -> 1
+                                    else -> 2
+                                }
+                            },
                             { it.dueAt ?: Long.MAX_VALUE },
                             { it.id }
                         )

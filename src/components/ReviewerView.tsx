@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Clock, RotateCcw, XCircle } from 'lucide-react';
 import type {
   CardEntity,
@@ -9,7 +9,7 @@ import type {
 } from '../types/rush';
 import {
   buildRecallStudyQueue,
-  collectNewlyDueMinuteCards,
+  collectContinuousMinuteCards,
   isMinuteBasedLearningCard,
   remainingSecondsUntil,
 } from '../utils/deckOrganizer';
@@ -27,19 +27,6 @@ function formatCountdown(totalSec: number): string {
   if (hrs > 0) return `${hrs}h ${mins}m ${secs}s`;
   if (mins > 0) return `${mins}m ${secs}s`;
   return `${secs}s`;
-}
-
-function formatScheduledTime(epochMs: number): string {
-  const target = new Date(epochMs);
-  const now = new Date();
-  const sameDay =
-    target.getFullYear() === now.getFullYear() &&
-    target.getMonth() === now.getMonth() &&
-    target.getDate() === now.getDate();
-  const timeStr = target.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  if (sameDay) return timeStr;
-  const dateStr = target.toLocaleDateString([], { month: 'short', day: 'numeric' });
-  return `${dateStr}, ${timeStr}`;
 }
 
 function formatScheduledDate(epochMs: number): string {
@@ -85,8 +72,8 @@ export function ReviewerView({
     [typedCards],
   );
 
-  // Initialize queue once per deck/mode/filter session with strictly due + NEW cards;
-  // future minute-based cards stay pending and are promoted automatically when dueAt arrives.
+  // Initialize queue once per deck/mode/filter session with due + minute-based learning + NEW cards;
+  // day-based and week-based future cards stay locked until their actual FSRS due date.
   const [queue, setQueue] = useState<CardEntity[]>(() => {
     const now = Date.now();
     return mode === 'RECALL' ? buildRecallStudyQueue(typedCards, now) : typedCards;
@@ -122,25 +109,13 @@ export function ReviewerView({
     [mode, typedCards, unreviewedCardIds],
   );
 
-  // Pending minute-based cards sorted chronologically by dueAt (stable across 1s display ticks).
-  const pendingMinuteCards = useMemo(() => {
-    if (mode !== 'RECALL') return [] as CardEntity[];
-    const result: CardEntity[] = [];
-    for (const c of trackedPendingSource) {
-      if (isMinuteBasedLearningCard(c) && c.dueAt !== null) {
-        result.push(c);
-      }
-    }
-    result.sort((a, b) => {
-      const diff = (a.dueAt ?? Number.MAX_SAFE_INTEGER) - (b.dueAt ?? Number.MAX_SAFE_INTEGER);
-      return diff !== 0 ? diff : a.id.localeCompare(b.id);
-    });
-    return result;
-  }, [mode, trackedPendingSource]);
+  // Minute-based learning/relearning cards ready for immediate continuous continuation (zero waiting).
+  const continuousMinuteCards = useMemo(
+    () => (mode === 'RECALL' ? collectContinuousMinuteCards(trackedPendingSource, unreviewedCardIds) : []),
+    [mode, trackedPendingSource, unreviewedCardIds],
+  );
 
-  const earliestMinuteDueAtMs = pendingMinuteCards.length > 0 ? pendingMinuteCards[0].dueAt : null;
-
-  // Earliest strictly day-based future review timestamp across this deck/filter.
+  // Earliest strictly day/week-based future review timestamp across this deck/filter.
   const earliestDayDueAtMs = useMemo(() => {
     if (mode !== 'RECALL') return null;
     const now = Date.now();
@@ -154,65 +129,29 @@ export function ReviewerView({
       }
     }
     return minDue;
-    // Re-evaluate whenever cards change or app resumes from background.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, typedCards, resumeVersion]);
 
-  const indexRef = useRef(index);
-  indexRef.current = index;
-  const trackedPendingRef = useRef(trackedPendingSource);
-  trackedPendingRef.current = trackedPendingSource;
-  const unreviewedIdsRef = useRef(unreviewedCardIds);
-  unreviewedIdsRef.current = unreviewedCardIds;
-
-  const promoteDueMinuteCards = useCallback(() => {
+  // Safety net: if the current batch reaches the end while any minute-based card remains,
+  // append them synchronously before paint so zero waiting or completion screen ever flashes.
+  useLayoutEffect(() => {
     if (mode !== 'RECALL') return;
-    const now = Date.now();
-    const newlyDue = collectNewlyDueMinuteCards(
-      trackedPendingRef.current,
-      unreviewedIdsRef.current,
-      now,
-    );
-    if (newlyDue.length === 0) return;
-    setQueue((prev) => {
-      const startIdx = indexRef.current;
-      const existingUnreviewed = new Set<string>();
-      for (let i = startIdx; i < prev.length; i++) {
-        existingUnreviewed.add(prev[i].id);
-      }
-      const freshAdditions: CardEntity[] = [];
-      const addedIds = new Set<string>();
-      for (const c of newlyDue) {
-        if (!existingUnreviewed.has(c.id) && !addedIds.has(c.id)) {
-          addedIds.add(c.id);
-          freshAdditions.push(c);
+    if (index >= queue.length && continuousMinuteCards.length > 0) {
+      setQueue((prev) => {
+        const existingUnreviewed = new Set<string>();
+        for (let i = index; i < prev.length; i++) {
+          existingUnreviewed.add(prev[i].id);
         }
-      }
-      if (freshAdditions.length === 0) return prev;
-      return [...prev, ...freshAdditions];
-    });
-  }, [mode]);
-
-  // Single targeted wakeup at the exact earliest minute dueAt timestamp (zero 1s timer teardown).
-  useEffect(() => {
-    if (mode !== 'RECALL' || earliestMinuteDueAtMs === null) return;
-    const waitMs = earliestMinuteDueAtMs - Date.now();
-    if (waitMs <= 0) {
-      promoteDueMinuteCards();
-      return;
+        const additions = continuousMinuteCards.filter((c) => !existingUnreviewed.has(c.id));
+        if (additions.length === 0) return prev;
+        return [...prev, ...additions];
+      });
     }
-    const timerId = window.setTimeout(() => {
-      promoteDueMinuteCards();
-    }, waitMs + 20);
-    return () => window.clearTimeout(timerId);
-  }, [mode, earliestMinuteDueAtMs, promoteDueMinuteCards, resumeVersion]);
+  }, [mode, index, queue.length, continuousMinuteCards]);
 
-  // Recalculate remaining time and catch up any elapsed minute-based cards on visibility/focus restore.
+  // Recalculate day-based remaining time when returning from background.
   useEffect(() => {
-    const syncOnResume = () => {
-      promoteDueMinuteCards();
-      setResumeVersion((v) => v + 1);
-    };
+    const syncOnResume = () => setResumeVersion((v) => v + 1);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') syncOnResume();
     };
@@ -222,29 +161,25 @@ export function ReviewerView({
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', syncOnResume);
     };
-  }, [promoteDueMinuteCards]);
+  }, []);
 
   const currentEntry = queue[index];
   const card = currentEntry ? (typedCardsById.get(currentEntry.id) ?? currentEntry) : undefined;
-  const isWaitingScreen = !card || index >= queue.length;
-  const waitingOnMinuteCards = isWaitingScreen && mode === 'RECALL' && pendingMinuteCards.length > 0 && earliestMinuteDueAtMs !== null;
+  const isCompletionScreen = !card || index >= queue.length;
   const showingEmptyDayLock =
-    isWaitingScreen && !waitingOnMinuteCards && mode === 'RECALL' && queue.length === 0 && earliestDayDueAtMs !== null;
+    isCompletionScreen && mode === 'RECALL' && queue.length === 0 && earliestDayDueAtMs !== null;
 
-  const activeCountdownTargetMs = waitingOnMinuteCards
-    ? earliestMinuteDueAtMs
-    : isWaitingScreen && mode === 'RECALL' && earliestDayDueAtMs !== null
-      ? earliestDayDueAtMs
-      : null;
+  const dayCountdownTargetMs =
+    isCompletionScreen && mode === 'RECALL' && earliestDayDueAtMs !== null ? earliestDayDueAtMs : null;
 
-  const [remainingSec, setRemainingSec] = useState<number>(() =>
-    activeCountdownTargetMs !== null ? remainingSecondsUntil(activeCountdownTargetMs, Date.now()) : 0,
+  const [dayRemainingSec, setDayRemainingSec] = useState<number>(() =>
+    dayCountdownTargetMs !== null ? remainingSecondsUntil(dayCountdownTargetMs, Date.now()) : 0,
   );
 
-  // Clean whole-second-aligned display countdown ONLY while waiting or viewing a day-locked due date.
+  // Update day-based due countdown only on the completion/day-locked screen (never for minute steps).
   useEffect(() => {
-    if (!isWaitingScreen || activeCountdownTargetMs === null) {
-      setRemainingSec(0);
+    if (!isCompletionScreen || dayCountdownTargetMs === null) {
+      setDayRemainingSec(0);
       return;
     }
 
@@ -254,13 +189,10 @@ export function ReviewerView({
     const tick = () => {
       if (cancelled) return;
       const now = Date.now();
-      const diffMs = activeCountdownTargetMs - now;
-      const secs = remainingSecondsUntil(activeCountdownTargetMs, now);
-      setRemainingSec(secs);
+      const diffMs = dayCountdownTargetMs - now;
+      const secs = remainingSecondsUntil(dayCountdownTargetMs, now);
+      setDayRemainingSec(secs);
       if (diffMs <= 0 || secs <= 0) {
-        if (waitingOnMinuteCards) {
-          promoteDueMinuteCards();
-        }
         return;
       }
       const msToNextSecond = Math.min(1000, Math.max(80, ((diffMs - 1) % 1000) + 1));
@@ -272,66 +204,45 @@ export function ReviewerView({
       cancelled = true;
       if (timeoutId !== null) window.clearTimeout(timeoutId);
     };
-  }, [isWaitingScreen, activeCountdownTargetMs, waitingOnMinuteCards, promoteDueMinuteCards, resumeVersion]);
+  }, [isCompletionScreen, dayCountdownTargetMs, resumeVersion]);
 
   const ratingPreviews = useMemo(
     () => (card && mode === 'RECALL' ? previewRecallCardRatings(card) : null),
     [card, mode],
   );
 
-  const advance = () => {
+  const handleRecallRating = (ratedCard: CardEntity, rating: ReviewRating) => {
+    const predicted = ratingPreviews?.[rating]?.updatedCard;
+    onRateCard(ratedCard.id, rating);
+
+    // If this was the last card in the current batch, immediately append all minute-based
+    // cards (including this card if its new FSRS step is measured in minutes) in chronological
+    // dueAt order so reviewing continues smoothly without any waiting screen or interruption.
+    if (index + 1 >= queue.length) {
+      const candidates: CardEntity[] = continuousMinuteCards.filter((c) => c.id !== ratedCard.id);
+      if (predicted && isMinuteBasedLearningCard(predicted)) {
+        candidates.push(predicted);
+      }
+      const nextBatch = collectContinuousMinuteCards(candidates, new Set());
+      if (nextBatch.length > 0) {
+        setQueue((prev) => [...prev, ...nextBatch]);
+      }
+    }
+
     setRevealed(false);
     setSelectedChoice(null);
     setCompleted((n) => n + 1);
     setIndex((i) => i + 1);
   };
 
-  if (isWaitingScreen) {
-    if (waitingOnMinuteCards && earliestMinuteDueAtMs !== null) {
-      return (
-        <div className="px-4 sm:px-6 py-5 max-w-3xl mx-auto space-y-5 pb-24">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={onExit}
-              aria-label="Exit study session"
-              className="min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center hover:opacity-80"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </button>
-            <div className="min-w-0 flex-1">
-              <div className="text-sm font-semibold leading-snug">{deck.title}</div>
-              <div className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-                Recall · {filter === 'MCQ' ? 'Multiple Choice' : 'Flashcards'} · {pendingMinuteCards.length} waiting
-              </div>
-            </div>
-          </div>
+  const advanceCram = () => {
+    setRevealed(false);
+    setSelectedChoice(null);
+    setCompleted((n) => n + 1);
+    setIndex((i) => i + 1);
+  };
 
-          <div
-            className="rounded-3xl p-8 sm:p-10 rush-card max-w-lg mx-auto text-center space-y-4 mt-8"
-            data-testid="session-waiting-minute"
-          >
-            <Clock className="w-12 h-12 mx-auto" style={{ color: 'var(--rush-primary)' }} />
-            <h1 className="text-xl font-bold">Next review coming up</h1>
-            <p
-              className="text-2xl font-bold tabular-nums"
-              style={{ color: 'var(--rush-primary)' }}
-              data-testid="next-card-countdown"
-            >
-              Next card in {formatCountdown(remainingSec)}
-            </p>
-            <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }} data-testid="waiting-card-count">
-              {pendingMinuteCards.length} card{pendingMinuteCards.length === 1 ? '' : 's'} queued · Ready at{' '}
-              {formatScheduledTime(earliestMinuteDueAtMs)}
-            </p>
-            <p className="text-xs leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
-              Your Recall session will continue automatically as soon as the card is due.
-            </p>
-          </div>
-        </div>
-      );
-    }
-
+  if (isCompletionScreen) {
     return (
       <div className="px-4 py-16 max-w-lg mx-auto text-center space-y-5">
         <div
@@ -364,7 +275,7 @@ export function ReviewerView({
                 style={{ color: 'var(--rush-primary)' }}
                 data-testid="next-day-review-date"
               >
-                Next review due {formatScheduledDate(earliestDayDueAtMs)} ({formatCountdown(remainingSec)})
+                Next review due {formatScheduledDate(earliestDayDueAtMs)} ({formatCountdown(dayRemainingSec)})
               </p>
               <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
                 Day-based review cards remain locked until their scheduled due date.
@@ -427,9 +338,6 @@ export function ReviewerView({
           <div className="text-sm font-semibold leading-snug">{deck.title}</div>
           <div className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
             {mode === 'RECALL' ? 'Recall' : 'Cram'} · {filter === 'MCQ' ? 'Multiple Choice' : 'Flashcards'} · {index + 1} / {queue.length}
-            {mode === 'RECALL' && pendingMinuteCards.length > 0
-              ? ` · ${pendingMinuteCards.length} waiting`
-              : ''}
           </div>
         </div>
       </div>
@@ -574,7 +482,7 @@ export function ReviewerView({
           {(
             [
               { r: 'AGAIN', label: 'Again', sub: ratingPreviews?.AGAIN.previewLabel ?? '1m', color: '#dc2626' },
-              { r: 'HARD', label: 'Hard', sub: ratingPreviews?.HARD.previewLabel ?? '6m', color: '#d97706' },
+              { r: 'HARD', label: 'Hard', sub: ratingPreviews?.HARD.previewLabel ?? '2m', color: '#d97706' },
               { r: 'GOOD', label: 'Good', sub: ratingPreviews?.GOOD.previewLabel ?? '10m', color: '#16a34a' },
               { r: 'EASY', label: 'Easy', sub: ratingPreviews?.EASY.previewLabel ?? '4d', color: '#2563eb' },
             ] as { r: ReviewRating; label: string; sub: string; color: string }[]
@@ -583,10 +491,7 @@ export function ReviewerView({
               key={btn.r}
               type="button"
               data-testid={`rate-${btn.r.toLowerCase()}`}
-              onClick={() => {
-                onRateCard(card.id, btn.r);
-                advance();
-              }}
+              onClick={() => handleRecallRating(card, btn.r)}
               className="h-full min-h-[3.375rem] px-2 py-2 rounded-2xl border flex flex-col items-center justify-center transition-opacity hover:opacity-85 min-w-0"
               style={{ borderColor: btn.color, backgroundColor: 'var(--rush-surface)' }}
             >
@@ -625,7 +530,7 @@ export function ReviewerView({
               type="button"
               onClick={() => {
                 onTagCramDifficulty(card.id, btn.d);
-                advance();
+                advanceCram();
               }}
               className="h-full min-h-[3rem] px-2 py-2 rounded-2xl font-semibold rush-card hover:opacity-85 flex items-center justify-center min-w-0"
             >

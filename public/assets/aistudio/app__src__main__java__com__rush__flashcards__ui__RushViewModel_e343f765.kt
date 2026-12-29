@@ -1008,11 +1008,6 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 nowMs = now,
                 cardFilter = cardFilter
             )
-            val pendingMinuteCards = DeckOrganizer.collectPendingMinuteCards(
-                cards = allCards,
-                nowMs = now,
-                cardFilter = cardFilter
-            )
             val nextDayDueAtMs = DeckOrganizer.nextDueTimestamp(
                 cards = allCards,
                 nowMs = now,
@@ -1020,7 +1015,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             )
             DeckOrganizer.RecallSessionSeed(
                 immediateQueue = immediateQueue,
-                pendingMinuteCards = pendingMinuteCards,
+                pendingMinuteCards = emptyList(),
                 nextDayDueAtMs = nextDayDueAtMs
             )
         }
