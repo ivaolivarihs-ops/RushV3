@@ -1,14 +1,16 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDownUp,
+  BookOpen,
   ChevronRight,
   FolderOpen,
   FolderPlus,
   Layers,
   Pencil,
   Pin,
+  Sparkles,
   TrendingDown,
-  TrendingUp,
 } from 'lucide-react';
 import {
   type CategoryEntity,
@@ -18,22 +20,27 @@ import {
 } from '../types/rush';
 import {
   HIERARCHY_BATCH_SIZE,
+  MIN_REVIEWS_FOR_PERFORMANCE,
   buildCollectionAnalyticsReport,
   computeHierarchyChildrenBatch,
+  findHierarchyNode,
+  loadDailyRecommendationCache,
   popHierarchyModalNode,
   pushHierarchyModalNode,
   reconcileHierarchyModalStack,
-  type DeckMasteryOverviewItem,
+  saveDailyRecommendationCache,
+  type CourseAttentionItem,
+  type DailyRecommendationCacheState,
   type HierarchyAnalyticsNode,
   type HierarchyChildrenBatch,
+  type MajorTopicAttentionItem,
+  type ReviewRecommendationItem,
 } from '../utils/analyticsEngine';
-import { AdaptiveDeckCounters, AdaptiveFitText } from './AdaptiveFitText';
 import { CreateCategoryModal } from './DeckModals';
 import {
   HIERARCHY_LEVEL_ACCENTS,
   NestedCategoryModalStack,
   formatSubcategoryCount,
-  sortCategoryNodes,
 } from './NestedCategoryModalStack';
 import { StudyHeatmap } from './StudyHeatmap';
 
@@ -60,6 +67,72 @@ function slugTestId(label: string): string {
   return label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
+function DualConcentricRing({
+  learnedPercent,
+  difficultPercent,
+}: {
+  learnedPercent: number;
+  difficultPercent: number;
+}) {
+  const outerR = 20;
+  const innerR = 13;
+  const outerC = 2 * Math.PI * outerR;
+  const innerC = 2 * Math.PI * innerR;
+  const outerDash = (Math.max(0, Math.min(100, learnedPercent)) / 100) * outerC;
+  const innerDash = (Math.max(0, Math.min(100, difficultPercent)) / 100) * innerC;
+
+  return (
+    <svg
+      width="50"
+      height="50"
+      viewBox="0 0 50 50"
+      className="shrink-0 -rotate-90"
+      aria-hidden="true"
+    >
+      <circle
+        cx="25"
+        cy="25"
+        r={outerR}
+        fill="none"
+        stroke="color-mix(in srgb, var(--rush-on-surface) 14%, transparent)"
+        strokeWidth="4.5"
+      />
+      {outerDash > 0 && (
+        <circle
+          cx="25"
+          cy="25"
+          r={outerR}
+          fill="none"
+          stroke="var(--rush-known)"
+          strokeWidth="4.5"
+          strokeLinecap="round"
+          strokeDasharray={`${outerDash} ${outerC}`}
+        />
+      )}
+      <circle
+        cx="25"
+        cy="25"
+        r={innerR}
+        fill="none"
+        stroke="color-mix(in srgb, var(--rush-on-surface) 14%, transparent)"
+        strokeWidth="4.5"
+      />
+      {innerDash > 0 && (
+        <circle
+          cx="25"
+          cy="25"
+          r={innerR}
+          fill="none"
+          stroke="#f87171"
+          strokeWidth="4.5"
+          strokeLinecap="round"
+          strokeDasharray={`${innerDash} ${innerC}`}
+        />
+      )}
+    </svg>
+  );
+}
+
 function StatMetricBox({
   label,
   value,
@@ -75,28 +148,20 @@ function StatMetricBox({
 }) {
   return (
     <div className={`rounded-2xl p-3.5 sm:p-4 rush-card h-[104px] flex flex-col justify-between min-w-0 overflow-hidden ${className}`}>
-      <div className="h-4 flex items-center">
-        <AdaptiveFitText
-          text={label}
-          maxFontSize={11.5}
-          minFontSize={9.5}
-          maxLines={1}
-          className="font-semibold uppercase tracking-wide"
-          style={{ color: 'var(--rush-on-muted)' }}
-        />
+      <div
+        className="text-[11px] font-semibold uppercase tracking-wide truncate"
+        style={{ color: 'var(--rush-on-muted)' }}
+      >
+        {label}
       </div>
-      <div className={`text-2xl font-bold tabular-nums leading-none tracking-tight ${accentClass}`}>
+      <div className={`text-2xl font-bold tabular-nums leading-none tracking-tight truncate ${accentClass}`}>
         {value}
       </div>
-      <div className="h-4 flex items-center">
-        <AdaptiveFitText
-          text={detail}
-          maxFontSize={11}
-          minFontSize={9.5}
-          maxLines={1}
-          className="tabular-nums"
-          style={{ color: 'var(--rush-on-muted)' }}
-        />
+      <div
+        className="text-[11px] tabular-nums truncate"
+        style={{ color: 'var(--rush-on-muted)' }}
+      >
+        {detail}
       </div>
     </div>
   );
@@ -134,7 +199,7 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
     <div
       data-testid={`hierarchy-node-${slugTestId(node.label)}`}
       data-level={node.level}
-      className="rush-program-item relative px-3.5 sm:px-4 py-3.5 w-full min-w-0 flex flex-col gap-2"
+      className="rush-program-item relative px-4 sm:px-5 py-3.5 w-full min-w-0 flex flex-col gap-2"
     >
       {/* Top Row: Clean unboxed level dot + subcategory count + compact icon actions */}
       <div className="flex items-center justify-between gap-2 h-6 shrink-0">
@@ -144,15 +209,12 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
             style={{ backgroundColor: visual.accent }}
             aria-hidden="true"
           />
-          <AdaptiveFitText
-            as="span"
-            text={subLabel}
-            maxFontSize={11}
-            minFontSize={8.5}
-            maxLines={1}
-            className="font-semibold tracking-tight tabular-nums"
+          <span
+            className="text-[11px] font-semibold tracking-tight tabular-nums truncate"
             style={{ color: visual.accent }}
-          />
+          >
+            {subLabel}
+          </span>
           {node.isPinned && (
             <span
               className="text-[10px] font-semibold uppercase tracking-wide shrink-0"
@@ -205,7 +267,7 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
         </div>
       </div>
 
-      {/* Primary Clickable Body: Adaptive Title + Stats + Progress Bar */}
+      {/* Primary Clickable Body: Zero-reflow Title + Stats + Progress Bar */}
       <button
         type="button"
         onClick={onOpenModalOrDeck}
@@ -213,17 +275,8 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
         className="w-full min-h-0 flex flex-col gap-2 text-left focus:outline-none group"
       >
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 min-w-0">
-          <div className="min-w-0 flex-1">
-            <AdaptiveFitText
-              as="div"
-              text={node.label}
-              maxFontSize={15}
-              minFontSize={10.5}
-              lineHeight={1.2}
-              maxLines={2}
-              maxHeight={38}
-              className="font-bold tracking-tight"
-            />
+          <div className="min-w-0 flex-1 text-[15px] font-bold tracking-tight leading-snug line-clamp-2 break-words">
+            {node.label}
           </div>
           <span className="text-xs sm:text-sm font-bold tabular-nums shrink-0">
             {percent}% mastery
@@ -237,14 +290,12 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
           >
             {node.metrics.totalCards} {node.metrics.totalCards === 1 ? 'card' : 'cards'} · {node.metrics.learnedCards} mastered
           </span>
-          <div className="shrink-0">
-            <AdaptiveDeckCounters
-              newCards={node.metrics.newCards}
-              learningCards={node.metrics.learningCards}
-              reviewCards={node.metrics.learnedCards}
-              maxFontSize={11}
-              minFontSize={8.5}
-            />
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold tabular-nums leading-none whitespace-nowrap shrink-0">
+            <span style={{ color: 'var(--rush-new)' }} title="New cards">{node.metrics.newCards}</span>
+            <span style={{ color: 'var(--rush-on-muted)', opacity: 0.45 }}>·</span>
+            <span style={{ color: 'var(--rush-amber)' }} title="Learning cards">{node.metrics.learningCards}</span>
+            <span style={{ color: 'var(--rush-on-muted)', opacity: 0.45 }}>·</span>
+            <span style={{ color: 'var(--rush-known)' }} title="Review cards">{node.metrics.learnedCards}</span>
           </div>
         </div>
 
@@ -273,6 +324,176 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
   );
 });
 
+function RecommendationRow({
+  rec,
+  onOpenDeck,
+}: {
+  rec: ReviewRecommendationItem;
+  onOpenDeck: (deckId: string) => void;
+}) {
+  return (
+    <div
+      data-testid={`recommendation-item-${slugTestId(rec.subtopicTitle)}`}
+      className="rounded-xl px-3.5 py-3 flex items-center gap-3 transition-opacity hover:opacity-90 cursor-pointer"
+      style={{ backgroundColor: 'var(--rush-surface-2)' }}
+      onClick={() => onOpenDeck(rec.deckId)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpenDeck(rec.deckId);
+        }
+      }}
+    >
+      <DualConcentricRing
+        learnedPercent={rec.learnedPercent}
+        difficultPercent={rec.difficultPercent}
+      />
+      <div className="min-w-0 flex-1 space-y-1">
+        <div
+          data-testid="recommendation-subtopic-title"
+          className="text-sm font-semibold leading-snug line-clamp-2 break-words"
+        >
+          {rec.subtopicTitle}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: 'var(--rush-known)' }} />
+            Learned {rec.learnedPercent}%
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2 h-2 rounded-full inline-block bg-rose-400" />
+            Difficult {rec.difficultPercent}%
+          </span>
+        </div>
+        <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
+          {rec.reason}
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenDeck(rec.deckId);
+        }}
+        className="shrink-0 h-8 px-3 rounded-xl rush-gloss-btn text-xs font-semibold hover:opacity-85 transition-opacity"
+      >
+        Review
+      </button>
+    </div>
+  );
+}
+
+function CourseAttentionCard({
+  item,
+  onSelect,
+}: {
+  item: CourseAttentionItem;
+  onSelect: () => void;
+}) {
+  const accuracy = item.accuracyPercent;
+  const barColor = accuracy < 60 ? '#f87171' : accuracy < 75 ? '#fbbf24' : 'var(--rush-known)';
+  return (
+    <button
+      type="button"
+      data-testid={`course-attention-${slugTestId(item.courseTitle)}`}
+      onClick={onSelect}
+      className="w-full rounded-xl px-3.5 py-3 text-left space-y-2 transition-opacity hover:opacity-85"
+      style={{ backgroundColor: 'var(--rush-surface-2)' }}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-semibold truncate">{item.courseTitle}</div>
+          {item.programTitle && (
+            <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
+              {item.programTitle}
+            </div>
+          )}
+        </div>
+        <div className="flex items-center gap-1 shrink-0 tabular-nums">
+          <span className="text-xs font-bold" style={{ color: barColor }}>
+            {accuracy}% acc
+          </span>
+          <ChevronRight className="w-3.5 h-3.5" style={{ color: 'var(--rush-on-muted)' }} />
+        </div>
+      </div>
+
+      <div
+        className="h-1.5 w-full rounded-full overflow-hidden"
+        style={{ backgroundColor: 'color-mix(in srgb, var(--rush-on-surface) 10%, transparent)' }}
+      >
+        <div
+          className="h-full rounded-full"
+          style={{ width: `${Math.max(4, Math.min(100, accuracy))}%`, backgroundColor: barColor }}
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+        <span className="truncate">{item.reason}</span>
+        <span className="shrink-0">{item.masteryPercent}% mastered</span>
+      </div>
+    </button>
+  );
+}
+
+function MajorTopicAttentionCard({
+  item,
+  onSelect,
+}: {
+  item: MajorTopicAttentionItem;
+  onSelect: () => void;
+}) {
+  const accuracy = item.accuracyPercent;
+  const barColor = accuracy < 60 ? '#f87171' : accuracy < 75 ? '#fbbf24' : 'var(--rush-known)';
+  return (
+    <button
+      type="button"
+      data-testid={`major-topic-attention-${slugTestId(item.majorTopicTitle)}`}
+      onClick={onSelect}
+      className="w-full rounded-xl px-3.5 py-3 text-left space-y-2 transition-opacity hover:opacity-85"
+      style={{ backgroundColor: 'var(--rush-surface-2)' }}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          {item.courseTitle && (
+            <div
+              className="text-[11px] font-medium truncate"
+              style={{ color: 'var(--rush-primary)' }}
+            >
+              {item.courseTitle}
+            </div>
+          )}
+          <div className="text-[13px] font-semibold leading-snug line-clamp-2 break-words">
+            {item.majorTopicTitle}
+          </div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0 tabular-nums">
+          <span className="text-xs font-bold" style={{ color: barColor }}>
+            {accuracy}% acc
+          </span>
+          <ChevronRight className="w-3.5 h-3.5" style={{ color: 'var(--rush-on-muted)' }} />
+        </div>
+      </div>
+
+      <div
+        className="h-1.5 w-full rounded-full overflow-hidden"
+        style={{ backgroundColor: 'color-mix(in srgb, var(--rush-on-surface) 10%, transparent)' }}
+      >
+        <div
+          className="h-full rounded-full"
+          style={{ width: `${Math.max(4, Math.min(100, accuracy))}%`, backgroundColor: barColor }}
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+        <span className="truncate">{item.reason}</span>
+        <span className="shrink-0">{item.masteryPercent}% mastered</span>
+      </div>
+    </button>
+  );
+}
+
 export function StatisticsView({
   collection,
   onOpenDeck,
@@ -284,6 +505,12 @@ export function StatisticsView({
   const [sortOrder, setSortOrder] = useState<'highest' | 'lowest'>('highest');
   const [showCreateCategory, setShowCreateCategory] = useState(false);
   const [visibleProgramCount, setVisibleProgramCount] = useState(PROGRAM_RENDER_BATCH_SIZE);
+  const [dailyCache, setDailyCache] = useState<DailyRecommendationCacheState | null>(() =>
+    loadDailyRecommendationCache(),
+  );
+  const lastSavedCacheKeyRef = useRef<string | null>(
+    dailyCache ? `${dailyCache.dateKey}:${dailyCache.recommendedDeckIds.join(',')}` : null,
+  );
 
   // Nested modal drill-down navigation stack (Program -> Course -> Major Topic -> Subtopic -> Specific Learning Area)
   const [modalStack, setModalStack] = useState<HierarchyAnalyticsNode[]>([]);
@@ -292,7 +519,22 @@ export function StatisticsView({
     Record<string, HierarchyChildrenBatch>
   >({});
 
-  const report = useMemo(() => buildCollectionAnalyticsReport(collection), [collection]);
+  const report = useMemo(
+    () => buildCollectionAnalyticsReport(collection, undefined, dailyCache),
+    [collection, dailyCache],
+  );
+
+  // Persist today's calculated daily recommendation state once per day (avoid repetitive writes/recalculations)
+  useEffect(() => {
+    const nextState = report.dailyRecommendationState;
+    const signature = `${nextState.dateKey}:${nextState.recommendedDeckIds.join(',')}`;
+    if (signature !== lastSavedCacheKeyRef.current) {
+      lastSavedCacheKeyRef.current = signature;
+      saveDailyRecommendationCache(nextState);
+      setDailyCache(nextState);
+    }
+  }, [report.dailyRecommendationState]);
+
   const decksById = useMemo(
     () => new Map(collection.decks.filter((d) => !d.deletedAt).map((d) => [d.id, d])),
     [collection.decks],
@@ -409,21 +651,32 @@ export function StatisticsView({
     [report.hierarchyIndex],
   );
 
-  const handleOpenTopicItem = (item: DeckMasteryOverviewItem) => {
-    if (item.deckId) {
-      onOpenDeck(item.deckId);
-    }
-  };
-
-  // Sort ONLY top-level Programs by pin status and mastery (Major Topics never appear at root)
-  const sortedRoots = useMemo(
-    () =>
-      sortCategoryNodes(
-        report.hierarchyRoots.filter((node) => node.level === 'PROGRAM'),
-        sortOrder,
-      ),
-    [report.hierarchyRoots, sortOrder],
+  const handleOpenAttentionTarget = useCallback(
+    (nodeId: string | null, deckId: string | null) => {
+      const node = nodeId ? findHierarchyNode(report.hierarchyIndex, nodeId) : null;
+      if (node && node.childCount > 0) {
+        const stackNodes: HierarchyAnalyticsNode[] = [];
+        for (const segment of node.path) {
+          const fresh = findHierarchyNode(report.hierarchyIndex, segment.id);
+          if (fresh) stackNodes.push(fresh);
+        }
+        if (stackNodes.length > 0) {
+          handleNavigateToPath(stackNodes);
+          return;
+        }
+      }
+      if (deckId) {
+        onOpenDeck(deckId);
+      } else if (node?.deckId) {
+        onOpenDeck(node.deckId);
+      }
+    },
+    [handleNavigateToPath, onOpenDeck, report.hierarchyIndex],
   );
+
+  // Pre-sorted top-level Programs from the analytics engine (zero render-time sorting)
+  const sortedRoots =
+    sortOrder === 'highest' ? report.programRootsHighest : report.programRootsLowest;
   const visibleRoots = useMemo(
     () => sortedRoots.slice(0, visibleProgramCount),
     [sortedRoots, visibleProgramCount],
@@ -444,7 +697,7 @@ export function StatisticsView({
         </div>
       </div>
 
-      {/* Top KPI Grid — equal fixed-height boxes with adaptive text */}
+      {/* Top KPI Grid — equal fixed-height boxes with zero-reflow typography */}
       <section
         aria-label="Collection summary metrics"
         className="grid grid-cols-2 sm:grid-cols-5 gap-3"
@@ -494,118 +747,48 @@ export function StatisticsView({
         totalCardsInCollection={activeCardsCount}
       />
 
-      {/* Strengths & Weaknesses */}
-      {(report.strengths.length > 0 || report.weaknesses.length > 0) && (
-        <section aria-label="Strengths and areas needing review" className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div className="rounded-2xl p-4 rush-card space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <TrendingUp className="w-4 h-4 text-emerald-500" />
-                <span>Mastered Strengths</span>
-              </div>
-              <span className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-                {report.strengths.length} topic{report.strengths.length === 1 ? '' : 's'}
-              </span>
-            </div>
-            {report.strengths.length === 0 ? (
-              <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
-                Complete at least 3 reviews with ≥70% mastery and ≥80% accuracy to surface strengths.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {report.strengths.slice(0, 4).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleOpenTopicItem(item)}
-                    className="w-full rounded-xl px-3 py-2.5 text-left flex items-center justify-between gap-3 transition-opacity hover:opacity-85"
-                    style={{ backgroundColor: 'var(--rush-surface-2)' }}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <AdaptiveFitText
-                        text={item.title}
-                        maxFontSize={13}
-                        minFontSize={10.5}
-                        maxLines={1}
-                        className="font-semibold"
-                      />
-                      <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
-                        {item.subtitle}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0 tabular-nums">
-                      <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                        {item.metrics.masteryPercent}% mastery
-                      </div>
-                      <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
-                        {formatPercent(item.metrics.accuracyPercent)} acc · {item.metrics.totalReviews} rev
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
+      {/* Recommended to Review — Exact Subtopic Titles, Daily Recalculated & Persisted */}
+      <section
+        aria-label="Recommended to Review"
+        data-testid="recommended-to-review-section"
+        className="rounded-2xl p-4 sm:p-5 rush-card space-y-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-primary)' }} />
+            <h2 className="text-base sm:text-lg font-bold tracking-tight truncate">
+              Recommended to Review
+            </h2>
           </div>
+          <span
+            className="text-[11px] font-medium shrink-0"
+            style={{ color: 'var(--rush-on-muted)' }}
+          >
+            Refreshes daily
+          </span>
+        </div>
 
-          <div className="rounded-2xl p-4 rush-card space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                <TrendingDown className="w-4 h-4 text-rose-500" />
-                <span>Needs Additional Review</span>
-              </div>
-              <span className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-                {report.weaknesses.length} topic{report.weaknesses.length === 1 ? '' : 's'}
-              </span>
-            </div>
-            {report.weaknesses.length === 0 ? (
-              <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
-                No reviewed topics currently flagged as needing urgent review.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {report.weaknesses.slice(0, 4).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleOpenTopicItem(item)}
-                    className="w-full rounded-xl px-3 py-2.5 text-left flex items-center justify-between gap-3 transition-opacity hover:opacity-85"
-                    style={{ backgroundColor: 'var(--rush-surface-2)' }}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <AdaptiveFitText
-                        text={item.title}
-                        maxFontSize={13}
-                        minFontSize={10.5}
-                        maxLines={1}
-                        className="font-semibold"
-                      />
-                      <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
-                        {item.subtitle}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0 tabular-nums">
-                      <div className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                        {item.metrics.masteryPercent}% mastery
-                      </div>
-                      <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
-                        {formatPercent(item.metrics.accuracyPercent)} acc · {item.metrics.difficultCards} difficult
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
+        {report.recommendations.length === 0 ? (
+          <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
+            You&apos;re caught up — no subtopics need urgent review today.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {report.recommendations.map((rec) => (
+              <RecommendationRow key={rec.deckId} rec={rec} onOpenDeck={onOpenDeck} />
+            ))}
           </div>
-        </section>
-      )}
+        )}
+      </section>
 
-      {/* Categorical Learning Progress — Unified Container with Nested Modal Navigation */}
+      {/* Categorical Learning Progress — ONE Unified Visual Container */}
       <section
         aria-label="Categorical Learning Progress"
         data-testid="categorical-learning-progress-section"
-        className="rounded-2xl p-4 sm:p-5 rush-card space-y-4"
+        className="rounded-2xl rush-card overflow-hidden"
       >
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        {/* Unified Header Band */}
+        <div className="px-4 sm:px-5 py-4 flex flex-wrap items-start justify-between gap-3">
           <div className="flex-1 min-w-[200px] space-y-0.5">
             <div className="flex items-center gap-2">
               <Layers className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-primary)' }} />
@@ -652,23 +835,19 @@ export function StatisticsView({
           </div>
         </div>
 
-        {/* All Programs inside ONE unified main container */}
+        {/* All Programs directly inside the same outer card container separated by clean hairlines */}
         {sortedRoots.length === 0 ? (
           <div
-            className="rounded-xl p-6 text-center text-xs border"
+            className="px-4 sm:px-5 py-6 text-center text-xs border-t"
             style={{
               borderColor: 'var(--rush-border)',
-              backgroundColor: 'var(--rush-surface-2)',
               color: 'var(--rush-on-muted)',
             }}
           >
             No categorized programs or courses yet. Create a category or import decks to track learning progress.
           </div>
         ) : (
-          <div
-            data-testid="categorical-programs-grid"
-            className="rush-unified-list rounded-xl overflow-hidden"
-          >
+          <div data-testid="categorical-programs-grid">
             {visibleRoots.map((node) => {
               const deckEntity = node.deckId ? decksById.get(node.deckId) ?? null : null;
               const canPinDeck = Boolean(deckEntity && onTogglePinDeck);
@@ -721,6 +900,93 @@ export function StatisticsView({
             )}
           </div>
         )}
+      </section>
+
+      {/* Study Improvement & Performance — Courses & Major Topics Needing Attention */}
+      <section
+        aria-label="Study Improvement and Performance"
+        data-testid="study-improvement-section"
+        className="rounded-2xl p-4 sm:p-5 rush-card space-y-4"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <TrendingDown className="w-4 h-4 shrink-0 text-rose-400" />
+            <h2 className="text-base sm:text-lg font-bold tracking-tight truncate">
+              Study Improvement &amp; Performance
+            </h2>
+          </div>
+          <span className="text-[11px] tabular-nums shrink-0" style={{ color: 'var(--rush-on-muted)' }}>
+            Min {MIN_REVIEWS_FOR_PERFORMANCE} reviews
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* A. Courses That Need More Attention */}
+          <div data-testid="courses-needing-attention" className="space-y-2.5 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-sm font-bold text-rose-500 dark:text-rose-400 min-w-0">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span className="truncate">Courses That Need More Attention</span>
+              </div>
+              <span className="text-xs tabular-nums shrink-0" style={{ color: 'var(--rush-on-muted)' }}>
+                {report.coursesNeedingAttention.length}
+              </span>
+            </div>
+            {report.coursesNeedingAttention.length === 0 ? (
+              <p
+                className="text-xs rounded-xl px-3.5 py-3"
+                style={{ backgroundColor: 'var(--rush-surface-2)', color: 'var(--rush-on-muted)' }}
+              >
+                {report.overall.totalReviews < MIN_REVIEWS_FOR_PERFORMANCE
+                  ? `Complete at least ${MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews in a course to identify courses needing attention.`
+                  : 'No reviewed courses currently need extra attention — keep up the steady pace.'}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {report.coursesNeedingAttention.map((course) => (
+                  <CourseAttentionCard
+                    key={course.id}
+                    item={course}
+                    onSelect={() => handleOpenAttentionTarget(course.nodeId, course.deckId)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* B. Major Topics That Need More Attention */}
+          <div data-testid="major-topics-needing-attention" className="space-y-2.5 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-sm font-bold text-amber-500 dark:text-amber-400 min-w-0">
+                <BookOpen className="w-4 h-4 shrink-0" />
+                <span className="truncate">Major Topics That Need More Attention</span>
+              </div>
+              <span className="text-xs tabular-nums shrink-0" style={{ color: 'var(--rush-on-muted)' }}>
+                {report.majorTopicsNeedingAttention.length}
+              </span>
+            </div>
+            {report.majorTopicsNeedingAttention.length === 0 ? (
+              <p
+                className="text-xs rounded-xl px-3.5 py-3"
+                style={{ backgroundColor: 'var(--rush-surface-2)', color: 'var(--rush-on-muted)' }}
+              >
+                {report.overall.totalReviews < MIN_REVIEWS_FOR_PERFORMANCE
+                  ? `Complete at least ${MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews in a major topic to surface weak areas.`
+                  : 'No reviewed major topics currently show low accuracy or recurring mistakes.'}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {report.majorTopicsNeedingAttention.map((topic) => (
+                  <MajorTopicAttentionCard
+                    key={topic.id}
+                    item={topic}
+                    onSelect={() => handleOpenAttentionTarget(topic.nodeId, topic.deckId)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       </section>
 
       {/* Nested Drill-Down Modal Stack */}

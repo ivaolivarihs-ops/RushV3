@@ -725,14 +725,12 @@ fun RushAppShell(vm: RushViewModel) {
                     )
                 }
                 composable(RushRoutes.HISTORY) {
-                    val history by vm.recentHistory.collectAsState()
                     val analyticsDashboard by vm.analyticsDashboard.collectAsState()
                     val selectedDeckAnalytics by vm.selectedDeckAnalytics.collectAsState()
                     val hierarchyChildrenByParent by vm.hierarchyChildrenByParent.collectAsState()
                     val totalReviews by vm.totalReviews.collectAsState()
                     val knownReviews by vm.knownReviews.collectAsState()
                     LearningHistoryScreen(
-                        history = history,
                         dashboard = analyticsDashboard,
                         selectedDetail = selectedDeckAnalytics,
                         categories = categories,

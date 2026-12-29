@@ -132,15 +132,89 @@ export interface HierarchyChildrenBatch {
   hasMore: boolean;
 }
 
+export interface ReviewRecommendationItem {
+  deckId: string;
+  /** Exact subtopic title stored in the database — never includes parent paths or category hierarchies. */
+  subtopicTitle: string;
+  priorityScore: number;
+  reason: string;
+  dueCount: number;
+  overdueCount: number;
+  repeatedMistakeCount: number;
+  failedAttempts: number;
+  totalReviews: number;
+  accuracyPercent: number;
+  avgFsrsDifficulty: number;
+  totalCards: number;
+  learnedCount: number;
+  difficultCount: number;
+  learnedPercent: number;
+  difficultPercent: number;
+}
+
+export interface DailyRecommendationCacheState {
+  /** Local calendar date key (YYYY-MM-DD) when recommendations were last calculated. */
+  dateKey: string;
+  /** Ordered list of subtopic deck IDs chosen for dateKey. */
+  recommendedDeckIds: string[];
+  /** Rolling history of previously recommended subtopic IDs keyed by YYYY-MM-DD (pruned to 7 days). */
+  historyByDate: Record<string, string[]>;
+}
+
+export interface CourseAttentionItem {
+  id: string;
+  nodeId: string | null;
+  deckId: string | null;
+  courseTitle: string;
+  programTitle: string | null;
+  totalCards: number;
+  learnedCards: number;
+  learnedPercent: number;
+  masteryPercent: number;
+  accuracyPercent: number;
+  totalReviews: number;
+  failedAttempts: number;
+  difficultCards: number;
+  improvementDeltaPercent: number | null;
+  severityScore: number;
+  reason: string;
+}
+
+export interface MajorTopicAttentionItem {
+  id: string;
+  nodeId: string | null;
+  deckId: string | null;
+  majorTopicTitle: string;
+  courseTitle: string | null;
+  totalCards: number;
+  learnedCards: number;
+  learnedPercent: number;
+  masteryPercent: number;
+  accuracyPercent: number;
+  totalReviews: number;
+  failedAttempts: number;
+  repeatedMistakeCards: number;
+  difficultCards: number;
+  improvementDeltaPercent: number | null;
+  severityScore: number;
+  reason: string;
+}
+
 export interface CollectionAnalyticsReport {
   overall: ScopeAnalyticsMetrics;
   coursesOverview: DeckMasteryOverviewItem[];
   topicsOverview: DeckMasteryOverviewItem[];
   hierarchyRoots: HierarchyAnalyticsNode[];
+  programRootsHighest: HierarchyAnalyticsNode[];
+  programRootsLowest: HierarchyAnalyticsNode[];
   hierarchyIndex: LazyHierarchyIndex;
   nodeIndex: Map<string, HierarchyAnalyticsNode>;
   strengths: DeckMasteryOverviewItem[];
   weaknesses: DeckMasteryOverviewItem[];
+  recommendations: ReviewRecommendationItem[];
+  dailyRecommendationState: DailyRecommendationCacheState;
+  coursesNeedingAttention: CourseAttentionItem[];
+  majorTopicsNeedingAttention: MajorTopicAttentionItem[];
   categorizationMetadata: HierarchicalCategorizationMetadata;
 }
 
@@ -518,6 +592,7 @@ export function toggleSortDirection(mode: DeckMasterySortMode): DeckMasterySortM
 export function buildCollectionAnalyticsReport(
   collection: RushCollection,
   nowMs = Date.now(),
+  dailyCache: DailyRecommendationCacheState | null = null,
 ): CollectionAnalyticsReport {
   const categorizationMetadata = reconcileCategorizationMetadata(collection, { nowMs });
   const activeDecks = collection.decks.filter((d) => !d.deletedAt && !d.isArchived);
@@ -1135,7 +1210,7 @@ export function buildCollectionAnalyticsReport(
     .filter((e): e is LazyHierarchyEntry => Boolean(e))
     .map(materializeSingleNode);
 
-  // --- 3. Strengths & Weaknesses (strictly grounded in real reviewed items) ---
+  // --- 3. Strengths & Weaknesses (legacy compatibility) ---
   const allTopicItems = topicsOverview.length > 0 ? topicsOverview : coursesOverview;
   const strengths = sortDeckMasteryItems(
     allTopicItems.filter((item) => item.metrics.strengthStatus === 'STRENGTH'),
@@ -1146,15 +1221,56 @@ export function buildCollectionAnalyticsReport(
     'LOWEST_MASTERY',
   );
 
+  // --- 4. Daily Subtopic Recommendations (exact subtopic titles, daily persistent, non-repetitive) ---
+  const { recommendations, nextCache: dailyRecommendationState } = computeDailyRecommendations({
+    decks: activeDecks,
+    cardsByDeck,
+    historyByDeck,
+    categorizationMetadata,
+    nowMs,
+    cachedState: dailyCache,
+  });
+
+  // --- 5. Study Improvement & Performance: Courses & Major Topics That Need More Attention ---
+  const { coursesNeedingAttention, majorTopicsNeedingAttention } = buildStudyAttentionGroups({
+    entriesById,
+    cardsByDeck,
+    historyByDeck,
+    activeDecksById,
+    categorizationMetadata,
+    nowMs,
+  });
+
+  // --- 6. Pre-sorted Program root lists (eliminates UI-thread sorting during scroll / toggle) ---
+  const sortPrograms = (order: 'highest' | 'lowest'): HierarchyAnalyticsNode[] =>
+    [...hierarchyRoots].sort((a, b) => {
+      const pinDiff = Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
+      if (pinDiff !== 0) return pinDiff;
+      const masteryDiff =
+        order === 'highest'
+          ? b.metrics.masteryPercent - a.metrics.masteryPercent
+          : a.metrics.masteryPercent - b.metrics.masteryPercent;
+      if (masteryDiff !== 0) return masteryDiff;
+      return a.label.localeCompare(b.label);
+    });
+  const programRootsHighest = sortPrograms('highest');
+  const programRootsLowest = sortPrograms('lowest');
+
   return {
     overall,
     coursesOverview: sortDeckMasteryItems(coursesOverview, 'HIGHEST_MASTERY'),
     topicsOverview: sortDeckMasteryItems(topicsOverview, 'HIGHEST_MASTERY'),
     hierarchyRoots,
+    programRootsHighest,
+    programRootsLowest,
     hierarchyIndex,
     nodeIndex,
     strengths,
     weaknesses,
+    recommendations,
+    dailyRecommendationState,
+    coursesNeedingAttention,
+    majorTopicsNeedingAttention,
     categorizationMetadata,
   };
 }
@@ -1332,5 +1448,696 @@ export function reconcileHierarchyModalStack(
   return next;
 }
 
+export const MAX_DAILY_RECOMMENDATIONS = 5;
+export const DAILY_RECOMMENDATIONS_STORAGE_KEY = 'rush_daily_review_recommendations_v1';
+
+/** Formats a timestamp into a deterministic local calendar day key (YYYY-MM-DD). */
+export function formatLocalDateKey(nowMs: number): string {
+  const d = new Date(nowMs);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function loadDailyRecommendationCache(): DailyRecommendationCacheState | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(DAILY_RECOMMENDATIONS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DailyRecommendationCacheState>;
+    if (typeof parsed.dateKey !== 'string' || !Array.isArray(parsed.recommendedDeckIds)) {
+      return null;
+    }
+    const historyByDate: Record<string, string[]> = {};
+    if (parsed.historyByDate && typeof parsed.historyByDate === 'object') {
+      for (const [k, v] of Object.entries(parsed.historyByDate)) {
+        if (typeof k === 'string' && Array.isArray(v)) {
+          historyByDate[k] = v.filter((id): id is string => typeof id === 'string');
+        }
+      }
+    }
+    return {
+      dateKey: parsed.dateKey,
+      recommendedDeckIds: parsed.recommendedDeckIds.filter((id): id is string => typeof id === 'string'),
+      historyByDate,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveDailyRecommendationCache(state: DailyRecommendationCacheState): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(DAILY_RECOMMENDATIONS_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota / private mode failures gracefully
+  }
+}
+
+function stableHash32(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function pruneHistoryByDate(
+  historyByDate: Record<string, string[]>,
+  todayKey: string,
+  maxDays = 7,
+): Record<string, string[]> {
+  const sortedKeys = Object.keys(historyByDate)
+    .filter((k) => k <= todayKey)
+    .sort()
+    .slice(-maxDays);
+  const pruned: Record<string, string[]> = {};
+  for (const key of sortedKeys) {
+    pruned[key] = historyByDate[key];
+  }
+  return pruned;
+}
+
+interface ScoredSubtopicCandidate {
+  item: ReviewRecommendationItem;
+  baseScore: number;
+  isCriticallyUrgent: boolean;
+}
+
+function evaluateSubtopicDeck(
+  deck: DeckEntity,
+  deckCards: readonly CardEntity[],
+  deckHistory: readonly ReviewHistoryEntity[],
+  nowMs: number,
+  forceInclude = false,
+): ScoredSubtopicCandidate | null {
+  if (deckCards.length === 0) return null;
+
+  const sortedHistory = [...deckHistory].sort((a, b) => a.reviewedAt - b.reviewedAt);
+  const historyByCard = new Map<string, ReviewHistoryEntity[]>();
+  for (const h of sortedHistory) {
+    const list = historyByCard.get(h.cardId);
+    if (list) list.push(h);
+    else historyByCard.set(h.cardId, [h]);
+  }
+
+  let dueCards = 0;
+  let overdueCards = 0;
+  let reviewedCardsCount = 0;
+  let difficultySum = 0;
+  let lowStabilityCount = 0;
+  let repeatedMistakeCount = 0;
+  let learnedCount = 0;
+  let difficultCount = 0;
+
+  for (const card of deckCards) {
+    const cardHist = historyByCard.get(card.id) ?? [];
+    const cardAgainCount = cardHist.filter((h) => h.rating === 'AGAIN').length;
+    const isDue = card.status === 'NEW' || (card.dueAt !== null && card.dueAt <= nowMs);
+    const isOverdue = card.status !== 'NEW' && card.dueAt !== null && card.dueAt <= nowMs;
+    if (isDue) dueCards++;
+    if (isOverdue) overdueCards++;
+
+    if (card.reviewCount > 0 || cardHist.length > 0) {
+      reviewedCardsCount++;
+      difficultySum += card.difficulty;
+      if (card.stability < 3.0) lowStabilityCount++;
+    }
+
+    const hasRepeatedMistakes =
+      cardAgainCount >= 2 || card.lapses >= 2 || card.status === 'RELEARNING';
+    if (hasRepeatedMistakes) {
+      repeatedMistakeCount++;
+    }
+
+    if (cardAgainCount >= 2 || (card.lapses >= 2 && card.difficulty >= 5.5) || card.status === 'RELEARNING') {
+      difficultCount++;
+    } else if (
+      card.reviewCount > 0 &&
+      card.status === 'REVIEW' &&
+      (card.stability >= 3.0 || card.intervalDays >= 3.0) &&
+      cardAgainCount < 2
+    ) {
+      learnedCount++;
+    }
+  }
+
+  const totalReviews = sortedHistory.length;
+  const failedAttempts = sortedHistory.filter((h) => h.rating === 'AGAIN').length;
+  const failRate = totalReviews > 0 ? failedAttempts / totalReviews : 0;
+  const accuracyPercent =
+    totalReviews > 0 ? Math.round(((totalReviews - failedAttempts) / totalReviews) * 100) : 100;
+  const avgDifficulty = reviewedCardsCount > 0 ? difficultySum / reviewedCardsCount : 5.0;
+
+  // Chronological accuracy trend
+  let accuracyDelta = 0;
+  if (sortedHistory.length >= 4) {
+    const mid = Math.floor(sortedHistory.length / 2);
+    const earlier = sortedHistory.slice(0, mid);
+    const recent = sortedHistory.slice(mid);
+    const earlierAcc = (earlier.filter((h) => h.rating !== 'AGAIN').length / earlier.length) * 100;
+    const recentAcc = (recent.filter((h) => h.rating !== 'AGAIN').length / recent.length) * 100;
+    accuracyDelta = Math.round(recentAcc - earlierAcc);
+  }
+  const decliningAccuracy = totalReviews >= 4 && accuracyDelta <= -10;
+
+  const lastReviewedAt =
+    sortedHistory.length > 0
+      ? sortedHistory[sortedHistory.length - 1].reviewedAt
+      : deck.lastStudiedAt;
+  const daysSinceReview =
+    lastReviewedAt !== null ? Math.floor(Math.max(0, nowMs - lastReviewedAt) / DAY_MS) : null;
+  const isStale = daysSinceReview !== null && daysSinceReview >= 7;
+
+  // Guard: do NOT recommend subtopics that are already performing consistently well unless overdue!
+  const isConsistentlyStrong =
+    totalReviews >= 4 &&
+    accuracyPercent >= 85 &&
+    avgDifficulty < 5.2 &&
+    repeatedMistakeCount === 0 &&
+    overdueCards === 0 &&
+    !decliningAccuracy;
+
+  if (isConsistentlyStrong && !forceInclude) {
+    return null;
+  }
+
+  let score = 0;
+  const reasons: string[] = [];
+
+  // 1. Persistent learning difficulties / repeated mistakes (highest priority)
+  if (repeatedMistakeCount > 0) {
+    score += Math.min(32, repeatedMistakeCount * 8.0 + failedAttempts * 1.2);
+    reasons.push(
+      `${repeatedMistakeCount} repeated mistake${repeatedMistakeCount === 1 ? '' : 's'}`,
+    );
+  }
+
+  // 2. Low accuracy / high incorrect answer rate
+  if (totalReviews > 0 && failRate >= 0.2) {
+    score += failRate * 34.0 + Math.min(10.0, failedAttempts * 1.0);
+    reasons.push(`${accuracyPercent}% accuracy`);
+  }
+
+  // 3. Overdue scheduled reviews
+  if (overdueCards > 0) {
+    score += Math.min(26.0, overdueCards * 3.5);
+    reasons.push(`${overdueCards} overdue`);
+  } else if (dueCards > 0 && (totalReviews === 0 || failRate >= 0.12 || isStale)) {
+    score += Math.min(9.0, dueCards * 1.1);
+    reasons.push(`${dueCards} due`);
+  }
+
+  // 4. High FSRS difficulty on reviewed cards
+  if (reviewedCardsCount > 0 && avgDifficulty >= 5.5 && (failRate >= 0.1 || repeatedMistakeCount > 0)) {
+    score += Math.min(16.0, (avgDifficulty - 4.5) * 3.8);
+    if (reasons.length < 3) {
+      reasons.push(`Difficulty ${avgDifficulty.toFixed(1)}`);
+    }
+  }
+
+  // 5. Declining recent accuracy
+  if (decliningAccuracy) {
+    score += 12.0;
+    if (reasons.length < 3) {
+      reasons.push(`Accuracy ${accuracyDelta}%`);
+    }
+  }
+
+  // 6. Fragile low-stability cards
+  if (lowStabilityCount > 0 && !isConsistentlyStrong) {
+    score += Math.min(10.0, lowStabilityCount * 1.5);
+  }
+
+  // 7. Stale review history
+  if (isStale && daysSinceReview !== null && (overdueCards > 0 || avgDifficulty >= 5.2 || dueCards > 0)) {
+    score += Math.min(10.0, daysSinceReview * 0.8);
+    if (reasons.length < 3) {
+      reasons.push(`${daysSinceReview}d since review`);
+    }
+  }
+
+  if (!forceInclude && (score <= 0.5 || reasons.length === 0)) {
+    return null;
+  }
+
+  const totalDeckCards = Math.max(1, deckCards.length);
+  const learnedPercent = Math.round((learnedCount / totalDeckCards) * 100);
+  const difficultPercent = Math.round((difficultCount / totalDeckCards) * 100);
+  const isCriticallyUrgent =
+    repeatedMistakeCount >= 2 || failRate >= 0.45 || overdueCards >= 5;
+
+  return {
+    baseScore: score,
+    isCriticallyUrgent,
+    item: {
+      deckId: deck.id,
+      subtopicTitle: deck.title.trim(),
+      priorityScore: Number(score.toFixed(2)),
+      reason:
+        reasons.length > 0
+          ? reasons.slice(0, 3).join(' · ')
+          : overdueCards > 0
+            ? `${overdueCards} overdue`
+            : 'Scheduled review',
+      dueCount: dueCards,
+      overdueCount: overdueCards,
+      repeatedMistakeCount,
+      failedAttempts,
+      totalReviews,
+      accuracyPercent,
+      avgFsrsDifficulty: Number(avgDifficulty.toFixed(2)),
+      totalCards: deckCards.length,
+      learnedCount,
+      difficultCount,
+      learnedPercent,
+      difficultPercent,
+    },
+  };
+}
+
+/**
+ * Selects eligible subtopic decks and computes daily persistent, non-repetitive recommendations.
+ * - Uses ONLY exact subtopic deck titles (never parent paths or broad categories).
+ * - Reuses today's cached recommendations when already calculated for todayKey (zero lag/shuffling).
+ * - Recalculates once per day using latest performance + a multi-day cooldown to prevent repetition.
+ */
+export function computeDailyRecommendations(params: {
+  decks: readonly DeckEntity[];
+  cardsByDeck: Map<string, CardEntity[]>;
+  historyByDeck: Map<string, ReviewHistoryEntity[]>;
+  categorizationMetadata: HierarchicalCategorizationMetadata;
+  nowMs?: number;
+  cachedState?: DailyRecommendationCacheState | null;
+  maxRecommendations?: number;
+}): {
+  recommendations: ReviewRecommendationItem[];
+  nextCache: DailyRecommendationCacheState;
+} {
+  const {
+    decks,
+    cardsByDeck,
+    historyByDeck,
+    categorizationMetadata,
+    nowMs = Date.now(),
+    cachedState = null,
+    maxRecommendations = MAX_DAILY_RECOMMENDATIONS,
+  } = params;
+
+  const todayKey = formatLocalDateKey(nowMs);
+  const activeDecks = decks.filter((d) => !d.deletedAt && !d.isArchived);
+  const activeDecksById = new Map(activeDecks.map((d) => [d.id, d]));
+
+  // Identify decks that have card-bearing child subdecks so we prefer specific subtopics over broad parent containers
+  const parentsWithCardBearingChildren = new Set<string>();
+  const childrenByParent = new Map<string, DeckEntity[]>();
+  for (const d of activeDecks) {
+    if (d.parentDeckId && activeDecksById.has(d.parentDeckId)) {
+      const list = childrenByParent.get(d.parentDeckId);
+      if (list) list.push(d);
+      else childrenByParent.set(d.parentDeckId, [d]);
+    }
+  }
+  const hasCardInSubtreeCache = new Map<string, boolean>();
+  const hasCardsInSubtree = (deckId: string, visiting = new Set<string>()): boolean => {
+    if (hasCardInSubtreeCache.has(deckId)) return hasCardInSubtreeCache.get(deckId)!;
+    if (visiting.has(deckId)) return false;
+    visiting.add(deckId);
+    let result = (cardsByDeck.get(deckId)?.length ?? 0) > 0;
+    if (!result) {
+      for (const child of childrenByParent.get(deckId) ?? []) {
+        if (hasCardsInSubtree(child.id, visiting)) {
+          result = true;
+          break;
+        }
+      }
+    }
+    visiting.delete(deckId);
+    hasCardInSubtreeCache.set(deckId, result);
+    return result;
+  };
+  for (const d of activeDecks) {
+    const children = childrenByParent.get(d.id) ?? [];
+    if (children.some((c) => hasCardsInSubtree(c.id))) {
+      parentsWithCardBearingChildren.add(d.id);
+    }
+  }
+
+  const decksWithDirectCards = activeDecks.filter((d) => (cardsByDeck.get(d.id)?.length ?? 0) > 0);
+
+  // Strict subtopic preference:
+  // 1. Leaf studyable subtopic decks (not a Program/Course container, not a parent of card-bearing subdecks, not a main deck)
+  const specificSubtopicDecks = decksWithDirectCards.filter((d) => {
+    if (parentsWithCardBearingChildren.has(d.id)) return false;
+    const rec = categorizationMetadata.records[d.id];
+    const lvl = rec?.assignedLevel;
+    if (lvl === 'PROGRAM' || lvl === 'COURSE') return false;
+    if (lvl === 'SUBTOPIC' || lvl === 'SPECIFIC_LEARNING_AREA' || lvl === 'MAJOR_TOPIC') return true;
+    return !d.isMainDeck;
+  });
+
+  // Fallback only if library has no nested/classified subtopics at all
+  const eligibleDecks =
+    specificSubtopicDecks.length > 0
+      ? specificSubtopicDecks
+      : decksWithDirectCards.filter((d) => !parentsWithCardBearingChildren.has(d.id));
+  const eligibleIdSet = new Set(eligibleDecks.map((d) => d.id));
+
+  // Fast path: reuse today's persisted recommendations so they stay stable all day without re-scoring the whole DB
+  if (cachedState && cachedState.dateKey === todayKey && cachedState.recommendedDeckIds.length > 0) {
+    const validIds = cachedState.recommendedDeckIds.filter((id) => eligibleIdSet.has(id));
+    if (validIds.length > 0) {
+      const hydrated: ReviewRecommendationItem[] = [];
+      for (const deckId of validIds.slice(0, maxRecommendations)) {
+        const deck = activeDecksById.get(deckId);
+        if (!deck) continue;
+        const evaluated = evaluateSubtopicDeck(
+          deck,
+          cardsByDeck.get(deckId) ?? [],
+          historyByDeck.get(deckId) ?? [],
+          nowMs,
+          true,
+        );
+        if (evaluated) {
+          hydrated.push(evaluated.item);
+        }
+      }
+      if (hydrated.length > 0) {
+        return {
+          recommendations: hydrated,
+          nextCache: {
+            dateKey: todayKey,
+            recommendedDeckIds: hydrated.map((r) => r.deckId),
+            historyByDate: pruneHistoryByDate(
+              { ...cachedState.historyByDate, [todayKey]: hydrated.map((r) => r.deckId) },
+              todayKey,
+            ),
+          },
+        };
+      }
+    }
+  }
+
+  // New day (or first calculation): score all eligible subtopics from actual performance data
+  const candidates: ScoredSubtopicCandidate[] = [];
+  for (const deck of eligibleDecks) {
+    const scored = evaluateSubtopicDeck(
+      deck,
+      cardsByDeck.get(deck.id) ?? [],
+      historyByDeck.get(deck.id) ?? [],
+      nowMs,
+      false,
+    );
+    if (scored) {
+      candidates.push(scored);
+    }
+  }
+
+  // Build recent recommendation appearance counts from prior days (strictly < todayKey)
+  const priorHistory = cachedState?.historyByDate ?? {};
+  const priorDayKeys = Object.keys(priorHistory)
+    .filter((k) => k < todayKey)
+    .sort()
+    .slice(-3); // Look back 3 recent active days
+  const yesterdayKey = priorDayKeys.length > 0 ? priorDayKeys[priorDayKeys.length - 1] : null;
+
+  const recentAppearances = new Map<string, number>();
+  const shownMostRecently = new Set<string>();
+  for (const dayKey of priorDayKeys) {
+    for (const id of priorHistory[dayKey] ?? []) {
+      recentAppearances.set(id, (recentAppearances.get(id) ?? 0) + 1);
+      if (dayKey === yesterdayKey) {
+        shownMostRecently.add(id);
+      }
+    }
+  }
+
+  const hasAlternativePool = candidates.length > maxRecommendations;
+
+  const ranked = candidates
+    .map((candidate) => {
+      const id = candidate.item.deckId;
+      const recentCount = recentAppearances.get(id) ?? 0;
+      const wasMostRecent = shownMostRecently.has(id);
+
+      let rotationFactor = 1.0;
+      if (hasAlternativePool && recentCount > 0) {
+        if (candidate.isCriticallyUrgent) {
+          // Persistent difficulties stay eligible, with gentle damping after 2+ recent days so other weak subtopics rotate in
+          rotationFactor = recentCount >= 2 ? 0.72 : wasMostRecent ? 0.86 : 0.94;
+        } else {
+          // Standard anti-repetition cooldown so recommendations don't stagnate day after day
+          rotationFactor = wasMostRecent ? 0.52 : Math.max(0.58, 1.0 - recentCount * 0.22);
+        }
+      }
+
+      // Deterministic daily tie-breaker (±1.5%) to break exact score ties without randomizing priority
+      const hashUnit = (stableHash32(`${todayKey}::${id}`) % 1000) / 1000;
+      const tieNudge = 0.985 + hashUnit * 0.03;
+      const adjustedScore = candidate.baseScore * rotationFactor * tieNudge;
+
+      return {
+        adjustedScore,
+        item: {
+          ...candidate.item,
+          priorityScore: Number(adjustedScore.toFixed(2)),
+        },
+      };
+    })
+    .sort((a, b) => {
+      if (b.adjustedScore !== a.adjustedScore) return b.adjustedScore - a.adjustedScore;
+      return a.item.subtopicTitle.localeCompare(b.item.subtopicTitle);
+    })
+    .slice(0, maxRecommendations)
+    .map((r) => r.item);
+
+  const chosenIds = ranked.map((r) => r.deckId);
+  const nextHistory = pruneHistoryByDate(
+    { ...priorHistory, [todayKey]: chosenIds },
+    todayKey,
+  );
+
+  return {
+    recommendations: ranked,
+    nextCache: {
+      dateKey: todayKey,
+      recommendedDeckIds: chosenIds,
+      historyByDate: nextHistory,
+    },
+  };
+}
+
+/**
+ * Computes actionable Courses That Need More Attention and Major Topics That Need More Attention
+ * from real hierarchical review performance. Requires >= MIN_REVIEWS_FOR_PERFORMANCE so unstudied
+ * items never produce misleading warnings.
+ */
+function buildStudyAttentionGroups(params: {
+  entriesById: Map<string, LazyHierarchyEntry>;
+  cardsByDeck: Map<string, CardEntity[]>;
+  historyByDeck: Map<string, ReviewHistoryEntity[]>;
+  activeDecksById: Map<string, DeckEntity>;
+  categorizationMetadata: HierarchicalCategorizationMetadata;
+  nowMs: number;
+}): {
+  coursesNeedingAttention: CourseAttentionItem[];
+  majorTopicsNeedingAttention: MajorTopicAttentionItem[];
+} {
+  const { entriesById, cardsByDeck, historyByDeck, activeDecksById, nowMs } = params;
+
+  const collectScope = (deckIds: readonly string[]) => {
+    const cards: CardEntity[] = [];
+    const history: ReviewHistoryEntity[] = [];
+    for (const did of deckIds) {
+      const c = cardsByDeck.get(did);
+      if (c) cards.push(...c);
+      const h = historyByDeck.get(did);
+      if (h) history.push(...h);
+    }
+    const metrics = computeScopeMetrics({ cards, reviewHistory: history, nowMs });
+    const historyByCard = new Map<string, number>();
+    let failedAttempts = 0;
+    for (const h of history) {
+      if (h.rating === 'AGAIN') {
+        failedAttempts++;
+        historyByCard.set(h.cardId, (historyByCard.get(h.cardId) ?? 0) + 1);
+      }
+    }
+    let repeatedMistakeCards = 0;
+    for (const card of cards) {
+      if (
+        (historyByCard.get(card.id) ?? 0) >= 2 ||
+        card.lapses >= 2 ||
+        card.status === 'RELEARNING'
+      ) {
+        repeatedMistakeCards++;
+      }
+    }
+    return { metrics, failedAttempts, repeatedMistakeCards };
+  };
+
+  const coursesNeedingAttention: CourseAttentionItem[] = [];
+  const majorTopicsNeedingAttention: MajorTopicAttentionItem[] = [];
+  const seenCourseKeys = new Set<string>();
+  const seenMajorTopicKeys = new Set<string>();
+
+  for (const entry of entriesById.values()) {
+    if (entry.level === 'COURSE') {
+      const dedupeKey = `${entry.label.trim().toLowerCase()}::${entry.path.find((p) => p.level === 'PROGRAM')?.label.toLowerCase() ?? ''}`;
+      if (seenCourseKeys.has(dedupeKey)) continue;
+      seenCourseKeys.add(dedupeKey);
+
+      const { metrics, failedAttempts } = collectScope(entry.deckIds);
+      if (metrics.totalReviews < MIN_REVIEWS_FOR_PERFORMANCE || metrics.accuracyPercent === null) {
+        continue;
+      }
+
+      const failRate = metrics.totalReviews > 0 ? failedAttempts / metrics.totalReviews : 0;
+      const needsAttention =
+        metrics.accuracyPercent < 78 ||
+        (metrics.masteryPercent < 45 && metrics.accuracyPercent < 85) ||
+        (failedAttempts >= 3 && failRate >= 0.22) ||
+        (metrics.difficultCards >= 2 && metrics.accuracyPercent < 85) ||
+        (metrics.improvementDeltaPercent !== null &&
+          metrics.improvementDeltaPercent <= -10 &&
+          metrics.accuracyPercent < 85);
+
+      if (!needsAttention) continue;
+
+      const severityScore =
+        (100 - metrics.accuracyPercent) * 1.15 +
+        (100 - metrics.masteryPercent) * 0.65 +
+        Math.min(30, failedAttempts * 2.2) +
+        Math.min(20, metrics.difficultCards * 3.0) +
+        (metrics.improvementDeltaPercent !== null && metrics.improvementDeltaPercent < 0
+          ? Math.min(15, Math.abs(metrics.improvementDeltaPercent) * 0.5)
+          : 0);
+
+      const learnedPercent =
+        metrics.totalCards > 0 ? Math.round((metrics.learnedCards / metrics.totalCards) * 100) : 0;
+      const reasonParts: string[] = [`${metrics.accuracyPercent}% accuracy`];
+      if (failedAttempts > 0) reasonParts.push(`${failedAttempts} incorrect`);
+      if (metrics.difficultCards > 0) reasonParts.push(`${metrics.difficultCards} difficult`);
+      else reasonParts.push(`${learnedPercent}% learned`);
+
+      const programTitle = entry.path.find((p) => p.level === 'PROGRAM')?.label ?? null;
+      const resolvedDeckId =
+        (entry.deckId && activeDecksById.has(entry.deckId) ? entry.deckId : null) ??
+        entry.deckIds.find((id) => activeDecksById.has(id)) ??
+        null;
+
+      coursesNeedingAttention.push({
+        id: `course-attn:${entry.id}`,
+        nodeId: entry.id,
+        deckId: resolvedDeckId,
+        courseTitle: entry.label,
+        programTitle,
+        totalCards: metrics.totalCards,
+        learnedCards: metrics.learnedCards,
+        learnedPercent,
+        masteryPercent: metrics.masteryPercent,
+        accuracyPercent: metrics.accuracyPercent,
+        totalReviews: metrics.totalReviews,
+        failedAttempts,
+        difficultCards: metrics.difficultCards,
+        improvementDeltaPercent: metrics.improvementDeltaPercent,
+        severityScore: Number(severityScore.toFixed(2)),
+        reason: reasonParts.slice(0, 3).join(' · '),
+      });
+    } else if (entry.level === 'MAJOR_TOPIC') {
+      const courseTitle = entry.path.find((p) => p.level === 'COURSE')?.label ?? null;
+      const dedupeKey = `${(courseTitle ?? '').toLowerCase()}::${entry.label.trim().toLowerCase()}`;
+      if (seenMajorTopicKeys.has(dedupeKey)) continue;
+      seenMajorTopicKeys.add(dedupeKey);
+
+      const { metrics, failedAttempts, repeatedMistakeCards } = collectScope(entry.deckIds);
+      if (metrics.totalReviews < MIN_REVIEWS_FOR_PERFORMANCE || metrics.accuracyPercent === null) {
+        continue;
+      }
+
+      const failRate = metrics.totalReviews > 0 ? failedAttempts / metrics.totalReviews : 0;
+      const needsAttention =
+        metrics.accuracyPercent < 78 ||
+        repeatedMistakeCards >= 1 ||
+        (metrics.difficultCards >= 1 && metrics.accuracyPercent < 85) ||
+        (failedAttempts >= 2 && failRate >= 0.2) ||
+        (metrics.improvementDeltaPercent !== null &&
+          metrics.improvementDeltaPercent <= -10 &&
+          metrics.accuracyPercent < 85);
+
+      if (!needsAttention) continue;
+
+      const severityScore =
+        (100 - metrics.accuracyPercent) * 1.2 +
+        Math.min(32, repeatedMistakeCards * 8.0) +
+        Math.min(24, failedAttempts * 2.0) +
+        (100 - metrics.masteryPercent) * 0.5 +
+        (metrics.improvementDeltaPercent !== null && metrics.improvementDeltaPercent < 0
+          ? Math.min(15, Math.abs(metrics.improvementDeltaPercent) * 0.5)
+          : 0);
+
+      const learnedPercent =
+        metrics.totalCards > 0 ? Math.round((metrics.learnedCards / metrics.totalCards) * 100) : 0;
+      const reasonParts: string[] = [`${metrics.accuracyPercent}% accuracy`];
+      if (repeatedMistakeCards > 0) {
+        reasonParts.push(
+          `${repeatedMistakeCards} recurring mistake${repeatedMistakeCards === 1 ? '' : 's'}`,
+        );
+      } else if (failedAttempts > 0) {
+        reasonParts.push(`${failedAttempts} incorrect`);
+      }
+      reasonParts.push(`${metrics.totalReviews} reviews`);
+
+      const resolvedDeckId =
+        (entry.deckId && activeDecksById.has(entry.deckId) ? entry.deckId : null) ??
+        entry.deckIds.find((id) => activeDecksById.has(id)) ??
+        null;
+
+      majorTopicsNeedingAttention.push({
+        id: `topic-attn:${entry.id}`,
+        nodeId: entry.id,
+        deckId: resolvedDeckId,
+        majorTopicTitle: entry.label,
+        courseTitle,
+        totalCards: metrics.totalCards,
+        learnedCards: metrics.learnedCards,
+        learnedPercent,
+        masteryPercent: metrics.masteryPercent,
+        accuracyPercent: metrics.accuracyPercent,
+        totalReviews: metrics.totalReviews,
+        failedAttempts,
+        repeatedMistakeCards,
+        difficultCards: metrics.difficultCards,
+        improvementDeltaPercent: metrics.improvementDeltaPercent,
+        severityScore: Number(severityScore.toFixed(2)),
+        reason: reasonParts.slice(0, 3).join(' · '),
+      });
+    }
+  }
+
+  coursesNeedingAttention.sort((a, b) => {
+    if (b.severityScore !== a.severityScore) return b.severityScore - a.severityScore;
+    if (a.accuracyPercent !== b.accuracyPercent) return a.accuracyPercent - b.accuracyPercent;
+    return a.courseTitle.localeCompare(b.courseTitle);
+  });
+
+  majorTopicsNeedingAttention.sort((a, b) => {
+    if (b.severityScore !== a.severityScore) return b.severityScore - a.severityScore;
+    if (b.repeatedMistakeCards !== a.repeatedMistakeCards) {
+      return b.repeatedMistakeCards - a.repeatedMistakeCards;
+    }
+    return a.majorTopicTitle.localeCompare(b.majorTopicTitle);
+  });
+
+  return {
+    coursesNeedingAttention: coursesNeedingAttention.slice(0, 8),
+    majorTopicsNeedingAttention: majorTopicsNeedingAttention.slice(0, 8),
+  };
+}
+
 export { formatHierarchyPath };
+
 

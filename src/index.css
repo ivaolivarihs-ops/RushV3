@@ -146,9 +146,6 @@
 
 .rush-program-item {
   transition: background-color 140ms ease;
-}
-
-.rush-program-item + .rush-program-item {
   border-top: 1px solid var(--rush-border);
 }
 

@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -58,10 +59,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -73,7 +78,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.rush.flashcards.data.backup.DeckCategorizationRecordDto
 import com.rush.flashcards.data.local.dao.DeckWithStats
-import com.rush.flashcards.data.local.dao.ReviewHistoryItem
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CategoryLevel
@@ -82,19 +86,20 @@ import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.domain.AnalyticsEngine
 import com.rush.flashcards.domain.CategoryDeckHierarchy
 import com.rush.flashcards.domain.CategoryLearningProgress
+import com.rush.flashcards.domain.CourseAttentionItem
 import com.rush.flashcards.domain.DailyReviewTrend
 import com.rush.flashcards.domain.DeckAnalyticsSummary
 import com.rush.flashcards.domain.DeckDetailAnalytics
 import com.rush.flashcards.domain.DeckMasteryCategoryTab
 import com.rush.flashcards.domain.DeckMasterySortMode
 import com.rush.flashcards.domain.DeckOrganizer
-import com.rush.flashcards.domain.FsrsScheduler
 import com.rush.flashcards.domain.HierarchyAnalyticsNode
 import com.rush.flashcards.domain.HierarchyCategorizer
 import com.rush.flashcards.domain.HierarchyChildrenBatch
 import com.rush.flashcards.domain.HierarchyIndexEntry
 import com.rush.flashcards.domain.HierarchyLevel
 import com.rush.flashcards.domain.LazyHierarchyIndex
+import com.rush.flashcards.domain.MajorTopicAttentionItem
 import com.rush.flashcards.domain.ProgressSortOrder
 import com.rush.flashcards.domain.StudyAnalyticsDashboard
 import androidx.compose.ui.platform.LocalDensity
@@ -109,13 +114,11 @@ import com.rush.flashcards.ui.components.StudyHeatmap
 import com.rush.flashcards.domain.GuideTargets
 import com.rush.flashcards.ui.guide.guideTarget
 import com.rush.flashcards.ui.theme.LocalRushThemeTokens
-import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.util.*
 
 @Composable
 fun LearningHistoryScreen(
-    history: List<ReviewHistoryItem>,
     dashboard: StudyAnalyticsDashboard?,
     selectedDetail: DeckDetailAnalytics?,
     categories: List<CategoryEntity> = emptyList(),
@@ -149,7 +152,6 @@ fun LearningHistoryScreen(
     var editingHierarchyDeckId by remember { mutableStateOf<String?>(null) }
     var progressSortOrder by remember { mutableStateOf(ProgressSortOrder.HIGHEST_FIRST) }
     var showCreateCategoryDialog by remember { mutableStateOf(false) }
-    var showRawLog by remember { mutableStateOf(false) }
     var hierarchyModalStack by remember { mutableStateOf<List<HierarchyAnalyticsNode>>(emptyList()) }
     val tokens = LocalRushThemeTokens.current
 
@@ -186,17 +188,27 @@ fun LearningHistoryScreen(
     val allDeckEntities = remember(allDeckSummaries) {
         allDeckSummaries.map { it.deck }
     }
+    // Pre-sorted off the UI thread inside AnalyticsEngine.buildDashboard to avoid composition-time sorting jank.
     val filteredProgramRoots = remember(
+        dashboard.programRootsHighest,
+        dashboard.programRootsLowest,
         dashboard.hierarchyTree,
-        dashboard.hierarchyIndex,
         progressSortOrder
     ) {
-        filterAndSortProgramRoots(
-            roots = dashboard.hierarchyTree,
-            index = dashboard.hierarchyIndex,
-            sortOrder = progressSortOrder,
-            searchQuery = ""
-        )
+        val preSorted = when (progressSortOrder) {
+            ProgressSortOrder.HIGHEST_FIRST -> dashboard.programRootsHighest
+            ProgressSortOrder.LOWEST_FIRST -> dashboard.programRootsLowest
+        }
+        if (preSorted.isNotEmpty() || dashboard.hierarchyTree.none { it.level == HierarchyLevel.PROGRAM }) {
+            preSorted
+        } else {
+            filterAndSortProgramRoots(
+                roots = dashboard.hierarchyTree,
+                index = dashboard.hierarchyIndex,
+                sortOrder = progressSortOrder,
+                searchQuery = ""
+            )
+        }
     }
     var visibleProgramLimit by remember(progressSortOrder) { mutableStateOf(40) }
     val visibleProgramRoots = remember(filteredProgramRoots, visibleProgramLimit) {
@@ -208,22 +220,59 @@ fun LearningHistoryScreen(
     }
     val remainingProgramCount = (filteredProgramRoots.size - visibleProgramRoots.size).coerceAtLeast(0)
 
+    val openHierarchyNodeOrDeck: (String?, String?) -> Unit = remember(dashboard.hierarchyIndex, onOpenDeck, onLoadHierarchyChildren) {
+        { nodeId, deckId ->
+            val resolvedNode = nodeId?.let { AnalyticsEngine.findHierarchyNode(dashboard.hierarchyIndex, it) }
+            if (resolvedNode != null && resolvedNode.childCount > 0) {
+                val pathIds = ArrayList<String>()
+                val seen = HashSet<String>()
+                var cursorId: String? = resolvedNode.id
+                while (cursorId != null && seen.add(cursorId)) {
+                    pathIds.add(cursorId)
+                    cursorId = dashboard.hierarchyIndex.entriesById[cursorId]?.parentId
+                }
+                val targetStack = pathIds.reversed().mapNotNull { id ->
+                    AnalyticsEngine.findHierarchyNode(dashboard.hierarchyIndex, id)
+                }
+                if (targetStack.isNotEmpty()) {
+                    hierarchyModalStack = targetStack
+                    targetStack.forEach { openNode ->
+                        onLoadHierarchyChildren(openNode.id, false)
+                    }
+                } else if (deckId != null) {
+                    onOpenDeck(deckId)
+                }
+            } else if (deckId != null) {
+                onOpenDeck(deckId)
+            } else if (resolvedNode?.primaryDeckId != null) {
+                onOpenDeck(resolvedNode.primaryDeckId)
+            }
+        }
+    }
+
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        item {
-            StudyHeatmap(
-                dailyCounts = heatmapCounts,
-                totalCardsInCollection = totalCardsCount
-            )
+        item(key = "stats_heatmap", contentType = "stats_heatmap") {
+            Box(modifier = Modifier.padding(bottom = 14.dp)) {
+                StudyHeatmap(
+                    dailyCounts = heatmapCounts,
+                    totalCardsInCollection = totalCardsCount
+                )
+            }
         }
 
         // Collection-wide Learned Progress Overview
-        item {
+        item(key = "stats_overview", contentType = "stats_overview") {
             val ov = dashboard.collectionOverview
-            RushModernCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            RushModernCard(
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp)
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -290,30 +339,57 @@ fun LearningHistoryScreen(
             }
         }
 
-        // Personalized Review Recommendations with Dual Concentric Circular Progress Rings
-        item {
-            RushModernCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+        // Personalized Daily Subtopic Review Recommendations (exact subtopic titles only)
+        item(key = "stats_recommendations", contentType = "stats_recommendations") {
+            RushModernCard(
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp)
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "Recommended to Review",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Text(
-                            "Recommended to Review",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            "Refreshes daily",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (dashboard.recommendations.isEmpty()) {
                         Text(
-                            "You're caught up — no decks need urgent review right now.",
+                            "You're caught up — no subtopics need urgent review today.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
                         dashboard.recommendations.forEach { rec ->
+                            val displayTitle = rec.subtopicTitle.ifBlank { rec.deck.title.trim() }
+                            val rowShape = RoundedCornerShape(12.dp)
                             RushGlassSubSurface(
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                shape = rowShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(rowShape)
+                                    .clickable { onOpenDeck(rec.deck.id) }
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -323,15 +399,15 @@ fun LearningHistoryScreen(
                                     DualConcentricProgressRing(
                                         learnedPercent = rec.learnedPercent,
                                         difficultPercent = rec.difficultPercent,
-                                        modifier = Modifier.size(54.dp)
+                                        modifier = Modifier.size(52.dp)
                                     )
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text(
-                                            rec.pathLabel,
+                                            text = displayTitle,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -339,7 +415,7 @@ fun LearningHistoryScreen(
                                             LegendDotLabel(color = CramColors.Difficult, text = "Difficult ${rec.difficultPercent}%")
                                         }
                                         Text(
-                                            rec.reason,
+                                            text = rec.reason,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -350,7 +426,7 @@ fun LearningHistoryScreen(
                                         onClick = { onOpenDeck(rec.deck.id) },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
-                                        Text("Open Deck", style = MaterialTheme.typography.labelMedium)
+                                        Text("Review", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }
@@ -360,50 +436,58 @@ fun LearningHistoryScreen(
             }
         }
 
-        // Categorical Learning Progress — Lazy-rendered Program rows (strictly Programs at top level)
+        // Categorical Learning Progress — ONE seamless unified container with lazy-rendered Program rows
+        val hasPrograms = visibleProgramRoots.isNotEmpty()
         item(key = "categorical_learning_progress_header", contentType = "clp_header") {
-            RushModernCard(
-                shape = RoundedCornerShape(18.dp),
+            UnifiedCategoricalSlice(
+                isTop = true,
+                isBottom = !hasPrograms,
+                showTopDivider = false,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(bottom = if (hasPrograms) 0.dp else 14.dp)
                     .guideTarget(GuideTargets.STATS_CATEGORICAL_SECTION)
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    CategoricalLearningProgressSectionHeader(
-                        totalRoots = filteredProgramRoots.size,
-                        sortOrder = progressSortOrder,
-                        canCreateCategory = onCreateCategoryWithLevel != null,
-                        onChangeSortOrder = { progressSortOrder = it },
-                        onCreateCategoryClick = { showCreateCategoryDialog = true }
+                CategoricalLearningProgressSectionHeader(
+                    totalRoots = filteredProgramRoots.size,
+                    sortOrder = progressSortOrder,
+                    canCreateCategory = onCreateCategoryWithLevel != null,
+                    onChangeSortOrder = { progressSortOrder = it },
+                    onCreateCategoryClick = { showCreateCategoryDialog = true }
+                )
+                if (!hasPrograms) {
+                    HorizontalDivider(
+                        color = if (tokens.isGlossy && tokens.isDark) {
+                            Color.White.copy(alpha = 0.09f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        }
                     )
-                    if (filteredProgramRoots.isEmpty()) {
-                        HorizontalDivider(
-                            color = if (tokens.isGlossy && tokens.isDark) {
-                                Color.White.copy(alpha = 0.09f)
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                            }
-                        )
-                        Text(
-                            text = "No categorized programs yet. Create a Program category or import decks to track learning progress.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp)
-                        )
-                    }
+                    Text(
+                        text = "No categorized programs yet. Create a Program category or import decks to track learning progress.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
                 }
             }
         }
 
-        if (visibleProgramRoots.isNotEmpty()) {
-            items(
+        if (hasPrograms) {
+            val lastVisibleIndex = visibleProgramRoots.lastIndex
+            itemsIndexed(
                 items = visibleProgramRoots,
-                key = { node -> "clp_prog_${node.id}" },
-                contentType = { "clp_program_row" }
-            ) { node ->
-                RushModernCard(
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                key = { _, node -> "clp_prog_${node.id}" },
+                contentType = { _, _ -> "clp_program_row" }
+            ) { index, node ->
+                val isContainerBottom = index == lastVisibleIndex && remainingProgramCount == 0
+                UnifiedCategoricalSlice(
+                    isTop = false,
+                    isBottom = isContainerBottom,
+                    showTopDivider = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = if (isContainerBottom) 14.dp else 0.dp)
                 ) {
                     CategoricalProgramRowItem(
                         node = node,
@@ -434,22 +518,33 @@ fun LearningHistoryScreen(
             }
             if (remainingProgramCount > 0) {
                 item(key = "categorical_learning_progress_load_more", contentType = "clp_footer") {
-                    Row(
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.fillMaxWidth()
+                    UnifiedCategoricalSlice(
+                        isTop = false,
+                        isBottom = true,
+                        showTopDivider = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 14.dp)
                     ) {
-                        FilledTonalButton(
-                            onClick = { visibleProgramLimit += 40 }
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
-                            Text("Show more programs ($remainingProgramCount remaining)")
+                            FilledTonalButton(
+                                onClick = { visibleProgramLimit += 40 }
+                            ) {
+                                Text("Show more programs ($remainingProgramCount remaining)")
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Study Improvement & Performance
-        item {
+        // Study Improvement & Performance — Course & Major Topic Attention Insights
+        item(key = "stats_study_improvement", contentType = "stats_study_improvement") {
             val trend = dashboard.performanceTrend
             RushModernCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -500,100 +595,96 @@ fun LearningHistoryScreen(
                     )
                     DailyTrendBarChart(trends = dashboard.dailyTrends)
 
-                    if (dashboard.attentionDecks.isNotEmpty() || dashboard.strongDecks.isNotEmpty() || dashboard.insufficientDataDecks.isNotEmpty()) {
-                        HorizontalDivider()
+                    HorizontalDivider()
 
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // A. Courses That Need More Attention
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Text(
-                                text = "Needs More Attention",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "Courses That Need More Attention",
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = CramColors.Difficult
                             )
-                            if (dashboard.attentionDecks.isEmpty()) {
+                            if (dashboard.coursesNeedingAttention.isNotEmpty()) {
                                 Text(
-                                    text = "No decks with sufficient Recall attempts (≥ ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} reviews) need attention right now.",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = "${dashboard.coursesNeedingAttention.size} course${if (dashboard.coursesNeedingAttention.size == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                BatteryHealthDeckGrid(
-                                    items = dashboard.attentionDecks.take(6),
-                                    percentSelector = { it.accuracyPercent },
-                                    colorSelector = { CramColors.Difficult },
-                                    onOpenDeck = onOpenDeck
                                 )
                             }
                         }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (dashboard.coursesNeedingAttention.isEmpty()) {
                             Text(
-                                text = "Performing Well",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = CramColors.Easy
-                            )
-                            if (dashboard.strongDecks.isEmpty()) {
-                                Text(
-                                    text = "No decks have reached ≥ ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews with solid accuracy yet.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                BatteryHealthDeckGrid(
-                                    items = dashboard.strongDecks.take(6),
-                                    percentSelector = { it.accuracyPercent },
-                                    colorSelector = { CramColors.Easy },
-                                    onOpenDeck = onOpenDeck
-                                )
-                            }
-                        }
-
-                        if (dashboard.insufficientDataDecks.isNotEmpty()) {
-                            Text(
-                                text = "${dashboard.insufficientDataDecks.size} deck${if (dashboard.insufficientDataDecks.size == 1) "" else "s"} unstudied or under ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews (insufficient data — excluded above).",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = if (trend.totalReviews < AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE) {
+                                    "Complete at least ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews in a course to identify courses needing attention."
+                                } else {
+                                    "No reviewed courses are currently struggling — keep up the steady pace."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        } else {
+                            dashboard.coursesNeedingAttention.forEach { course ->
+                                CourseAttentionRow(
+                                    item = course,
+                                    onClick = { openHierarchyNodeOrDeck(course.nodeId, course.deckId) }
+                                )
+                            }
                         }
                     }
-                }
-            }
-        }
 
-        // (Consolidated into Categorical Learning Progress above — no duplicate Hierarchical Analytics section)
-
-        item {
-            TextButton(onClick = { showRawLog = !showRawLog }) {
-                Text(if (showRawLog) "Hide Recent Review Log" else "Show Recent Review Log (${history.size})")
-            }
-        }
-
-        if (showRawLog) {
-            val formatter = SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault())
-            items(history.take(30), key = { it.history.id }) { item ->
-                RushModernCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                item.deckTitle,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(item.history.rating.name, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    HorizontalDivider(
+                        color = if (tokens.isGlossy && tokens.isDark) {
+                            Color.White.copy(alpha = 0.08f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                         }
-                        Text(
-                            item.cardFront,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2
-                        )
-                        Text(
-                            "${FsrsScheduler.formatInterval(item.history.previousIntervalDays)} → ${FsrsScheduler.formatInterval(item.history.newIntervalDays)} • ${formatter.format(Date(item.history.reviewedAt))}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    )
+
+                    // B. Major Topics That Need More Attention
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Major Topics That Need More Attention",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = CramColors.Moderate
+                            )
+                            if (dashboard.majorTopicsNeedingAttention.isNotEmpty()) {
+                                Text(
+                                    text = "${dashboard.majorTopicsNeedingAttention.size} topic${if (dashboard.majorTopicsNeedingAttention.size == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (dashboard.majorTopicsNeedingAttention.isEmpty()) {
+                            Text(
+                                text = if (trend.totalReviews < AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE) {
+                                    "Complete at least ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews in a major topic to surface weak areas."
+                                } else {
+                                    "No reviewed major topics currently show low accuracy or recurring mistakes."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            dashboard.majorTopicsNeedingAttention.forEach { topic ->
+                                MajorTopicAttentionRow(
+                                    item = topic,
+                                    onClick = { openHierarchyNodeOrDeck(topic.nodeId, topic.deckId) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -915,34 +1006,406 @@ private fun StatMetricBox(
             modifier = Modifier.fillMaxSize().padding(10.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            AdaptiveFitText(
+            Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                maxFontSize = 11.5.sp,
-                minFontSize = 8.5.sp,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth()
             )
-            AdaptiveFitText(
+            Text(
                 text = value,
                 style = MaterialTheme.typography.titleMedium,
-                maxFontSize = 18.sp,
-                minFontSize = 12.sp,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.Bold,
                 color = valueColor,
                 modifier = Modifier.fillMaxWidth()
             )
-            AdaptiveFitText(
+            Text(
                 text = sub,
                 style = MaterialTheme.typography.labelSmall,
-                maxFontSize = 10.5.sp,
-                minFontSize = 8.sp,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
                 maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+    }
+}
+
+@Composable
+private fun CourseAttentionRow(
+    item: CourseAttentionItem,
+    onClick: () -> Unit
+) {
+    val tokens = LocalRushThemeTokens.current
+    val shape = RoundedCornerShape(12.dp)
+    val trackColor = if (tokens.isGlossy && tokens.isDark) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    val accColor = when {
+        item.accuracyPercent < 60 -> CramColors.Difficult
+        item.accuracyPercent < 75 -> CramColors.Moderate
+        else -> CramColors.Easy
+    }
+    val barProgress = item.accuracyPercent.coerceIn(0, 100)
+    RushGlassSubSurface(
+        shape = shape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = item.courseTitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!item.programTitle.isNullOrBlank()) {
+                        Text(
+                            text = item.programTitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${item.accuracyPercent}% acc",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = accColor
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(trackColor)
+            ) {
+                if (barProgress > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(barProgress / 100f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(accColor)
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = item.reason,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "${item.masteryPercent}% mastered",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MajorTopicAttentionRow(
+    item: MajorTopicAttentionItem,
+    onClick: () -> Unit
+) {
+    val tokens = LocalRushThemeTokens.current
+    val shape = RoundedCornerShape(12.dp)
+    val trackColor = if (tokens.isGlossy && tokens.isDark) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    val accColor = when {
+        item.accuracyPercent < 60 -> CramColors.Difficult
+        item.accuracyPercent < 75 -> CramColors.Moderate
+        else -> CramColors.Easy
+    }
+    val barProgress = item.accuracyPercent.coerceIn(0, 100)
+    RushGlassSubSurface(
+        shape = shape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (!item.courseTitle.isNullOrBlank()) {
+                        Text(
+                            text = item.courseTitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = item.majorTopicTitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${item.accuracyPercent}% acc",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = accColor
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(trackColor)
+            ) {
+                if (barProgress > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(barProgress / 100f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(accColor)
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = item.reason,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "${item.masteryPercent}% mastered",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Lightweight seamless container slice for Categorical Learning Progress.
+ * Renders header, lazy Program rows, and optional Load More footer inside ONE unified
+ * rounded outer container with crisp hairlines — avoiding per-row card elevation, glossy
+ * sheen overdraw, and visual fragmentation while preserving LazyColumn virtualization.
+ */
+@Composable
+private fun UnifiedCategoricalSlice(
+    isTop: Boolean,
+    isBottom: Boolean,
+    showTopDivider: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val tokens = LocalRushThemeTokens.current
+    val cornerDp = 18.dp
+    val sliceShape = remember(isTop, isBottom) {
+        RoundedCornerShape(
+            topStart = if (isTop) cornerDp else 0.dp,
+            topEnd = if (isTop) cornerDp else 0.dp,
+            bottomStart = if (isBottom) cornerDp else 0.dp,
+            bottomEnd = if (isBottom) cornerDp else 0.dp
+        )
+    }
+    val containerFill = if (tokens.isGlossy) {
+        tokens.surfaceTop
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val outerBorderColor = if (tokens.isGlossy) {
+        tokens.borderBottom
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    }
+    val topHighlightColor = if (tokens.isGlossy) {
+        tokens.borderTop
+    } else {
+        outerBorderColor
+    }
+    val dividerColor = if (tokens.isGlossy && tokens.isDark) {
+        Color.White.copy(alpha = 0.09f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+    }
+    val contentColor = if (tokens.isGlossy && tokens.isDark) {
+        Color.White
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Box(
+        modifier = modifier
+            .clip(sliceShape)
+            .background(containerFill)
+            .drawWithContent {
+                drawContent()
+                val strokePx = 1.dp.toPx()
+                val half = strokePx / 2f
+                val radiusPx = cornerDp.toPx()
+                val w = size.width
+                val h = size.height
+
+                if (showTopDivider) {
+                    drawLine(
+                        color = dividerColor,
+                        start = Offset(strokePx, 0.5f),
+                        end = Offset(w - strokePx, 0.5f),
+                        strokeWidth = 0.75.dp.toPx()
+                    )
+                }
+
+                when {
+                    isTop && isBottom -> {
+                        drawRoundRect(
+                            color = outerBorderColor,
+                            topLeft = Offset(half, half),
+                            size = Size(w - strokePx, h - strokePx),
+                            cornerRadius = CornerRadius(radiusPx, radiusPx),
+                            style = Stroke(width = strokePx)
+                        )
+                    }
+                    isTop -> {
+                        val path = Path().apply {
+                            moveTo(half, h)
+                            lineTo(half, radiusPx)
+                            arcTo(
+                                rect = Rect(half, half, radiusPx * 2f - half, radiusPx * 2f - half),
+                                startAngleDegrees = 180f,
+                                sweepAngleDegrees = 90f,
+                                forceMoveTo = false
+                            )
+                            lineTo(w - radiusPx, half)
+                            arcTo(
+                                rect = Rect(w - radiusPx * 2f + half, half, w - half, radiusPx * 2f - half),
+                                startAngleDegrees = 270f,
+                                sweepAngleDegrees = 90f,
+                                forceMoveTo = false
+                            )
+                            lineTo(w - half, h)
+                        }
+                        drawPath(path = path, color = topHighlightColor, style = Stroke(width = strokePx))
+                    }
+                    isBottom -> {
+                        val path = Path().apply {
+                            moveTo(half, 0f)
+                            lineTo(half, h - radiusPx)
+                            arcTo(
+                                rect = Rect(half, h - radiusPx * 2f + half, radiusPx * 2f - half, h - half),
+                                startAngleDegrees = 180f,
+                                sweepAngleDegrees = -90f,
+                                forceMoveTo = false
+                            )
+                            lineTo(w - radiusPx, h - half)
+                            arcTo(
+                                rect = Rect(w - radiusPx * 2f + half, h - radiusPx * 2f + half, w - half, h - half),
+                                startAngleDegrees = 90f,
+                                sweepAngleDegrees = -90f,
+                                forceMoveTo = false
+                            )
+                            lineTo(w - half, 0f)
+                        }
+                        drawPath(path = path, color = outerBorderColor, style = Stroke(width = strokePx))
+                    }
+                    else -> {
+                        drawLine(
+                            color = outerBorderColor,
+                            start = Offset(half, 0f),
+                            end = Offset(half, h),
+                            strokeWidth = strokePx
+                        )
+                        drawLine(
+                            color = outerBorderColor,
+                            start = Offset(w - half, 0f),
+                            end = Offset(w - half, h),
+                            strokeWidth = strokePx
+                        )
+                    }
+                }
+            }
+    ) {
+        CompositionLocalProvider(LocalContentColor provides contentColor) {
+            Column(modifier = Modifier.fillMaxWidth(), content = content)
         }
     }
 }
@@ -2002,12 +2465,11 @@ private fun CategoricalLearningProgressSectionHeader(
                 tint = MaterialTheme.colorScheme.primary
             )
             Column(modifier = Modifier.weight(1f)) {
-                AdaptiveFitText(
+                Text(
                     text = "Categorical Learning Progress",
                     style = MaterialTheme.typography.titleMedium,
-                    maxFontSize = 15.5.sp,
-                    minFontSize = 11.5.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth()
@@ -2091,12 +2553,11 @@ private fun CategoricalProgramRowItem(
                     .background(levelAccent)
             )
             Column(modifier = Modifier.weight(1f)) {
-                AdaptiveFitText(
+                Text(
                     text = node.name,
                     style = MaterialTheme.typography.titleSmall,
-                    maxFontSize = 14.5.sp,
-                    minFontSize = 10.5.sp,
                     maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth()
@@ -2190,7 +2651,8 @@ private fun CategoricalProgramRowItem(
             learningCards = node.learningCards,
             reviewCards = node.reviewCards,
             maxFontSize = 10.5.sp,
-            minFontSize = 8.sp
+            minFontSize = 8.sp,
+            useIntrinsicSafeLayout = true
         )
     }
 }
@@ -2987,12 +3449,12 @@ private fun NestedCategoryItemCard(
                             .clip(CircleShape)
                             .background(levelAccent)
                     )
-                    AdaptiveFitText(
+                    Text(
                         text = subMeta,
                         style = MaterialTheme.typography.labelSmall,
-                        maxFontSize = 10.sp,
-                        minFontSize = 7.5.sp,
+                        fontSize = 10.sp,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         fontWeight = FontWeight.SemiBold,
                         color = levelAccent,
                         modifier = Modifier.weight(1f)
@@ -3043,28 +3505,28 @@ private fun NestedCategoryItemCard(
                 }
             }
 
-            // Middle: Adaptive category name + cards summary + counters
+            // Middle: Category name + cards summary + lightweight counters (no BoxWithConstraints subcomposition)
             Column(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                AdaptiveFitText(
+                Text(
                     text = node.name,
                     style = MaterialTheme.typography.titleSmall,
-                    maxFontSize = 15.sp,
-                    minFontSize = 9.sp,
+                    fontSize = 13.5.sp,
+                    lineHeight = 16.5.sp,
                     maxLines = 2,
-                    maxHeight = 40.dp,
+                    overflow = TextOverflow.Ellipsis,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth()
                 )
-                AdaptiveFitText(
+                Text(
                     text = "${node.totalCards} ${if (node.totalCards == 1) "card" else "cards"} • ${node.learnedCards} mastered",
                     style = MaterialTheme.typography.labelSmall,
-                    maxFontSize = 11.sp,
-                    minFontSize = 8.sp,
+                    fontSize = 10.5.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -3072,8 +3534,9 @@ private fun NestedCategoryItemCard(
                     newCards = node.newCards,
                     learningCards = node.learningCards,
                     reviewCards = node.reviewCards,
-                    maxFontSize = 11.sp,
+                    maxFontSize = 10.5.sp,
                     minFontSize = 8.sp,
+                    useIntrinsicSafeLayout = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             }

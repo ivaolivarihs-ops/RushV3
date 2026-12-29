@@ -798,31 +798,43 @@ class RushRepository(
         val history: List<ReviewHistoryEntity>
         val categories: List<CategoryEntity>
         val stored: HierarchicalCategorizationMetadataDto?
+        val storedDailyRecRaw: String?
         withContext(Dispatchers.IO) {
             decks = deckDao.getAllOnce()
             cards = cardDao.getAllOnce()
             history = historyDao.getAllOnce()
             categories = categoryDao.getAllOnce()
             stored = loadStoredCategorizationMetadataPaged()
+            storedDailyRecRaw = settingsDao.getValue(AnalyticsEngine.DAILY_RECOMMENDATIONS_SETTINGS_KEY)
         }
-        val (dashboard, shouldPersist) = withContext(Dispatchers.Default) {
+        val storedDailyCache = AnalyticsEngine.decodeDailyRecommendationCache(storedDailyRecRaw)
+        val (dashboard, shouldPersistMeta, shouldPersistDailyRec) = withContext(Dispatchers.Default) {
             val built = AnalyticsEngine.buildDashboard(
                 decks = decks,
                 cards = cards,
                 history = history,
                 categories = categories,
-                categorizationMetadata = stored
+                categorizationMetadata = stored,
+                dailyRecommendationCache = storedDailyCache
             )
-            val changed = stored == null ||
+            val metaChanged = stored == null ||
                 stored.records.keys != built.categorizationMetadata.records.keys ||
                 stored.records.any { (id, prevRec) ->
                     val nextRec = built.categorizationMetadata.records[id]
                     nextRec == null || prevRec.source != nextRec.source || prevRec.assignedLevel != nextRec.assignedLevel
                 }
-            built to changed
+            val dailyRecChanged = storedDailyCache != built.dailyRecommendationCache &&
+                built.dailyRecommendationCache.dateKey.isNotBlank()
+            Triple(built, metaChanged, dailyRecChanged)
         }
-        if (shouldPersist) {
+        if (shouldPersistMeta) {
             persistCategorizationMetadataDiff(stored, dashboard.categorizationMetadata)
+        }
+        if (shouldPersistDailyRec) {
+            withContext(Dispatchers.IO) {
+                val encoded = AnalyticsEngine.encodeDailyRecommendationCache(dashboard.dailyRecommendationCache)
+                settingsDao.set(AppSettingsEntity(AnalyticsEngine.DAILY_RECOMMENDATIONS_SETTINGS_KEY, encoded))
+            }
         }
         return dashboard
     }

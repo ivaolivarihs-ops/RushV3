@@ -418,3 +418,214 @@ test('nested modal navigation helpers push, pop, guard cycles, resolve child lev
   assert.equal(reconciled[2].metrics.learnedCards, resp.metrics.learnedCards);
 });
 
+test('Recommended to Review displays exact subtopic titles only and excludes broad containers and strong non-overdue topics', () => {
+  const report = buildCollectionAnalyticsReport(buildTestCollection(), NOW);
+
+  assert.ok(report.recommendations.length >= 1, 'Expected at least one struggling subtopic recommendation');
+  for (const rec of report.recommendations) {
+    assert.ok(!rec.subtopicTitle.includes('›'), `Subtopic title should not contain hierarchy arrows: ${rec.subtopicTitle}`);
+    assert.ok(!rec.subtopicTitle.includes('/'), `Subtopic title should not contain slash paths: ${rec.subtopicTitle}`);
+    assert.ok(!rec.subtopicTitle.includes('→'), `Subtopic title should not contain arrows: ${rec.subtopicTitle}`);
+    assert.notEqual(rec.subtopicTitle, 'BSN');
+    assert.notEqual(rec.subtopicTitle, 'Medical-Surgical Nursing');
+    assert.notEqual(rec.subtopicTitle, 'Respiratory');
+  }
+
+  // COPD is struggling (50% accuracy, 5 lapses, overdue) -> must be recommended as exact title "COPD"
+  const copdRec = report.recommendations.find((r) => r.deckId === 'd-copd');
+  assert.ok(copdRec, 'Expected COPD to be recommended');
+  assert.equal(copdRec.subtopicTitle, 'COPD');
+
+  // Asthma is consistently strong (100% accuracy, 0 lapses, not overdue) -> must NOT be recommended
+  assert.equal(
+    report.recommendations.some((r) => r.deckId === 'd-asthma'),
+    false,
+    'Strong non-overdue subtopic Asthma should not be recommended',
+  );
+});
+
+test('Daily recommendations persist on the same day, rotate non-repetitively on subsequent days, and prune deleted decks', () => {
+  const base = buildTestCollection();
+  // Create 8 distinct struggling subtopics under Respiratory so daily rotation can select different deserving topics across days
+  const extraSubtopics = [
+    'Standard Precautions',
+    'Airborne Isolation',
+    'Droplet Isolation',
+    'Contact Precautions',
+    'Hand Hygiene',
+    'Sterile Technique',
+    'PPE Donning',
+    'PPE Doffing',
+  ];
+  const extraDecks: DeckEntity[] = extraSubtopics.map((title, idx) =>
+    makeDeck({ id: `d-sub-${idx}`, title, parentDeckId: 'd-resp' }),
+  );
+  const extraCards: CardEntity[] = extraDecks.map((d, idx) =>
+    makeCard({
+      id: `c-sub-${idx}`,
+      deckId: d.id,
+      status: 'RELEARNING',
+      difficulty: 7.4 + (idx % 3) * 0.2,
+      stability: 1.0,
+      intervalDays: 1,
+      reviewCount: 5,
+      correctCount: 2,
+      lapses: 3,
+      lastReviewedAt: NOW - 2 * DAY,
+      dueAt: NOW - (idx + 1) * 3_600_000,
+    }),
+  );
+  const extraHistory: ReviewHistoryEntity[] = extraDecks.flatMap((d, idx) => [
+    makeHistory(`hs-${idx}-1`, `c-sub-${idx}`, d.id, 'AGAIN', 4, 1),
+    makeHistory(`hs-${idx}-2`, `c-sub-${idx}`, d.id, 'AGAIN', 3, 1),
+    makeHistory(`hs-${idx}-3`, `c-sub-${idx}`, d.id, 'GOOD', 2, 1),
+    makeHistory(`hs-${idx}-4`, `c-sub-${idx}`, d.id, 'AGAIN', 1, 1),
+  ]);
+
+  const col: RushCollection = {
+    ...base,
+    decks: [...base.decks, ...extraDecks],
+    cards: [...base.cards, ...extraCards],
+    reviewHistory: [...base.reviewHistory, ...extraHistory],
+  };
+
+  // Day 1 calculation
+  const day1 = buildCollectionAnalyticsReport(col, NOW, null);
+  assert.equal(day1.recommendations.length, 5);
+  assert.ok(day1.dailyRecommendationState.dateKey.length === 10);
+  const day1Ids = day1.recommendations.map((r) => r.deckId);
+
+  // Same day (2 hours later) with cached state -> must return identical list without shuffling
+  const day1Later = buildCollectionAnalyticsReport(col, NOW + 2 * 3_600_000, day1.dailyRecommendationState);
+  assert.deepEqual(
+    day1Later.recommendations.map((r) => r.deckId),
+    day1Ids,
+    'Same-day reopen must keep recommendations consistent without reshuffling',
+  );
+
+  // Day 2 (+24h) with Day 1 cache -> recalculates and rotates in non-repeated deserving subtopics
+  const day2 = buildCollectionAnalyticsReport(col, NOW + DAY, day1.dailyRecommendationState);
+  assert.equal(day2.recommendations.length, 5);
+  const day2Ids = day2.recommendations.map((r) => r.deckId);
+  assert.notEqual(day2.dailyRecommendationState.dateKey, day1.dailyRecommendationState.dateKey);
+  const newlyRotatedIn = day2Ids.filter((id) => !day1Ids.includes(id));
+  assert.ok(
+    newlyRotatedIn.length >= 2,
+    `Expected Day 2 to rotate in non-repeated struggling subtopics, got day1=${day1Ids.join(',')} day2=${day2Ids.join(',')}`,
+  );
+
+  // Deleted deck in same-day cache should be pruned cleanly
+  const removedId = day1Ids[0];
+  const colWithDeleted: RushCollection = {
+    ...col,
+    decks: col.decks.map((d) => (d.id === removedId ? { ...d, deletedAt: NOW } : d)),
+  };
+  const afterDelete = buildCollectionAnalyticsReport(
+    colWithDeleted,
+    NOW + 1000,
+    day1.dailyRecommendationState,
+  );
+  assert.equal(
+    afterDelete.recommendations.some((r) => r.deckId === removedId),
+    false,
+    'Deleted deck must not remain in cached recommendations',
+  );
+});
+
+test('Study Improvement & Performance identifies struggling Courses and Major Topics with actual titles and excludes strong/unstudied items', () => {
+  const base = buildTestCollection();
+  // Add a strong Course + Major Topic that should NOT be flagged, and an unstudied Course
+  const strongCourse = makeDeck({ id: 'd-pharm', title: 'Pharmacology', parentDeckId: 'd-bsn' });
+  const strongTopic = makeDeck({ id: 'd-autonomics', title: 'Autonomics', parentDeckId: 'd-pharm' });
+  const strongCard = makeCard({
+    id: 'c-pharm-1',
+    deckId: 'd-autonomics',
+    status: 'REVIEW',
+    stability: 22,
+    intervalDays: 20,
+    difficulty: 3.1,
+    reviewCount: 5,
+    correctCount: 5,
+    lapses: 0,
+    lastReviewedAt: NOW - DAY,
+    dueAt: NOW + 15 * DAY,
+  });
+  const strongHistory = [
+    makeHistory('hp-s1', 'c-pharm-1', 'd-autonomics', 'GOOD', 5, 1),
+    makeHistory('hp-s2', 'c-pharm-1', 'd-autonomics', 'GOOD', 4, 3),
+    makeHistory('hp-s3', 'c-pharm-1', 'd-autonomics', 'EASY', 3, 7),
+    makeHistory('hp-s4', 'c-pharm-1', 'd-autonomics', 'EASY', 2, 14),
+    makeHistory('hp-s5', 'c-pharm-1', 'd-autonomics', 'EASY', 1, 20),
+  ];
+
+  // Make Respiratory + Medical-Surgical clearly below threshold by adding another weak subtopic review
+  const col: RushCollection = {
+    ...base,
+    decks: [...base.decks, strongCourse, strongTopic],
+    cards: [...base.cards, strongCard],
+    reviewHistory: [...base.reviewHistory, ...strongHistory],
+  };
+
+  const report = buildCollectionAnalyticsReport(col, NOW);
+
+  // Medical-Surgical Nursing has 7 failed attempts / 20 reviews (65% accuracy) + 1 difficult card -> needs attention
+  const msCourse = report.coursesNeedingAttention.find((c) => c.courseTitle === 'Medical-Surgical Nursing');
+  assert.ok(msCourse, 'Expected Medical-Surgical Nursing in coursesNeedingAttention');
+  assert.equal(msCourse.programTitle, 'BSN');
+  assert.ok(msCourse.accuracyPercent < 75);
+  assert.ok(msCourse.failedAttempts >= 5);
+
+  // Pharmacology has 100% accuracy and 0 lapses -> excluded
+  assert.equal(
+    report.coursesNeedingAttention.some((c) => c.courseTitle === 'Pharmacology'),
+    false,
+    'Strong Pharmacology course must not appear in coursesNeedingAttention',
+  );
+
+  // Major Topic: Respiratory under Medical-Surgical Nursing must include BOTH actual courseTitle and majorTopicTitle
+  const respTopic = report.majorTopicsNeedingAttention.find((t) => t.majorTopicTitle === 'Respiratory');
+  assert.ok(respTopic, 'Expected Respiratory in majorTopicsNeedingAttention');
+  assert.equal(respTopic.courseTitle, 'Medical-Surgical Nursing');
+  assert.ok(respTopic.failedAttempts >= 5);
+
+  // Unstudied Hypertension and strong Autonomics must NOT appear in majorTopicsNeedingAttention
+  assert.equal(
+    report.majorTopicsNeedingAttention.some((t) => t.majorTopicTitle === 'Hypertension'),
+    false,
+    'Unstudied Hypertension must not appear in majorTopicsNeedingAttention',
+  );
+  assert.equal(
+    report.majorTopicsNeedingAttention.some((t) => t.majorTopicTitle === 'Autonomics'),
+    false,
+    'Strong Autonomics must not appear in majorTopicsNeedingAttention',
+  );
+});
+
+test('Pre-sorted programRootsHighest and programRootsLowest sort pinned first then mastery descending/ascending', () => {
+  const col: RushCollection = {
+    ...buildTestCollection(),
+    decks: [
+      makeDeck({ id: 'p-low', title: 'Alpha Program' }),
+      makeDeck({ id: 'p-high', title: 'Beta Program' }),
+      makeDeck({ id: 'p-pin', title: 'Pinned Program', isPinned: true }),
+    ],
+    cards: [
+      makeCard({ id: 'cl1', deckId: 'p-low', status: 'NEW' }),
+      makeCard({ id: 'ch1', deckId: 'p-high', status: 'REVIEW', stability: 14, reviewCount: 3, correctCount: 3 }),
+      makeCard({ id: 'cp1', deckId: 'p-pin', status: 'LEARNING', reviewCount: 1 }),
+    ],
+    reviewHistory: [],
+  };
+
+  const report = buildCollectionAnalyticsReport(col, NOW);
+  assert.deepEqual(
+    report.programRootsHighest.map((n) => n.label),
+    ['Pinned Program', 'Beta Program', 'Alpha Program'],
+  );
+  assert.deepEqual(
+    report.programRootsLowest.map((n) => n.label),
+    ['Pinned Program', 'Alpha Program', 'Beta Program'],
+  );
+});
+
+

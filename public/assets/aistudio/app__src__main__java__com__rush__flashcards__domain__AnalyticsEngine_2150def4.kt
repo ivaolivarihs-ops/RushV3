@@ -11,9 +11,13 @@ import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.data.local.entity.ReviewRating
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -130,7 +134,63 @@ data class ReviewRecommendation(
     val learnedCount: Int = 0,
     val difficultCount: Int = 0,
     val learnedPercent: Int = 0,
-    val difficultPercent: Int = 0
+    val difficultPercent: Int = 0,
+    val subtopicTitle: String = deck.title.trim(),
+    val overdueCount: Int = 0,
+    val repeatedMistakeCount: Int = 0,
+    val failedAttempts: Int = 0,
+    val totalReviews: Int = 0
+)
+
+@Serializable
+data class DailyRecommendationCacheDto(
+    val dateKey: String = "",
+    val recommendedDeckIds: List<String> = emptyList(),
+    val historyByDate: Map<String, List<String>> = emptyMap()
+)
+
+data class DailyRecommendationResult(
+    val recommendations: List<ReviewRecommendation>,
+    val cacheState: DailyRecommendationCacheDto
+)
+
+data class CourseAttentionItem(
+    val id: String,
+    val nodeId: String?,
+    val deckId: String?,
+    val courseTitle: String,
+    val programTitle: String?,
+    val totalCards: Int,
+    val learnedCards: Int,
+    val learnedPercent: Int,
+    val masteryPercent: Int,
+    val accuracyPercent: Int,
+    val totalReviews: Int,
+    val failedAttempts: Int,
+    val difficultCards: Int,
+    val improvementDelta: Int,
+    val severityScore: Double,
+    val reason: String
+)
+
+data class MajorTopicAttentionItem(
+    val id: String,
+    val nodeId: String?,
+    val deckId: String?,
+    val majorTopicTitle: String,
+    val courseTitle: String?,
+    val totalCards: Int,
+    val learnedCards: Int,
+    val learnedPercent: Int,
+    val masteryPercent: Int,
+    val accuracyPercent: Int,
+    val totalReviews: Int,
+    val failedAttempts: Int,
+    val repeatedMistakeCards: Int,
+    val difficultCards: Int,
+    val improvementDelta: Int,
+    val severityScore: Double,
+    val reason: String
 )
 
 enum class ProgressSortOrder {
@@ -271,7 +331,12 @@ data class StudyAnalyticsDashboard(
     val topicMasteryDecks: List<DeckAnalyticsSummary> = subdecks,
     val categorizationMetadata: HierarchicalCategorizationMetadataDto = HierarchicalCategorizationMetadataDto(),
     val hierarchyTree: List<HierarchyAnalyticsNode> = emptyList(),
-    val hierarchyIndex: LazyHierarchyIndex = LazyHierarchyIndex()
+    val hierarchyIndex: LazyHierarchyIndex = LazyHierarchyIndex(),
+    val coursesNeedingAttention: List<CourseAttentionItem> = emptyList(),
+    val majorTopicsNeedingAttention: List<MajorTopicAttentionItem> = emptyList(),
+    val dailyRecommendationCache: DailyRecommendationCacheDto = DailyRecommendationCacheDto(),
+    val programRootsHighest: List<HierarchyAnalyticsNode> = emptyList(),
+    val programRootsLowest: List<HierarchyAnalyticsNode> = emptyList()
 )
 
 object AnalyticsEngine {
@@ -279,6 +344,23 @@ object AnalyticsEngine {
     const val MIN_REVIEWS_FOR_PERFORMANCE = 3
     const val HIERARCHY_PROGRAM_BATCH_SIZE = 5
     const val HIERARCHY_BATCH_SIZE = 10
+    const val MAX_DAILY_RECOMMENDATIONS = 5
+    const val DAILY_RECOMMENDATIONS_SETTINGS_KEY = "daily_review_recommendations_v1"
+
+    private val recommendationJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    fun encodeDailyRecommendationCache(state: DailyRecommendationCacheDto): String =
+        recommendationJson.encodeToString(state)
+
+    fun decodeDailyRecommendationCache(raw: String?): DailyRecommendationCacheDto? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            recommendationJson.decodeFromString<DailyRecommendationCacheDto>(raw)
+        }.getOrNull()
+    }
 
     fun buildDashboard(
         decks: List<DeckEntity>,
@@ -287,7 +369,8 @@ object AnalyticsEngine {
         today: LocalDate = LocalDate.now(),
         zoneId: ZoneId = ZoneId.systemDefault(),
         categories: List<CategoryEntity> = emptyList(),
-        categorizationMetadata: HierarchicalCategorizationMetadataDto? = null
+        categorizationMetadata: HierarchicalCategorizationMetadataDto? = null,
+        dailyRecommendationCache: DailyRecommendationCacheDto? = null
     ): StudyAnalyticsDashboard {
         val nowMs = today.atStartOfDay(zoneId).toInstant().toEpochMilli() + 86_400_000L - 1L
         val resolvedMeta = HierarchyCategorizer.reconcileMetadata(
@@ -413,7 +496,33 @@ object AnalyticsEngine {
             materializeHierarchyNode(hierarchyIndex, rootId)
         }
 
-        val recommendations = buildRecommendations(decks, cards, history, nowMs = nowMs)
+        val dailyRecResult = buildDailyRecommendations(
+            decks = decks,
+            cards = cards,
+            history = history,
+            nowMs = nowMs,
+            today = today,
+            categorizationMetadata = resolvedMeta,
+            cachedState = dailyRecommendationCache
+        )
+        val (coursesNeedingAttention, majorTopicsNeedingAttention) = buildStudyAttentionGroups(
+            hierarchyIndex = hierarchyIndex,
+            decks = decks,
+            cardsByDeck = cardsByDeck,
+            historyByDeck = historyByDeck,
+            historyByCard = historyByCard
+        )
+        val programOnlyRoots = hierarchyRoots.filter { it.level == HierarchyLevel.PROGRAM }
+        val programRootsHighest = programOnlyRoots.sortedWith(
+            compareByDescending<HierarchyAnalyticsNode> { it.isPinned }
+                .thenByDescending { it.masteryPercent }
+                .thenBy { it.name.lowercase() }
+        )
+        val programRootsLowest = programOnlyRoots.sortedWith(
+            compareByDescending<HierarchyAnalyticsNode> { it.isPinned }
+                .thenBy { it.masteryPercent }
+                .thenBy { it.name.lowercase() }
+        )
         val categoryProgress = buildCategoryProgress(categories, decks, cards, history)
         val overview = buildCollectionOverview(cards, historyByCard)
 
@@ -424,7 +533,7 @@ object AnalyticsEngine {
             performanceTrend = overallTrend,
             attentionDecks = attentionDecks,
             strongDecks = strongDecks,
-            recommendations = recommendations,
+            recommendations = dailyRecResult.recommendations,
             categoryProgress = categoryProgress,
             collectionOverview = overview,
             leastReviewedMajorDecks = leastReviewedMajorDecks,
@@ -436,7 +545,12 @@ object AnalyticsEngine {
             topicMasteryDecks = classifiedTopicDecks,
             categorizationMetadata = resolvedMeta,
             hierarchyTree = hierarchyRoots,
-            hierarchyIndex = hierarchyIndex
+            hierarchyIndex = hierarchyIndex,
+            coursesNeedingAttention = coursesNeedingAttention,
+            majorTopicsNeedingAttention = majorTopicsNeedingAttention,
+            dailyRecommendationCache = dailyRecResult.cacheState,
+            programRootsHighest = programRootsHighest,
+            programRootsLowest = programRootsLowest
         )
     }
 
@@ -1407,102 +1521,168 @@ object AnalyticsEngine {
         )
     }
 
-    fun buildRecommendations(
-        decks: List<DeckEntity>,
-        cards: List<CardEntity>,
-        history: List<ReviewHistoryEntity>,
-        nowMs: Long = System.currentTimeMillis()
-    ): List<ReviewRecommendation> {
-        val studyableDecks = decks.filter { !it.isMainDeck }
-        val cardsByDeck = cards.groupBy { it.deckId }
-        val historyByDeck = history.groupBy { it.deckId }
+    private data class ScoredSubtopicCandidate(
+        val item: ReviewRecommendation,
+        val baseScore: Double,
+        val isCriticallyUrgent: Boolean
+    )
+
+    private fun stableHash32(input: String): Long {
+        var h = 2166136261L
+        for (ch in input) {
+            h = (h xor ch.code.toLong()) * 16777619L and 0xFFFFFFFFL
+        }
+        return h
+    }
+
+    private fun pruneRecommendationHistory(
+        historyByDate: Map<String, List<String>>,
+        todayKey: String,
+        maxDays: Int = 7
+    ): Map<String, List<String>> {
+        val keptKeys = historyByDate.keys
+            .filter { it <= todayKey }
+            .sorted()
+            .takeLast(maxDays)
+        val out = LinkedHashMap<String, List<String>>(keptKeys.size)
+        for (k in keptKeys) {
+            historyByDate[k]?.let { out[k] = it }
+        }
+        return out
+    }
+
+    private fun evaluateSubtopicForRecommendation(
+        deck: DeckEntity,
+        deckCards: List<CardEntity>,
+        deckHistoryRaw: List<ReviewHistoryEntity>,
+        nowMs: Long,
+        forceInclude: Boolean
+    ): ScoredSubtopicCandidate? {
+        if (deckCards.isEmpty()) return null
+        val deckHistory = deckHistoryRaw.sortedBy { it.reviewedAt }
+        val historyByCard = deckHistory.groupBy { it.cardId }
         val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
 
-        return studyableDecks.mapNotNull { deck ->
-            val deckCards = cardsByDeck[deck.id].orEmpty()
-            if (deckCards.isEmpty()) return@mapNotNull null
+        var dueCards = 0
+        var overdueCards = 0
+        var reviewedCount = 0
+        var difficultySum = 0.0
+        var lowStabilityCount = 0
+        var repeatedMistakeCount = 0
+        var learnedCount = 0
+        var difficultCount = 0
 
-            val deckHistory = historyByDeck[deck.id].orEmpty().sortedBy { it.reviewedAt }
-            val dueCards = deckCards.count { it.status == CardStatus.NEW || (it.dueAt != null && it.dueAt <= nowMs) }
-            val overdueCards = deckCards.count { it.status != CardStatus.NEW && it.dueAt != null && it.dueAt <= nowMs }
-            val totalReviews = deckHistory.size
-            val againCount = deckHistory.count { it.rating == ReviewRating.AGAIN }
-            val failRate = if (totalReviews > 0) againCount.toDouble() / totalReviews.toDouble() else 0.0
-            val accuracyPercent = if (totalReviews > 0) {
-                (((totalReviews - againCount).toDouble() / totalReviews.toDouble()) * 100.0).roundToInt()
-            } else 100
+        deckCards.forEach { card ->
+            val cardHist = historyByCard[card.id].orEmpty()
+            val cardAgainCount = cardHist.count { it.rating == ReviewRating.AGAIN }
+            val isDue = card.status == CardStatus.NEW || (card.dueAt != null && card.dueAt <= nowMs)
+            val isOverdue = card.status != CardStatus.NEW && card.dueAt != null && card.dueAt <= nowMs
+            if (isDue) dueCards++
+            if (isOverdue) overdueCards++
 
-            val reviewedCards = deckCards.filter { it.reviewCount > 0 }
-            val avgDifficulty = if (reviewedCards.isNotEmpty()) {
-                reviewedCards.map { it.difficulty }.average()
-            } else 5.0
-            val lowStabilityCount = reviewedCards.count { it.stability < 3.0 }
-
-            val trend = buildPerformanceTrend(deckHistory)
-            val decliningAccuracy = totalReviews >= 4 && trend.accuracyDeltaPercent <= -10
-            val lastReviewedAt = deckHistory.maxOfOrNull { it.reviewedAt } ?: deck.lastStudiedAt
-            val daysSinceReview = lastReviewedAt?.let { ((nowMs - it).coerceAtLeast(0L) / 86_400_000L).toInt() }
-            val isStale = lastReviewedAt != null && (nowMs - lastReviewedAt) >= sevenDaysMs
-
-            // Do not penalize high review count alone when accuracy is solid and difficulty is low
-            val isHighRepSolid = totalReviews >= 15 && accuracyPercent >= 80 && avgDifficulty < 5.5 && overdueCards == 0
-
-            var score = 0.0
-            val reasons = mutableListOf<String>()
-
-            if (overdueCards > 0) {
-                score += (overdueCards * 3.0).coerceAtMost(25.0)
-                reasons.add("$overdueCards overdue")
-            } else if (dueCards > 0) {
-                score += (dueCards * 1.2).coerceAtMost(10.0)
-                reasons.add("$dueCards due/new")
+            if (card.reviewCount > 0 || cardHist.isNotEmpty()) {
+                reviewedCount++
+                difficultySum += card.difficulty
+                if (card.stability < 3.0) lowStabilityCount++
             }
 
-            if (totalReviews > 0 && failRate >= 0.20) {
-                score += failRate * 35.0
-                reasons.add("${(failRate * 100).roundToInt()}% Again rate")
+            if (cardAgainCount >= 2 || card.lapses >= 2 || card.status == CardStatus.RELEARNING) {
+                repeatedMistakeCount++
             }
 
-            if (reviewedCards.isNotEmpty() && avgDifficulty >= 5.5 && failRate >= 0.10) {
-                score += (avgDifficulty - 4.5) * 4.0
-                reasons.add("FSRS Diff ${String.format("%.1f", avgDifficulty)}")
+            when (classifyCardBucket(card, cardHist)) {
+                CardMasteryBucket.LEARNED -> learnedCount++
+                CardMasteryBucket.DIFFICULT -> difficultCount++
+                CardMasteryBucket.NEEDS_REVIEW -> Unit
             }
+        }
 
-            if (lowStabilityCount > 0 && !isHighRepSolid) {
-                score += (lowStabilityCount * 1.5).coerceAtMost(12.0)
+        val totalReviews = deckHistory.size
+        val failedAttempts = deckHistory.count { it.rating == ReviewRating.AGAIN }
+        val failRate = if (totalReviews > 0) failedAttempts.toDouble() / totalReviews.toDouble() else 0.0
+        val accuracyPercent = if (totalReviews > 0) {
+            (((totalReviews - failedAttempts).toDouble() / totalReviews.toDouble()) * 100.0).roundToInt()
+        } else 100
+        val avgDifficulty = if (reviewedCount > 0) difficultySum / reviewedCount.toDouble() else 5.0
+
+        val trend = buildPerformanceTrend(deckHistory)
+        val decliningAccuracy = totalReviews >= 4 && trend.accuracyDeltaPercent <= -10
+        val lastReviewedAt = deckHistory.maxOfOrNull { it.reviewedAt } ?: deck.lastStudiedAt
+        val daysSinceReview = lastReviewedAt?.let { ((nowMs - it).coerceAtLeast(0L) / 86_400_000L).toInt() }
+        val isStale = lastReviewedAt != null && (nowMs - lastReviewedAt) >= sevenDaysMs
+
+        // Guard: avoid recommending subtopics already performing consistently well unless overdue
+        val isConsistentlyStrong = totalReviews >= 4 &&
+            accuracyPercent >= 85 &&
+            avgDifficulty < 5.2 &&
+            repeatedMistakeCount == 0 &&
+            overdueCards == 0 &&
+            !decliningAccuracy
+        if (isConsistentlyStrong && !forceInclude) return null
+
+        var score = 0.0
+        val reasons = mutableListOf<String>()
+
+        if (repeatedMistakeCount > 0) {
+            score += (repeatedMistakeCount * 8.0 + failedAttempts * 1.2).coerceAtMost(32.0)
+            reasons.add("$repeatedMistakeCount repeated mistake${if (repeatedMistakeCount == 1) "" else "s"}")
+        }
+        if (totalReviews > 0 && failRate >= 0.20) {
+            score += failRate * 34.0 + (failedAttempts * 1.0).coerceAtMost(10.0)
+            reasons.add("$accuracyPercent% accuracy")
+        }
+        if (overdueCards > 0) {
+            score += (overdueCards * 3.5).coerceAtMost(26.0)
+            reasons.add("$overdueCards overdue")
+        } else if (dueCards > 0 && (totalReviews == 0 || failRate >= 0.12 || isStale)) {
+            score += (dueCards * 1.1).coerceAtMost(9.0)
+            reasons.add("$dueCards due")
+        }
+        if (reviewedCount > 0 && avgDifficulty >= 5.5 && (failRate >= 0.10 || repeatedMistakeCount > 0)) {
+            score += ((avgDifficulty - 4.5) * 3.8).coerceAtMost(16.0)
+            if (reasons.size < 3) {
+                reasons.add("Difficulty ${String.format("%.1f", avgDifficulty)}")
             }
-
-            if (decliningAccuracy) {
-                score += 10.0
-                reasons.add("accuracy ${trend.accuracyDeltaPercent}%")
+        }
+        if (decliningAccuracy) {
+            score += 12.0
+            if (reasons.size < 3) {
+                reasons.add("Accuracy ${trend.accuracyDeltaPercent}%")
             }
-
-            if (isStale && daysSinceReview != null && (dueCards > 0 || avgDifficulty >= 5.2)) {
-                score += (daysSinceReview.toDouble() * 0.8).coerceAtMost(10.0)
+        }
+        if (lowStabilityCount > 0 && !isConsistentlyStrong) {
+            score += (lowStabilityCount * 1.5).coerceAtMost(10.0)
+        }
+        if (isStale && daysSinceReview != null && (overdueCards > 0 || avgDifficulty >= 5.2 || dueCards > 0)) {
+            score += (daysSinceReview.toDouble() * 0.8).coerceAtMost(10.0)
+            if (reasons.size < 3) {
                 reasons.add("${daysSinceReview}d since review")
             }
+        }
 
-            if (score <= 0.5 || reasons.isEmpty()) return@mapNotNull null
+        if (!forceInclude && (score <= 0.5 || reasons.isEmpty())) return null
 
-            val historyByCard = deckHistory.groupBy { it.cardId }
-            var learnedCount = 0
-            var difficultCount = 0
-            deckCards.forEach { card ->
-                when (classifyCardBucket(card, historyByCard[card.id].orEmpty())) {
-                    CardMasteryBucket.LEARNED -> learnedCount++
-                    CardMasteryBucket.DIFFICULT -> difficultCount++
-                    CardMasteryBucket.NEEDS_REVIEW -> Unit
-                }
-            }
-            val totalDeckCards = deckCards.size.coerceAtLeast(1)
-            val learnedPct = ((learnedCount.toDouble() / totalDeckCards) * 100.0).roundToInt()
-            val difficultPct = ((difficultCount.toDouble() / totalDeckCards) * 100.0).roundToInt()
+        val totalDeckCards = deckCards.size.coerceAtLeast(1)
+        val learnedPct = ((learnedCount.toDouble() / totalDeckCards) * 100.0).roundToInt()
+        val difficultPct = ((difficultCount.toDouble() / totalDeckCards) * 100.0).roundToInt()
+        val cleanTitle = deck.title.trim()
+        val isCriticallyUrgent = repeatedMistakeCount >= 2 || failRate >= 0.45 || overdueCards >= 5
 
-            ReviewRecommendation(
+        return ScoredSubtopicCandidate(
+            baseScore = score,
+            isCriticallyUrgent = isCriticallyUrgent,
+            item = ReviewRecommendation(
                 deck = deck,
-                pathLabel = DeckOrganizer.buildDeckPathLabel(deck.id, decks),
+                // Exact subtopic title only — never parent deck names or category navigation hierarchies
+                pathLabel = cleanTitle,
                 priorityScore = score,
-                reason = reasons.take(3).joinToString(" • "),
+                reason = if (reasons.isNotEmpty()) {
+                    reasons.take(3).joinToString(" • ")
+                } else if (overdueCards > 0) {
+                    "$overdueCards overdue"
+                } else {
+                    "Scheduled review"
+                },
                 dueCount = dueCards,
                 avgFsrsDifficulty = avgDifficulty,
                 accuracyPercent = accuracyPercent,
@@ -1510,11 +1690,357 @@ object AnalyticsEngine {
                 learnedCount = learnedCount,
                 difficultCount = difficultCount,
                 learnedPercent = learnedPct,
-                difficultPercent = difficultPct
+                difficultPercent = difficultPct,
+                subtopicTitle = cleanTitle,
+                overdueCount = overdueCards,
+                repeatedMistakeCount = repeatedMistakeCount,
+                failedAttempts = failedAttempts,
+                totalReviews = totalReviews
+            )
+        )
+    }
+
+    fun buildDailyRecommendations(
+        decks: List<DeckEntity>,
+        cards: List<CardEntity>,
+        history: List<ReviewHistoryEntity>,
+        nowMs: Long = System.currentTimeMillis(),
+        today: LocalDate = LocalDate.now(),
+        categorizationMetadata: HierarchicalCategorizationMetadataDto? = null,
+        cachedState: DailyRecommendationCacheDto? = null,
+        maxRecommendations: Int = MAX_DAILY_RECOMMENDATIONS
+    ): DailyRecommendationResult {
+        val todayKey = today.toString()
+        val activeDecks = decks.filter { it.deletedAt == null && !it.isArchived }
+        val activeDecksById = activeDecks.associateBy { it.id }
+        val cardsByDeck = cards.filter { it.deletedAt == null }.groupBy { it.deckId }
+        val historyByDeck = history.filter { it.deletedAt == null }.groupBy { it.deckId }
+
+        val childrenByParent = activeDecks.groupBy { it.parentDeckId }
+        val subtreeHasCardsMemo = HashMap<String, Boolean>(activeDecks.size)
+        fun hasCardsInSubtree(deckId: String, visiting: MutableSet<String>): Boolean {
+            subtreeHasCardsMemo[deckId]?.let { return it }
+            if (!visiting.add(deckId)) return false
+            var result = cardsByDeck[deckId].orEmpty().isNotEmpty()
+            if (!result) {
+                for (child in childrenByParent[deckId].orEmpty()) {
+                    if (hasCardsInSubtree(child.id, visiting)) {
+                        result = true
+                        break
+                    }
+                }
+            }
+            visiting.remove(deckId)
+            subtreeHasCardsMemo[deckId] = result
+            return result
+        }
+        val parentsWithCardBearingChildren = HashSet<String>()
+        activeDecks.forEach { d ->
+            if (childrenByParent[d.id].orEmpty().any { hasCardsInSubtree(it.id, HashSet()) }) {
+                parentsWithCardBearingChildren.add(d.id)
+            }
+        }
+
+        val decksWithDirectCards = activeDecks.filter { cardsByDeck[it.id].orEmpty().isNotEmpty() }
+        val specificSubtopicDecks = decksWithDirectCards.filter { d ->
+            if (d.id in parentsWithCardBearingChildren) return@filter false
+            val rec = categorizationMetadata?.records?.get(d.id)
+            val lvl = rec?.let { HierarchyCategorizer.getAssignedLevel(it) }
+            if (lvl == HierarchyLevel.PROGRAM || lvl == HierarchyLevel.COURSE) return@filter false
+            if (lvl == HierarchyLevel.SUBTOPIC || lvl == HierarchyLevel.SPECIFIC_LEARNING_AREA || lvl == HierarchyLevel.MAJOR_TOPIC) {
+                return@filter true
+            }
+            !d.isMainDeck
+        }
+        val eligibleDecks = if (specificSubtopicDecks.isNotEmpty()) {
+            specificSubtopicDecks
+        } else {
+            decksWithDirectCards.filter { it.id !in parentsWithCardBearingChildren }
+        }
+        val eligibleIdSet = eligibleDecks.mapTo(HashSet()) { it.id }
+
+        // Fast path: reuse today's persisted daily recommendations so they remain stable all day without re-scoring
+        if (cachedState != null && cachedState.dateKey == todayKey && cachedState.recommendedDeckIds.isNotEmpty()) {
+            val validIds = cachedState.recommendedDeckIds.filter { it in eligibleIdSet }
+            if (validIds.isNotEmpty()) {
+                val hydrated = validIds.take(maxRecommendations).mapNotNull { deckId ->
+                    val deck = activeDecksById[deckId] ?: return@mapNotNull null
+                    evaluateSubtopicForRecommendation(
+                        deck = deck,
+                        deckCards = cardsByDeck[deckId].orEmpty(),
+                        deckHistoryRaw = historyByDeck[deckId].orEmpty(),
+                        nowMs = nowMs,
+                        forceInclude = true
+                    )?.item
+                }
+                if (hydrated.isNotEmpty()) {
+                    val chosenIds = hydrated.map { it.deck.id }
+                    val updatedHistory = pruneRecommendationHistory(
+                        cachedState.historyByDate + (todayKey to chosenIds),
+                        todayKey
+                    )
+                    return DailyRecommendationResult(
+                        recommendations = hydrated,
+                        cacheState = DailyRecommendationCacheDto(
+                            dateKey = todayKey,
+                            recommendedDeckIds = chosenIds,
+                            historyByDate = updatedHistory
+                        )
+                    )
+                }
+            }
+        }
+
+        // Recalculate once per day using latest performance data + anti-repetition cooldown
+        val candidates = eligibleDecks.mapNotNull { deck ->
+            evaluateSubtopicForRecommendation(
+                deck = deck,
+                deckCards = cardsByDeck[deck.id].orEmpty(),
+                deckHistoryRaw = historyByDeck[deck.id].orEmpty(),
+                nowMs = nowMs,
+                forceInclude = false
             )
         }
-            .sortedByDescending { it.priorityScore }
-            .take(5)
+
+        val priorHistory = cachedState?.historyByDate.orEmpty()
+        val priorDayKeys = priorHistory.keys
+            .filter { it < todayKey }
+            .sorted()
+            .takeLast(3)
+        val yesterdayKey = priorDayKeys.lastOrNull()
+        val recentAppearances = HashMap<String, Int>()
+        val shownMostRecently = HashSet<String>()
+        priorDayKeys.forEach { dayKey ->
+            priorHistory[dayKey].orEmpty().forEach { id ->
+                recentAppearances[id] = (recentAppearances[id] ?: 0) + 1
+                if (dayKey == yesterdayKey) shownMostRecently.add(id)
+            }
+        }
+
+        val hasAlternativePool = candidates.size > maxRecommendations
+        val ranked = candidates
+            .map { cand ->
+                val id = cand.item.deck.id
+                val recentCount = recentAppearances[id] ?: 0
+                val wasMostRecent = id in shownMostRecently
+                val rotationFactor = if (hasAlternativePool && recentCount > 0) {
+                    if (cand.isCriticallyUrgent) {
+                        when {
+                            recentCount >= 2 -> 0.72
+                            wasMostRecent -> 0.86
+                            else -> 0.94
+                        }
+                    } else {
+                        if (wasMostRecent) 0.52 else (1.0 - recentCount * 0.22).coerceAtLeast(0.58)
+                    }
+                } else {
+                    1.0
+                }
+                val hashUnit = (stableHash32("$todayKey::$id") % 1000L).toDouble() / 1000.0
+                val tieNudge = 0.985 + hashUnit * 0.03
+                val adjustedScore = cand.baseScore * rotationFactor * tieNudge
+                adjustedScore to cand.item.copy(priorityScore = adjustedScore)
+            }
+            .sortedWith(
+                compareByDescending<Pair<Double, ReviewRecommendation>> { it.first }
+                    .thenBy { it.second.subtopicTitle.lowercase() }
+            )
+            .take(maxRecommendations)
+            .map { it.second }
+
+        val chosenIds = ranked.map { it.deck.id }
+        val nextHistory = pruneRecommendationHistory(priorHistory + (todayKey to chosenIds), todayKey)
+        return DailyRecommendationResult(
+            recommendations = ranked,
+            cacheState = DailyRecommendationCacheDto(
+                dateKey = todayKey,
+                recommendedDeckIds = chosenIds,
+                historyByDate = nextHistory
+            )
+        )
+    }
+
+    fun buildRecommendations(
+        decks: List<DeckEntity>,
+        cards: List<CardEntity>,
+        history: List<ReviewHistoryEntity>,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<ReviewRecommendation> = buildDailyRecommendations(
+        decks = decks,
+        cards = cards,
+        history = history,
+        nowMs = nowMs
+    ).recommendations
+
+    private fun buildStudyAttentionGroups(
+        hierarchyIndex: LazyHierarchyIndex,
+        decks: List<DeckEntity>,
+        cardsByDeck: Map<String, List<CardEntity>>,
+        historyByDeck: Map<String, List<ReviewHistoryEntity>>,
+        historyByCard: Map<String, List<ReviewHistoryEntity>>
+    ): Pair<List<CourseAttentionItem>, List<MajorTopicAttentionItem>> {
+        val activeDeckIds = decks.filter { it.deletedAt == null && !it.isArchived }.mapTo(HashSet()) { it.id }
+        val courses = mutableListOf<CourseAttentionItem>()
+        val majorTopics = mutableListOf<MajorTopicAttentionItem>()
+        val seenCourseKeys = HashSet<String>()
+        val seenTopicKeys = HashSet<String>()
+
+        fun findAncestorName(entry: HierarchyIndexEntry, targetLevel: HierarchyLevel): String? {
+            var curParentId = entry.parentId
+            val visited = HashSet<String>()
+            while (curParentId != null && visited.add(curParentId)) {
+                val parent = hierarchyIndex.entriesById[curParentId] ?: break
+                if (parent.level == targetLevel) return parent.name
+                curParentId = parent.parentId
+            }
+            return null
+        }
+
+        fun countDifficultAndRepeated(deckIds: Set<String>): Pair<Int, Int> {
+            var difficult = 0
+            var repeated = 0
+            deckIds.forEach { did ->
+                cardsByDeck[did].orEmpty().forEach { card ->
+                    if (card.deletedAt != null) return@forEach
+                    val cHist = historyByCard[card.id].orEmpty()
+                    val agains = cHist.count { it.rating == ReviewRating.AGAIN }
+                    if (agains >= 2 || card.lapses >= 2 || card.status == CardStatus.RELEARNING) {
+                        repeated++
+                    }
+                    if (classifyCardBucket(card, cHist) == CardMasteryBucket.DIFFICULT) {
+                        difficult++
+                    }
+                }
+            }
+            return difficult to repeated
+        }
+
+        hierarchyIndex.entriesById.values.forEach { entry ->
+            if (entry.level != HierarchyLevel.COURSE && entry.level != HierarchyLevel.MAJOR_TOPIC) return@forEach
+            val node = materializeHierarchyNode(hierarchyIndex, entry.id) ?: return@forEach
+            if (node.totalReviews < MIN_REVIEWS_FOR_PERFORMANCE) return@forEach
+
+            var failedAttempts = 0
+            entry.expandedDeckIds.forEach { did ->
+                failedAttempts += hierarchyIndex.deckRollups[did]?.failedAttempts ?: 0
+            }
+            val failRate = if (node.totalReviews > 0) failedAttempts.toDouble() / node.totalReviews.toDouble() else 0.0
+            val (difficultCards, repeatedMistakes) = countDifficultAndRepeated(entry.expandedDeckIds)
+            val learnedPct = if (node.totalCards > 0) {
+                ((node.learnedCards.toDouble() / node.totalCards.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+            } else 0
+            val resolvedDeckId = node.primaryDeckId?.takeIf { it in activeDeckIds }
+                ?: entry.directDeckIds.firstOrNull { it in activeDeckIds }
+                ?: entry.expandedDeckIds.firstOrNull { it in activeDeckIds }
+
+            if (entry.level == HierarchyLevel.COURSE) {
+                val programName = findAncestorName(entry, HierarchyLevel.PROGRAM)
+                val dedupeKey = "${entry.name.trim().lowercase()}::${programName?.lowercase().orEmpty()}"
+                if (!seenCourseKeys.add(dedupeKey)) return@forEach
+
+                val needsAttention = node.accuracyPercent < 78 ||
+                    (node.masteryPercent < 45 && node.accuracyPercent < 85) ||
+                    (failedAttempts >= 3 && failRate >= 0.22) ||
+                    (difficultCards >= 2 && node.accuracyPercent < 85) ||
+                    (node.improvementDelta <= -10 && node.accuracyPercent < 85)
+                if (!needsAttention) return@forEach
+
+                val severity = (100 - node.accuracyPercent) * 1.15 +
+                    (100 - node.masteryPercent) * 0.65 +
+                    (failedAttempts * 2.2).coerceAtMost(30.0) +
+                    (difficultCards * 3.0).coerceAtMost(20.0) +
+                    if (node.improvementDelta < 0) (abs(node.improvementDelta) * 0.5).coerceAtMost(15.0) else 0.0
+
+                val reasonParts = mutableListOf("${node.accuracyPercent}% accuracy")
+                if (failedAttempts > 0) reasonParts.add("$failedAttempts incorrect")
+                if (difficultCards > 0) reasonParts.add("$difficultCards difficult")
+                else reasonParts.add("$learnedPct% learned")
+
+                courses.add(
+                    CourseAttentionItem(
+                        id = "course-attn:${entry.id}",
+                        nodeId = entry.id,
+                        deckId = resolvedDeckId,
+                        courseTitle = entry.name,
+                        programTitle = programName,
+                        totalCards = node.totalCards,
+                        learnedCards = node.learnedCards,
+                        learnedPercent = learnedPct,
+                        masteryPercent = node.masteryPercent,
+                        accuracyPercent = node.accuracyPercent,
+                        totalReviews = node.totalReviews,
+                        failedAttempts = failedAttempts,
+                        difficultCards = difficultCards,
+                        improvementDelta = node.improvementDelta,
+                        severityScore = severity,
+                        reason = reasonParts.take(3).joinToString(" • ")
+                    )
+                )
+            } else {
+                val courseName = findAncestorName(entry, HierarchyLevel.COURSE)
+                val dedupeKey = "${courseName?.lowercase().orEmpty()}::${entry.name.trim().lowercase()}"
+                if (!seenTopicKeys.add(dedupeKey)) return@forEach
+
+                val needsAttention = node.accuracyPercent < 78 ||
+                    repeatedMistakes >= 1 ||
+                    (difficultCards >= 1 && node.accuracyPercent < 85) ||
+                    (failedAttempts >= 2 && failRate >= 0.20) ||
+                    (node.improvementDelta <= -10 && node.accuracyPercent < 85)
+                if (!needsAttention) return@forEach
+
+                val severity = (100 - node.accuracyPercent) * 1.2 +
+                    (repeatedMistakes * 8.0).coerceAtMost(32.0) +
+                    (failedAttempts * 2.0).coerceAtMost(24.0) +
+                    (100 - node.masteryPercent) * 0.5 +
+                    if (node.improvementDelta < 0) (abs(node.improvementDelta) * 0.5).coerceAtMost(15.0) else 0.0
+
+                val reasonParts = mutableListOf("${node.accuracyPercent}% accuracy")
+                if (repeatedMistakes > 0) {
+                    reasonParts.add("$repeatedMistakes recurring mistake${if (repeatedMistakes == 1) "" else "s"}")
+                } else if (failedAttempts > 0) {
+                    reasonParts.add("$failedAttempts incorrect")
+                }
+                reasonParts.add("${node.totalReviews} reviews")
+
+                majorTopics.add(
+                    MajorTopicAttentionItem(
+                        id = "topic-attn:${entry.id}",
+                        nodeId = entry.id,
+                        deckId = resolvedDeckId,
+                        majorTopicTitle = entry.name,
+                        courseTitle = courseName,
+                        totalCards = node.totalCards,
+                        learnedCards = node.learnedCards,
+                        learnedPercent = learnedPct,
+                        masteryPercent = node.masteryPercent,
+                        accuracyPercent = node.accuracyPercent,
+                        totalReviews = node.totalReviews,
+                        failedAttempts = failedAttempts,
+                        repeatedMistakeCards = repeatedMistakes,
+                        difficultCards = difficultCards,
+                        improvementDelta = node.improvementDelta,
+                        severityScore = severity,
+                        reason = reasonParts.take(3).joinToString(" • ")
+                    )
+                )
+            }
+        }
+
+        val sortedCourses = courses
+            .sortedWith(
+                compareByDescending<CourseAttentionItem> { it.severityScore }
+                    .thenBy { it.accuracyPercent }
+                    .thenBy { it.courseTitle.lowercase() }
+            )
+            .take(8)
+        val sortedTopics = majorTopics
+            .sortedWith(
+                compareByDescending<MajorTopicAttentionItem> { it.severityScore }
+                    .thenByDescending { it.repeatedMistakeCards }
+                    .thenBy { it.majorTopicTitle.lowercase() }
+            )
+            .take(8)
+        return sortedCourses to sortedTopics
     }
 
     fun classifyCardBucket(

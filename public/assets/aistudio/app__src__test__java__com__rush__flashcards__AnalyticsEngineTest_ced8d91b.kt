@@ -630,4 +630,126 @@ class AnalyticsEngineTest {
         assertEquals(listOf("d-b", "d-a", "d-c"), decksHighest.map { it.deck.id })
         assertEquals(listOf("d-c", "d-a", "d-b"), decksLowest.map { it.deck.id })
     }
+
+    @Test
+    fun `daily recommendations show exact subtopic titles persist per day and rotate non-repetitively`() {
+        val program = DeckEntity(id = "d-prog", title = "BSN", isMainDeck = true)
+        val course = DeckEntity(id = "d-course", title = "Fundamentals of Nursing", parentDeckId = "d-prog")
+        val majorTopic = DeckEntity(id = "d-topic", title = "Infection Control", parentDeckId = "d-course")
+        val subtopicNames = listOf(
+            "Standard Precautions",
+            "Airborne Isolation",
+            "Droplet Isolation",
+            "Contact Precautions",
+            "Hand Hygiene",
+            "Sterile Technique",
+            "PPE Donning",
+            "PPE Doffing"
+        )
+        val subtopics = subtopicNames.mapIndexed { idx, name ->
+            DeckEntity(id = "d-sub-$idx", title = name, parentDeckId = "d-topic")
+        }
+        val strongSubtopic = DeckEntity(id = "d-strong", title = "Bed Making", parentDeckId = "d-topic")
+
+        val now = 1_750_000_000_000L
+        val dayMs = 86_400_000L
+        val cards = subtopics.mapIndexed { idx, d ->
+            CardEntity(
+                id = "c-sub-$idx",
+                deckId = d.id,
+                front = "Q $idx",
+                back = "A $idx",
+                status = CardStatus.RELEARNING,
+                difficulty = 7.8,
+                stability = 0.8,
+                intervalDays = 1.0,
+                reviewCount = 5,
+                correctCount = 2,
+                lapses = 3,
+                lastReviewedAt = now - 2 * dayMs,
+                dueAt = now - (idx + 1) * 3_600_000L
+            )
+        } + CardEntity(
+            id = "c-strong",
+            deckId = strongSubtopic.id,
+            front = "Bed Q",
+            back = "Bed A",
+            status = CardStatus.REVIEW,
+            difficulty = 2.8,
+            stability = 24.0,
+            intervalDays = 20.0,
+            reviewCount = 6,
+            correctCount = 6,
+            lapses = 0,
+            lastReviewedAt = now - dayMs,
+            dueAt = now + 15 * dayMs
+        )
+
+        val history = subtopics.flatMapIndexed { idx, d ->
+            listOf(
+                ReviewHistoryEntity("h-$idx-1", "c-sub-$idx", d.id, ReviewRating.AGAIN, 1.0, 0.1, now, 7.6, 0.8, now - 3 * dayMs, "s1"),
+                ReviewHistoryEntity("h-$idx-2", "c-sub-$idx", d.id, ReviewRating.AGAIN, 0.5, 0.1, now, 7.8, 0.7, now - 2 * dayMs, "s1"),
+                ReviewHistoryEntity("h-$idx-3", "c-sub-$idx", d.id, ReviewRating.GOOD, 0.5, 1.0, now, 7.5, 1.0, now - dayMs, "s1"),
+                ReviewHistoryEntity("h-$idx-4", "c-sub-$idx", d.id, ReviewRating.AGAIN, 1.0, 0.1, now, 8.0, 0.6, now - 10_000L, "s1")
+            )
+        } + (1..6).map { idx ->
+            ReviewHistoryEntity("hs-$idx", "c-strong", strongSubtopic.id, ReviewRating.EASY, 2.0, 8.0, now + 15 * dayMs, 2.8, 24.0, now - idx * dayMs, "s2")
+        }
+
+        val allDecks = listOf(program, course, majorTopic, strongSubtopic) + subtopics
+        val day1 = LocalDate.of(2025, 6, 15)
+        val day2 = LocalDate.of(2025, 6, 16)
+
+        val dashDay1 = AnalyticsEngine.buildDashboard(
+            decks = allDecks,
+            cards = cards,
+            history = history,
+            today = day1,
+            zoneId = ZoneId.of("UTC"),
+            nowMs = now,
+            dailyRecommendationCache = null
+        )
+
+        assertEquals(5, dashDay1.recommendations.size)
+        dashDay1.recommendations.forEach { rec ->
+            assertFalse("Exact subtopic title must not include hierarchy separator: ${rec.subtopicTitle}", rec.subtopicTitle.contains("/"))
+            assertFalse("Exact subtopic title must not include arrow: ${rec.subtopicTitle}", rec.subtopicTitle.contains("→"))
+            assertTrue("Expected exact subtopic name, got ${rec.subtopicTitle}", rec.subtopicTitle in subtopicNames)
+            assertEquals(rec.subtopicTitle, rec.pathLabel)
+        }
+        assertFalse(dashDay1.recommendations.any { it.deck.id == "d-strong" })
+
+        // Same day re-open reuses cached list without shuffling
+        val dashDay1Again = AnalyticsEngine.buildDashboard(
+            decks = allDecks,
+            cards = cards,
+            history = history,
+            today = day1,
+            zoneId = ZoneId.of("UTC"),
+            nowMs = now + 3_600_000L,
+            dailyRecommendationCache = dashDay1.dailyRecommendationCache
+        )
+        assertEquals(dashDay1.recommendations.map { it.deck.id }, dashDay1Again.recommendations.map { it.deck.id })
+
+        // Next day rotates in non-repeated deserving subtopics
+        val dashDay2 = AnalyticsEngine.buildDashboard(
+            decks = allDecks,
+            cards = cards,
+            history = history,
+            today = day2,
+            zoneId = ZoneId.of("UTC"),
+            nowMs = now + dayMs,
+            dailyRecommendationCache = dashDay1.dailyRecommendationCache
+        )
+        val day1Ids = dashDay1.recommendations.map { it.deck.id }.toSet()
+        val rotatedIn = dashDay2.recommendations.map { it.deck.id }.filterNot { it in day1Ids }
+        assertTrue("Expected Day 2 to rotate in fresh subtopics", rotatedIn.size >= 2)
+
+        // Study Improvement & Performance identifies Course & Major Topic needing attention
+        assertTrue(dashDay1.coursesNeedingAttention.any { it.courseTitle == "Fundamentals of Nursing" })
+        val majorTopicAttn = dashDay1.majorTopicsNeedingAttention.firstOrNull { it.majorTopicTitle == "Infection Control" }
+        assertTrue(majorTopicAttn != null)
+        assertEquals("Fundamentals of Nursing", majorTopicAttn?.courseTitle)
+    }
 }
+

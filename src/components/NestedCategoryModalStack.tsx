@@ -18,7 +18,6 @@ import {
   type HierarchyChildrenBatch,
   type LazyHierarchyIndex,
 } from '../utils/analyticsEngine';
-import { AdaptiveDeckCounters, AdaptiveFitText } from './AdaptiveFitText';
 
 export interface LevelAccentSpec {
   accent: string;
@@ -124,15 +123,12 @@ const CategoryModalGridCard = React.memo(function CategoryModalGridCard({
             style={{ backgroundColor: nodeAccent }}
             aria-hidden="true"
           />
-          <AdaptiveFitText
-            as="span"
-            text={metaLabel}
-            maxFontSize={10.5}
-            minFontSize={8}
-            maxLines={1}
-            className="font-semibold tracking-tight tabular-nums"
+          <span
+            className="text-[10.5px] font-semibold tracking-tight tabular-nums truncate"
             style={{ color: nodeAccent }}
-          />
+          >
+            {metaLabel}
+          </span>
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
@@ -183,41 +179,30 @@ const CategoryModalGridCard = React.memo(function CategoryModalGridCard({
         className="w-full flex-1 min-h-0 flex flex-col justify-between gap-2 text-left focus:outline-none group"
       >
         <div className="min-w-0 space-y-1">
-          <AdaptiveFitText
-            as="div"
-            text={node.label}
-            maxFontSize={13.5}
-            minFontSize={9}
-            lineHeight={1.18}
-            maxLines={2}
-            maxHeight={34}
-            className="font-bold tracking-tight"
-          />
+          <div className="text-[13px] font-bold tracking-tight leading-snug line-clamp-2 break-words">
+            {node.label}
+          </div>
           {contextSubtitle && (
-            <AdaptiveFitText
-              text={contextSubtitle}
-              maxFontSize={9.5}
-              minFontSize={7.5}
-              maxLines={1}
-              className="font-medium"
+            <div
+              className="text-[10px] font-medium truncate"
               style={{ color: 'var(--rush-on-muted)' }}
-            />
+            >
+              {contextSubtitle}
+            </div>
           )}
-          <AdaptiveFitText
-            text={`${node.metrics.totalCards} ${node.metrics.totalCards === 1 ? 'card' : 'cards'} · ${node.metrics.learnedCards} mastered`}
-            maxFontSize={10.5}
-            minFontSize={8}
-            maxLines={1}
-            className="font-medium tabular-nums"
+          <div
+            className="text-[10.5px] font-medium tabular-nums truncate"
             style={{ color: 'var(--rush-on-muted)' }}
-          />
-          <AdaptiveDeckCounters
-            newCards={node.metrics.newCards}
-            learningCards={node.metrics.learningCards}
-            reviewCards={node.metrics.learnedCards}
-            maxFontSize={10.5}
-            minFontSize={7.5}
-          />
+          >
+            {node.metrics.totalCards} {node.metrics.totalCards === 1 ? 'card' : 'cards'} · {node.metrics.learnedCards} mastered
+          </div>
+          <div className="inline-flex items-center gap-1.5 text-[10.5px] font-bold tabular-nums leading-none whitespace-nowrap">
+            <span style={{ color: 'var(--rush-new)' }} title="New cards">{node.metrics.newCards}</span>
+            <span style={{ color: 'var(--rush-on-muted)', opacity: 0.45 }}>·</span>
+            <span style={{ color: 'var(--rush-amber)' }} title="Learning cards">{node.metrics.learningCards}</span>
+            <span style={{ color: 'var(--rush-on-muted)', opacity: 0.45 }}>·</span>
+            <span style={{ color: 'var(--rush-known)' }} title="Review cards">{node.metrics.learnedCards}</span>
+          </div>
         </div>
 
         <div className="space-y-1.5 pt-0.5">
