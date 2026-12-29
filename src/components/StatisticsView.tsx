@@ -147,18 +147,21 @@ function StatMetricBox({
   className?: string;
 }) {
   return (
-    <div className={`rounded-2xl p-3.5 sm:p-4 rush-card h-[104px] flex flex-col justify-between min-w-0 overflow-hidden ${className}`}>
+    <div
+      data-testid={`stat-metric-${slugTestId(label)}`}
+      className={`rounded-2xl p-3.5 sm:p-4 rush-card min-h-[6.5rem] h-full flex flex-col justify-between gap-1.5 min-w-0 ${className}`}
+    >
       <div
-        className="text-[11px] font-semibold uppercase tracking-wide truncate"
+        className="text-[0.6875rem] font-semibold uppercase tracking-wide leading-snug rush-word-wrap"
         style={{ color: 'var(--rush-on-muted)' }}
       >
         {label}
       </div>
-      <div className={`text-2xl font-bold tabular-nums leading-none tracking-tight truncate ${accentClass}`}>
+      <div className={`text-2xl font-bold tabular-nums leading-tight tracking-tight ${accentClass}`}>
         {value}
       </div>
       <div
-        className="text-[11px] tabular-nums truncate"
+        className="text-[0.6875rem] tabular-nums leading-snug break-normal [overflow-wrap:break-word]"
         style={{ color: 'var(--rush-on-muted)' }}
       >
         {detail}
@@ -202,22 +205,22 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
       className="rush-program-item relative px-4 sm:px-5 py-3.5 w-full min-w-0 flex flex-col gap-2"
     >
       {/* Top Row: Clean unboxed level dot + subcategory count + compact icon actions */}
-      <div className="flex items-center justify-between gap-2 h-6 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+      <div className="flex items-center justify-between gap-2 min-h-[1.5rem] shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
           <span
             className="w-2 h-2 rounded-full shrink-0"
             style={{ backgroundColor: visual.accent }}
             aria-hidden="true"
           />
           <span
-            className="text-[11px] font-semibold tracking-tight tabular-nums truncate"
+            className="text-[0.6875rem] font-semibold tracking-tight tabular-nums leading-snug"
             style={{ color: visual.accent }}
           >
             {subLabel}
           </span>
           {node.isPinned && (
             <span
-              className="text-[10px] font-semibold uppercase tracking-wide shrink-0"
+              className="text-[0.625rem] font-semibold uppercase tracking-wide shrink-0"
               style={{ color: visual.accent }}
             >
               · Pinned
@@ -275,7 +278,7 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
         className="w-full min-h-0 flex flex-col gap-2 text-left focus:outline-none group"
       >
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 min-w-0">
-          <div className="min-w-0 flex-1 text-[15px] font-bold tracking-tight leading-snug line-clamp-2 break-words">
+          <div className="min-w-0 flex-1 text-[0.9375rem] font-bold tracking-tight leading-snug rush-word-wrap">
             {node.label}
           </div>
           <span className="text-xs sm:text-sm font-bold tabular-nums shrink-0">
@@ -290,7 +293,7 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
           >
             {node.metrics.totalCards} {node.metrics.totalCards === 1 ? 'card' : 'cards'} · {node.metrics.learnedCards} mastered
           </span>
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold tabular-nums leading-none whitespace-nowrap shrink-0">
+          <div className="inline-flex items-center gap-1.5 text-[0.6875rem] font-bold tabular-nums leading-none whitespace-nowrap shrink-0">
             <span style={{ color: 'var(--rush-new)' }} title="New cards">{node.metrics.newCards}</span>
             <span style={{ color: 'var(--rush-on-muted)', opacity: 0.45 }}>·</span>
             <span style={{ color: 'var(--rush-amber)' }} title="Learning cards">{node.metrics.learningCards}</span>
@@ -311,7 +314,7 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
           </div>
           {hasChildren && (
             <span
-              className="inline-flex items-center gap-0.5 text-[11px] font-semibold shrink-0 transition-transform group-hover:translate-x-0.5"
+              className="inline-flex items-center gap-0.5 text-[0.6875rem] font-semibold shrink-0 transition-transform group-hover:translate-x-0.5"
               style={{ color: visual.accent }}
             >
               <span>Explore</span>
@@ -334,7 +337,7 @@ function RecommendationRow({
   return (
     <div
       data-testid={`recommendation-item-${slugTestId(rec.subtopicTitle)}`}
-      className="rounded-xl px-3.5 py-3 flex items-center gap-3 transition-opacity hover:opacity-90 cursor-pointer"
+      className="rounded-xl px-3.5 py-3 flex flex-col sm:flex-row sm:items-center gap-3 transition-opacity hover:opacity-90 cursor-pointer"
       style={{ backgroundColor: 'var(--rush-surface-2)' }}
       onClick={() => onOpenDeck(rec.deckId)}
       role="button"
@@ -346,29 +349,31 @@ function RecommendationRow({
         }
       }}
     >
-      <DualConcentricRing
-        learnedPercent={rec.learnedPercent}
-        difficultPercent={rec.difficultPercent}
-      />
-      <div className="min-w-0 flex-1 space-y-1">
-        <div
-          data-testid="recommendation-subtopic-title"
-          className="text-sm font-semibold leading-snug line-clamp-2 break-words"
-        >
-          {rec.subtopicTitle}
-        </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: 'var(--rush-known)' }} />
-            Learned {rec.learnedPercent}%
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2 h-2 rounded-full inline-block bg-rose-400" />
-            Difficult {rec.difficultPercent}%
-          </span>
-        </div>
-        <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
-          {rec.reason}
+      <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+        <DualConcentricRing
+          learnedPercent={rec.learnedPercent}
+          difficultPercent={rec.difficultPercent}
+        />
+        <div className="min-w-0 flex-1 space-y-1">
+          <div
+            data-testid="recommendation-subtopic-title"
+            className="text-sm font-semibold leading-snug rush-word-wrap"
+          >
+            {rec.subtopicTitle}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.6875rem] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: 'var(--rush-known)' }} />
+              Learned {rec.learnedPercent}%
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full inline-block bg-rose-400" />
+              Difficult {rec.difficultPercent}%
+            </span>
+          </div>
+          <div className="text-[0.6875rem] leading-snug rush-word-wrap" style={{ color: 'var(--rush-on-muted)' }}>
+            {rec.reason}
+          </div>
         </div>
       </div>
       <button
@@ -377,7 +382,7 @@ function RecommendationRow({
           e.stopPropagation();
           onOpenDeck(rec.deckId);
         }}
-        className="shrink-0 h-8 px-3 rounded-xl rush-gloss-btn text-xs font-semibold hover:opacity-85 transition-opacity"
+        className="self-end sm:self-center shrink-0 min-h-[2rem] py-1.5 px-3.5 rounded-xl rush-gloss-btn text-xs font-semibold hover:opacity-85 transition-opacity"
       >
         Review
       </button>
@@ -403,10 +408,10 @@ function CourseAttentionCard({
       style={{ backgroundColor: 'var(--rush-surface-2)' }}
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-semibold truncate">{item.courseTitle}</div>
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="text-[0.8125rem] font-semibold leading-snug rush-word-wrap">{item.courseTitle}</div>
           {item.programTitle && (
-            <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
+            <div className="text-[0.6875rem] leading-snug break-normal [overflow-wrap:break-word]" style={{ color: 'var(--rush-on-muted)' }}>
               {item.programTitle}
             </div>
           )}
@@ -429,8 +434,8 @@ function CourseAttentionCard({
         />
       </div>
 
-      <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-        <span className="truncate">{item.reason}</span>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[0.6875rem] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+        <span className="leading-snug break-normal [overflow-wrap:break-word]">{item.reason}</span>
         <span className="shrink-0">{item.masteryPercent}% mastered</span>
       </div>
     </button>
@@ -455,16 +460,16 @@ function MajorTopicAttentionCard({
       style={{ backgroundColor: 'var(--rush-surface-2)' }}
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 space-y-0.5">
           {item.courseTitle && (
             <div
-              className="text-[11px] font-medium truncate"
+              className="text-[0.6875rem] font-medium leading-snug break-normal [overflow-wrap:break-word]"
               style={{ color: 'var(--rush-primary)' }}
             >
               {item.courseTitle}
             </div>
           )}
-          <div className="text-[13px] font-semibold leading-snug line-clamp-2 break-words">
+          <div className="text-[0.8125rem] font-semibold leading-snug rush-word-wrap">
             {item.majorTopicTitle}
           </div>
         </div>
@@ -486,8 +491,8 @@ function MajorTopicAttentionCard({
         />
       </div>
 
-      <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-        <span className="truncate">{item.reason}</span>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[0.6875rem] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+        <span className="leading-snug break-normal [overflow-wrap:break-word]">{item.reason}</span>
         <span className="shrink-0">{item.masteryPercent}% mastered</span>
       </div>
     </button>
@@ -776,15 +781,15 @@ export function StatisticsView({
         data-testid="recommended-to-review-section"
         className="rounded-2xl p-4 sm:p-5 rush-card rush-stats-section space-y-3"
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-primary)' }} />
-            <h2 className="text-base sm:text-lg font-bold tracking-tight truncate">
+            <h2 className="text-base sm:text-lg font-bold tracking-tight leading-snug rush-word-wrap">
               Recommended to Review
             </h2>
           </div>
           <span
-            className="text-[11px] font-medium shrink-0"
+            className="text-[0.6875rem] font-medium shrink-0"
             style={{ color: 'var(--rush-on-muted)' }}
           >
             Refreshes daily
@@ -828,12 +833,12 @@ export function StatisticsView({
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               type="button"
               data-testid="categorical-sort-toggle"
               onClick={() => setSortOrder((prev) => (prev === 'highest' ? 'lowest' : 'highest'))}
-              className="h-8 px-2.5 rounded-xl rush-gloss-btn text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-85 transition-opacity"
+              className="min-h-[2rem] py-1.5 px-2.5 rounded-xl rush-gloss-btn text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-85 transition-opacity"
               title="Toggle mastery sort order"
             >
               <ArrowDownUp className="w-3.5 h-3.5" style={{ color: 'var(--rush-primary)' }} />
@@ -845,7 +850,7 @@ export function StatisticsView({
                 type="button"
                 data-testid="categorical-create-category-btn"
                 onClick={() => setShowCreateCategory(true)}
-                className="h-8 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity"
+                className="min-h-[2rem] py-1.5 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity"
                 style={{
                   backgroundColor: 'var(--rush-primary)',
                   color: 'var(--rush-on-primary)',
@@ -917,14 +922,14 @@ export function StatisticsView({
         data-testid="study-improvement-section"
         className="rounded-2xl p-4 sm:p-5 rush-card rush-stats-section space-y-4"
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <TrendingDown className="w-4 h-4 shrink-0 text-rose-400" />
-            <h2 className="text-base sm:text-lg font-bold tracking-tight truncate">
+            <h2 className="text-base sm:text-lg font-bold tracking-tight leading-snug rush-word-wrap">
               Study Improvement &amp; Performance
             </h2>
           </div>
-          <span className="text-[11px] tabular-nums shrink-0" style={{ color: 'var(--rush-on-muted)' }}>
+          <span className="text-[0.6875rem] tabular-nums shrink-0" style={{ color: 'var(--rush-on-muted)' }}>
             Min {MIN_REVIEWS_FOR_PERFORMANCE} reviews
           </span>
         </div>
@@ -932,10 +937,10 @@ export function StatisticsView({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* A. Courses That Need More Attention */}
           <div data-testid="courses-needing-attention" className="space-y-2.5 min-w-0">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-1.5 text-sm font-bold text-rose-500 dark:text-rose-400 min-w-0">
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                <span className="truncate">Courses That Need More Attention</span>
+                <span className="leading-snug rush-word-wrap">Courses That Need More Attention</span>
               </div>
               <span className="text-xs tabular-nums shrink-0" style={{ color: 'var(--rush-on-muted)' }}>
                 {report.coursesNeedingAttention.length}
@@ -965,10 +970,10 @@ export function StatisticsView({
 
           {/* B. Major Topics That Need More Attention */}
           <div data-testid="major-topics-needing-attention" className="space-y-2.5 min-w-0">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-1.5 text-sm font-bold text-amber-500 dark:text-amber-400 min-w-0">
                 <BookOpen className="w-4 h-4 shrink-0" />
-                <span className="truncate">Major Topics That Need More Attention</span>
+                <span className="leading-snug rush-word-wrap">Major Topics That Need More Attention</span>
               </div>
               <span className="text-xs tabular-nums shrink-0" style={{ color: 'var(--rush-on-muted)' }}>
                 {report.majorTopicsNeedingAttention.length}

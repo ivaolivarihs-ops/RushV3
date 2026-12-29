@@ -72,6 +72,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -118,6 +120,7 @@ import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import java.time.LocalDate
 import java.util.*
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LearningHistoryScreen(
     dashboard: StudyAnalyticsDashboard?,
@@ -303,27 +306,61 @@ fun LearningHistoryScreen(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        StatMetricBox(
-                            label = "Learned",
-                            value = "${ov.learnedCards}",
-                            sub = "of ${ov.eligibleCards} reviewed",
-                            valueColor = CramColors.Easy,
-                            modifier = Modifier.weight(1f)
-                        )
-                        StatMetricBox(
-                            label = "Difficult",
-                            value = "${ov.difficultCards}",
-                            sub = "Again / lapses",
-                            valueColor = CramColors.Difficult,
-                            modifier = Modifier.weight(1f)
-                        )
-                        StatMetricBox(
-                            label = "Needs Review",
-                            value = "${ov.needsReviewCards}",
-                            sub = "${ov.newCards} new",
-                            modifier = Modifier.weight(1f)
-                        )
+                    val statsFontScale = LocalDensity.current.fontScale
+                    if (statsFontScale >= 1.25f) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                            ) {
+                                StatMetricBox(
+                                    label = "Learned",
+                                    value = "${ov.learnedCards}",
+                                    sub = "of ${ov.eligibleCards} reviewed",
+                                    valueColor = CramColors.Easy,
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                )
+                                StatMetricBox(
+                                    label = "Difficult",
+                                    value = "${ov.difficultCards}",
+                                    sub = "Again / lapses",
+                                    valueColor = CramColors.Difficult,
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                )
+                            }
+                            StatMetricBox(
+                                label = "Needs Review",
+                                value = "${ov.needsReviewCards}",
+                                sub = "${ov.newCards} new",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                        ) {
+                            StatMetricBox(
+                                label = "Learned",
+                                value = "${ov.learnedCards}",
+                                sub = "of ${ov.eligibleCards} reviewed",
+                                valueColor = CramColors.Easy,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                            StatMetricBox(
+                                label = "Difficult",
+                                value = "${ov.difficultCards}",
+                                sub = "Again / lapses",
+                                valueColor = CramColors.Difficult,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                            StatMetricBox(
+                                label = "Needs Review",
+                                value = "${ov.needsReviewCards}",
+                                sub = "${ov.newCards} new",
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        }
                     }
                     Text(
                         "Total unique cards: ${ov.totalCards} • Formula: (Learned / Eligible) × 100 (new cards excluded)",
@@ -370,7 +407,7 @@ fun LearningHistoryScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -421,42 +458,74 @@ fun LearningHistoryScreen(
                             .clip(rowShape)
                             .clickable { onOpenDeck(rec.deck.id) }
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(10.dp)
+                        val stackReviewAction = LocalDensity.current.fontScale >= 1.15f
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            DualConcentricProgressRing(
-                                learnedPercent = rec.learnedPercent,
-                                difficultPercent = rec.difficultPercent,
-                                modifier = Modifier.size(52.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(
-                                    text = displayTitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    LegendDotLabel(color = CramColors.Easy, text = "Learned ${rec.learnedPercent}%")
-                                    LegendDotLabel(color = CramColors.Difficult, text = "Difficult ${rec.difficultPercent}%")
-                                }
-                                Text(
-                                    text = rec.reason,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            FilledTonalButton(
-                                onClick = { onOpenDeck(rec.deck.id) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Review", style = MaterialTheme.typography.labelMedium)
+                                DualConcentricProgressRing(
+                                    learnedPercent = rec.learnedPercent,
+                                    difficultPercent = rec.difficultPercent,
+                                    modifier = Modifier.size(52.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = displayTitle,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            lineBreak = LineBreak.Heading,
+                                            hyphens = Hyphens.None
+                                        ),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        LegendDotLabel(color = CramColors.Easy, text = "Learned ${rec.learnedPercent}%")
+                                        LegendDotLabel(color = CramColors.Difficult, text = "Difficult ${rec.difficultPercent}%")
+                                    }
+                                    Text(
+                                        text = rec.reason,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            lineBreak = LineBreak.Paragraph,
+                                            hyphens = Hyphens.None
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (!stackReviewAction) {
+                                    FilledTonalButton(
+                                        onClick = { onOpenDeck(rec.deck.id) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Review", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                            if (stackReviewAction) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = { onOpenDeck(rec.deck.id) },
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Review", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
                             }
                         }
                     }
@@ -597,33 +666,70 @@ fun LearningHistoryScreen(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        StatMetricBox(
-                            label = "Reviews",
-                            value = "${trend.totalReviews}",
-                            sub = "${trend.correctCount} pass • ${trend.againCount} again",
-                            modifier = Modifier.weight(1f)
-                        )
-                        StatMetricBox(
-                            label = "Accuracy",
-                            value = "${trend.accuracyPercent}%",
-                            sub = if (trend.totalReviews >= 2) {
-                                val sign = if (trend.accuracyDeltaPercent >= 0) "+" else ""
-                                "${trend.earlyAccuracyPercent}% → ${trend.recentAccuracyPercent}% ($sign${trend.accuracyDeltaPercent}%)"
-                            } else "Need 2+ reviews",
-                            valueColor = if (trend.accuracyDeltaPercent >= 0) CramColors.Easy else CramColors.Difficult,
-                            modifier = Modifier.weight(1f)
-                        )
-                        StatMetricBox(
-                            label = "Avg Difficulty",
-                            value = String.format("%.1f", trend.recentAvgDifficulty),
-                            sub = if (trend.totalReviews >= 2) {
-                                val sign = if (trend.difficultyDelta > 0) "+" else ""
-                                "${String.format("%.1f", trend.earlyAvgDifficulty)} → ${String.format("%.1f", trend.recentAvgDifficulty)} ($sign${String.format("%.1f", trend.difficultyDelta)})"
-                            } else "FSRS scale 1–10",
-                            valueColor = if (trend.difficultyDelta <= 0.0) CramColors.Easy else CramColors.Moderate,
-                            modifier = Modifier.weight(1f)
-                        )
+                    val trendFontScale = LocalDensity.current.fontScale
+                    val accSub = if (trend.totalReviews >= 2) {
+                        val sign = if (trend.accuracyDeltaPercent >= 0) "+" else ""
+                        "${trend.earlyAccuracyPercent}% → ${trend.recentAccuracyPercent}% ($sign${trend.accuracyDeltaPercent}%)"
+                    } else "Need 2+ reviews"
+                    val diffSub = if (trend.totalReviews >= 2) {
+                        val sign = if (trend.difficultyDelta > 0) "+" else ""
+                        "${String.format("%.1f", trend.earlyAvgDifficulty)} → ${String.format("%.1f", trend.recentAvgDifficulty)} ($sign${String.format("%.1f", trend.difficultyDelta)})"
+                    } else "FSRS scale 1–10"
+
+                    if (trendFontScale >= 1.25f) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                            ) {
+                                StatMetricBox(
+                                    label = "Reviews",
+                                    value = "${trend.totalReviews}",
+                                    sub = "${trend.correctCount} pass • ${trend.againCount} again",
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                )
+                                StatMetricBox(
+                                    label = "Accuracy",
+                                    value = "${trend.accuracyPercent}%",
+                                    sub = accSub,
+                                    valueColor = if (trend.accuracyDeltaPercent >= 0) CramColors.Easy else CramColors.Difficult,
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                )
+                            }
+                            StatMetricBox(
+                                label = "Avg Difficulty",
+                                value = String.format("%.1f", trend.recentAvgDifficulty),
+                                sub = diffSub,
+                                valueColor = if (trend.difficultyDelta <= 0.0) CramColors.Easy else CramColors.Moderate,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                        ) {
+                            StatMetricBox(
+                                label = "Reviews",
+                                value = "${trend.totalReviews}",
+                                sub = "${trend.correctCount} pass • ${trend.againCount} again",
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                            StatMetricBox(
+                                label = "Accuracy",
+                                value = "${trend.accuracyPercent}%",
+                                sub = accSub,
+                                valueColor = if (trend.accuracyDeltaPercent >= 0) CramColors.Easy else CramColors.Difficult,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                            StatMetricBox(
+                                label = "Avg Difficulty",
+                                value = String.format("%.1f", trend.recentAvgDifficulty),
+                                sub = diffSub,
+                                valueColor = if (trend.difficultyDelta <= 0.0) CramColors.Easy else CramColors.Moderate,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        }
                     }
 
                     Text(
@@ -1114,19 +1220,25 @@ private fun StatMetricBox(
     valueColor: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier
 ) {
+    val fontScale = LocalDensity.current.fontScale
+    val minBoxHeight = (94f * fontScale.coerceIn(0.95f, 1.25f)).dp
     RushGlassSubSurface(
         shape = RoundedCornerShape(12.dp),
-        modifier = modifier.height(94.dp)
+        modifier = modifier.heightIn(min = minBoxHeight)
     ) {
         Column(
             modifier = Modifier.fillMaxSize().padding(10.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    lineBreak = LineBreak.Heading,
+                    hyphens = Hyphens.None
+                ),
+                maxLines = 2,
+                softWrap = true,
+                overflow = TextOverflow.Clip,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1134,6 +1246,7 @@ private fun StatMetricBox(
                 text = value,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.Bold,
                 color = valueColor,
@@ -1141,10 +1254,13 @@ private fun StatMetricBox(
             )
             Text(
                 text = sub,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                maxLines = 2,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    lineHeight = 13.5.sp,
+                    lineBreak = LineBreak.Paragraph,
+                    hyphens = Hyphens.None
+                ),
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth()
@@ -1193,7 +1309,7 @@ private fun CourseAttentionRow(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (!item.programTitle.isNullOrBlank()) {
@@ -1201,7 +1317,7 @@ private fun CourseAttentionRow(
                             text = item.programTitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1245,14 +1361,14 @@ private fun CourseAttentionRow(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = item.reason,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -1307,7 +1423,7 @@ private fun MajorTopicAttentionRow(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1359,14 +1475,14 @@ private fun MajorTopicAttentionRow(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = item.reason,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -1692,7 +1808,9 @@ private fun BatteryHealthDeckGrid(
             rows.forEach { rowItems ->
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max)
                 ) {
                     rowItems.forEach { item ->
                         val percent = percentSelector(item).coerceIn(0, 100)
@@ -1702,7 +1820,7 @@ private fun BatteryHealthDeckGrid(
                             percent = percent,
                             fillColor = fillColor,
                             onClick = { onOpenDeck(item.deck.id) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     }
                     repeat(columns - rowItems.size) {
@@ -1723,6 +1841,8 @@ private fun BatteryHealthDeckCard(
     modifier: Modifier = Modifier
 ) {
     val clampedPercent = percent.coerceIn(0, 100)
+    val fontScale = LocalDensity.current.fontScale
+    val minCardHeight = (78f * fontScale.coerceIn(0.95f, 1.25f)).dp
     val shape = RoundedCornerShape(14.dp)
     val tokens = LocalRushThemeTokens.current
     val trackColor = if (tokens.isGlossy && tokens.isDark) {
@@ -1733,12 +1853,12 @@ private fun BatteryHealthDeckCard(
     RushGlassSubSurface(
         shape = shape,
         modifier = modifier
-            .height(78.dp)
+            .heightIn(min = minCardHeight)
             .clip(shape)
             .clickable(onClick = onClick)
     ) {
         Column(
-            verticalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
             modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Row(
@@ -1750,8 +1870,8 @@ private fun BatteryHealthDeckCard(
                     text = title,
                     style = MaterialTheme.typography.bodyMedium,
                     maxFontSize = 13.5.sp,
-                    minFontSize = 9.5.sp,
-                    maxLines = 2,
+                    minFontSize = 11.sp,
+                    maxLines = 3,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
@@ -2290,7 +2410,9 @@ private fun CourseDecksOrganizerDialog(
                                     childRows.forEach { rowItems ->
                                         Row(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(IntrinsicSize.Max)
                                         ) {
                                             rowItems.forEach { childSummary ->
                                                 OrganizerDeckTile(
@@ -2299,7 +2421,7 @@ private fun CourseDecksOrganizerDialog(
                                                     tileBorderColor = tileBorderColor,
                                                     badgeLabel = null,
                                                     onClick = { onOpenDeck(childSummary.deck.id) },
-                                                    modifier = Modifier.weight(1f)
+                                                    modifier = Modifier.weight(1f).fillMaxHeight()
                                                 )
                                             }
                                             if (rowItems.size < 2) {
@@ -2313,7 +2435,9 @@ private fun CourseDecksOrganizerDialog(
                                 deckRows.forEach { rowItems ->
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(IntrinsicSize.Max)
                                     ) {
                                         rowItems.forEach { deckSummary ->
                                             OrganizerDeckTile(
@@ -2322,7 +2446,7 @@ private fun CourseDecksOrganizerDialog(
                                                 tileBorderColor = tileBorderColor,
                                                 badgeLabel = null,
                                                 onClick = { onOpenDeck(deckSummary.deck.id) },
-                                                modifier = Modifier.weight(1f)
+                                                modifier = Modifier.weight(1f).fillMaxHeight()
                                             )
                                         }
                                         if (rowItems.size < 2) {
@@ -2388,6 +2512,8 @@ private fun OrganizerDeckTile(
     val tileShape = RoundedCornerShape(16.dp)
     val tileInteraction = remember(deckSummary.deck.id) { MutableInteractionSource() }
     val tilePressed by tileInteraction.collectIsPressedAsState()
+    val fontScale = LocalDensity.current.fontScale
+    val minTileHeight = (166f * fontScale.coerceIn(0.95f, 1.25f)).dp
     Surface(
         shape = tileShape,
         color = tileSurfaceColor,
@@ -2398,7 +2524,7 @@ private fun OrganizerDeckTile(
         ),
         tonalElevation = 0.dp,
         modifier = modifier
-            .height(166.dp)
+            .heightIn(min = minTileHeight)
             .clip(tileShape)
             .clickable(
                 interactionSource = tileInteraction,
@@ -2419,8 +2545,8 @@ private fun OrganizerDeckTile(
                     text = badgeLabel,
                     style = MaterialTheme.typography.labelSmall,
                     maxFontSize = 10.5.sp,
-                    minFontSize = 8.5.sp,
-                    maxLines = 1,
+                    minFontSize = 9.sp,
+                    maxLines = 2,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.fillMaxWidth()
@@ -2435,9 +2561,8 @@ private fun OrganizerDeckTile(
                     text = deckSummary.deck.title,
                     style = MaterialTheme.typography.bodyMedium,
                     maxFontSize = 15.sp,
-                    minFontSize = 10.sp,
-                    maxLines = 2,
-                    maxHeight = 40.dp,
+                    minFontSize = 12.sp,
+                    maxLines = 3,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
@@ -2467,7 +2592,7 @@ private fun OrganizerDeckTile(
                 text = "L ${deckSummary.learnedCount} • D ${deckSummary.difficultCount} • R ${deckSummary.needsReviewCount}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
@@ -2600,7 +2725,7 @@ private fun CategoricalLearningProgressSectionHeader(
                 Text(
                     text = "Categorical Learning Progress",
                     style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -2610,7 +2735,7 @@ private fun CategoricalLearningProgressSectionHeader(
                     text = "$totalRoots ${if (totalRoots == 1) "program" else "programs"} • Select a program to drill down",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2627,7 +2752,7 @@ private fun CategoricalLearningProgressSectionHeader(
                 FilledTonalButton(
                     onClick = onCreateCategoryClick,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp)
+                    modifier = Modifier.heightIn(min = 32.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
@@ -2815,11 +2940,13 @@ private fun CategoricalProgramCard(
         hierarchyLevelShortLabel(node.level)
     }
 
+    val cardFontScale = LocalDensity.current.fontScale
+    val minProgramCardHeight = (158f * cardFontScale.coerceIn(0.95f, 1.30f)).dp
     RushModernCard(
         shape = tileShape,
         modifier = modifier
             .fillMaxWidth()
-            .height(158.dp)
+            .heightIn(min = minProgramCardHeight)
             .clip(tileShape)
             .clickable(onClick = onPrimaryClick)
     ) {
@@ -2911,9 +3038,8 @@ private fun CategoricalProgramCard(
                     text = node.name,
                     style = MaterialTheme.typography.titleSmall,
                     maxFontSize = 15.5.sp,
-                    minFontSize = 9.5.sp,
-                    maxLines = 2,
-                    maxHeight = 42.dp,
+                    minFontSize = 12.sp,
+                    maxLines = 3,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth()
@@ -2922,8 +3048,8 @@ private fun CategoricalProgramCard(
                     text = "${node.totalCards} ${if (node.totalCards == 1) "card" else "cards"} • ${node.learnedCards} mastered",
                     style = MaterialTheme.typography.labelSmall,
                     maxFontSize = 11.5.sp,
-                    minFontSize = 8.sp,
-                    maxLines = 1,
+                    minFontSize = 9.5.sp,
+                    maxLines = 2,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -3550,11 +3676,14 @@ private fun NestedCategoryItemCard(
         hierarchyLevelShortLabel(node.level)
     }
 
+    val cardFontScale = LocalDensity.current.fontScale
+    val minNestedCardHeight = (156f * cardFontScale.coerceIn(0.95f, 1.32f)).dp
+
     RushGlassSubSurface(
         shape = cardShape,
         modifier = Modifier
             .fillMaxWidth()
-            .height(152.dp)
+            .heightIn(min = minNestedCardHeight)
             .clip(cardShape)
             .clickable(onClick = onPrimaryClick)
     ) {
@@ -3583,9 +3712,12 @@ private fun NestedCategoryItemCard(
                     )
                     Text(
                         text = subMeta,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.sp,
-                        maxLines = 1,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            lineBreak = LineBreak.Heading,
+                            hyphens = Hyphens.None
+                        ),
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         fontWeight = FontWeight.SemiBold,
                         color = levelAccent,
@@ -3644,10 +3776,13 @@ private fun NestedCategoryItemCard(
             ) {
                 Text(
                     text = node.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontSize = 13.5.sp,
-                    lineHeight = 16.5.sp,
-                    maxLines = 2,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 13.5.sp,
+                        lineHeight = 17.sp,
+                        lineBreak = LineBreak.Heading,
+                        hyphens = Hyphens.None
+                    ),
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -3655,9 +3790,11 @@ private fun NestedCategoryItemCard(
                 )
                 Text(
                     text = "${node.totalCards} ${if (node.totalCards == 1) "card" else "cards"} • ${node.learnedCards} mastered",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 10.5.sp,
-                    maxLines = 1,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp
+                    ),
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth()

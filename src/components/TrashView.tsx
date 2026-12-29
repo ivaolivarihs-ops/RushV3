@@ -380,7 +380,7 @@ export function TrashView({
 
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold tracking-wider uppercase rush-subsurface">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-bold tracking-wider uppercase rush-subsurface">
                 <FolderClosed className="w-3 h-3" />
                 DECK
               </span>
@@ -486,7 +486,7 @@ export function TrashView({
 
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold tracking-wider uppercase rush-subsurface">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-bold tracking-wider uppercase rush-subsurface">
                 <Layers className="w-3 h-3" />
                 FLASHCARD
               </span>
@@ -591,7 +591,7 @@ export function TrashView({
             {selected ? <CheckSquare className="w-5 h-5" /> : <Square className="w-5 h-5" />}
           </button>
           <div className="min-w-0 flex-1 space-y-1.5">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold tracking-wider uppercase rush-subsurface">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-bold tracking-wider uppercase rush-subsurface">
               <FolderKanban className="w-3 h-3" />
               CATEGORY
             </span>
@@ -713,7 +713,7 @@ export function TrashView({
             );
           })}
           {retentionDays > 0 && (
-            <span className="text-[11px] ml-auto" style={{ color: 'var(--rush-on-muted)' }}>
+            <span className="text-[0.6875rem] ml-auto" style={{ color: 'var(--rush-on-muted)' }}>
               Deletes items older than {retentionDays} days automatically
             </span>
           )}
@@ -1033,7 +1033,7 @@ export function TrashView({
                     {cardPreview.reviewHistoryCount}
                   </p>
                   <div className="rush-subsurface rounded-xl p-3 space-y-1">
-                    <span className="text-[11px] font-bold uppercase tracking-wide" style={{ color: 'var(--rush-on-muted)' }}>
+                    <span className="text-[0.6875rem] font-bold uppercase tracking-wide" style={{ color: 'var(--rush-on-muted)' }}>
                       Front
                     </span>
                     <p className="text-sm whitespace-pre-wrap break-words">
@@ -1041,7 +1041,7 @@ export function TrashView({
                     </p>
                   </div>
                   <div className="rush-subsurface rounded-xl p-3 space-y-1">
-                    <span className="text-[11px] font-bold uppercase tracking-wide" style={{ color: 'var(--rush-on-muted)' }}>
+                    <span className="text-[0.6875rem] font-bold uppercase tracking-wide" style={{ color: 'var(--rush-on-muted)' }}>
                       Back
                     </span>
                     <p className="text-sm whitespace-pre-wrap break-words">
@@ -1050,7 +1050,7 @@ export function TrashView({
                   </div>
                   {cardPreview.card.notes && (
                     <div className="rush-subsurface rounded-xl p-3 space-y-1">
-                      <span className="text-[11px] font-bold uppercase tracking-wide" style={{ color: 'var(--rush-on-muted)' }}>
+                      <span className="text-[0.6875rem] font-bold uppercase tracking-wide" style={{ color: 'var(--rush-on-muted)' }}>
                         Notes
                       </span>
                       <p

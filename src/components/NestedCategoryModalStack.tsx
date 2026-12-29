@@ -108,7 +108,7 @@ const CategoryModalGridCard = React.memo(function CategoryModalGridCard({
     <div
       data-testid={`nested-modal-card-${slugId(node.label)}`}
       data-level={node.level}
-      className="rush-modal-tile rush-cv-card rounded-xl p-2.5 sm:p-3 min-h-[148px] h-full w-full min-w-0 flex flex-col justify-between gap-2 transition-colors"
+      className="rush-modal-tile rush-cv-card rounded-xl p-2.5 sm:p-3 min-h-[9.25rem] h-full w-full min-w-0 flex flex-col justify-between gap-2 transition-colors"
       style={{
         borderColor: node.isPinned
           ? 'color-mix(in srgb, var(--rush-primary) 46%, var(--rush-border))'
@@ -116,15 +116,15 @@ const CategoryModalGridCard = React.memo(function CategoryModalGridCard({
       }}
     >
       {/* Top Row: Level dot + compact count + action buttons */}
-      <div className="flex items-center justify-between gap-1 h-6 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+      <div className="flex items-center justify-between gap-1 min-h-[1.5rem] shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <span
             className="w-1.5 h-1.5 rounded-full shrink-0"
             style={{ backgroundColor: nodeAccent }}
             aria-hidden="true"
           />
           <span
-            className="text-[10.5px] font-semibold tracking-tight tabular-nums truncate"
+            className="text-[0.656rem] font-semibold tracking-tight tabular-nums leading-snug rush-word-wrap"
             style={{ color: nodeAccent }}
           >
             {metaLabel}
@@ -179,24 +179,24 @@ const CategoryModalGridCard = React.memo(function CategoryModalGridCard({
         className="w-full flex-1 min-h-0 flex flex-col justify-between gap-2 text-left focus:outline-none group"
       >
         <div className="min-w-0 space-y-1">
-          <div className="text-[13px] font-bold tracking-tight leading-snug line-clamp-2 break-words">
+          <div className="text-[0.8125rem] font-bold tracking-tight leading-snug rush-word-wrap">
             {node.label}
           </div>
           {contextSubtitle && (
             <div
-              className="text-[10px] font-medium truncate"
+              className="text-[0.625rem] font-medium leading-snug break-normal [overflow-wrap:break-word]"
               style={{ color: 'var(--rush-on-muted)' }}
             >
               {contextSubtitle}
             </div>
           )}
           <div
-            className="text-[10.5px] font-medium tabular-nums truncate"
+            className="text-[0.656rem] font-medium tabular-nums leading-snug"
             style={{ color: 'var(--rush-on-muted)' }}
           >
             {node.metrics.totalCards} {node.metrics.totalCards === 1 ? 'card' : 'cards'} · {node.metrics.learnedCards} mastered
           </div>
-          <div className="inline-flex items-center gap-1.5 text-[10.5px] font-bold tabular-nums leading-none whitespace-nowrap">
+          <div className="inline-flex items-center gap-1.5 text-[0.656rem] font-bold tabular-nums leading-none whitespace-nowrap">
             <span style={{ color: 'var(--rush-new)' }} title="New cards">{node.metrics.newCards}</span>
             <span style={{ color: 'var(--rush-on-muted)', opacity: 0.45 }}>·</span>
             <span style={{ color: 'var(--rush-amber)' }} title="Learning cards">{node.metrics.learningCards}</span>
@@ -215,11 +215,11 @@ const CategoryModalGridCard = React.memo(function CategoryModalGridCard({
               style={{ width: `${percent}%`, backgroundColor: nodeAccent }}
             />
           </div>
-          <div className="flex items-center justify-between gap-1 text-[11px]">
+          <div className="flex items-center justify-between gap-1 text-[0.6875rem]">
             <span className="font-bold tabular-nums">{percent}%</span>
             {hasChildren ? (
               <span
-                className="inline-flex items-center gap-0.5 text-[10px] font-semibold shrink-0 transition-transform group-hover:translate-x-0.5"
+                className="inline-flex items-center gap-0.5 text-[0.625rem] font-semibold shrink-0 transition-transform group-hover:translate-x-0.5"
                 style={{ color: nodeAccent }}
               >
                 <span>Open</span>
@@ -227,7 +227,7 @@ const CategoryModalGridCard = React.memo(function CategoryModalGridCard({
               </span>
             ) : (
               <span
-                className="text-[10px] font-medium tabular-nums truncate"
+                className="text-[0.625rem] font-medium tabular-nums"
                 style={{ color: 'var(--rush-on-muted)' }}
               >
                 Acc {formatPct(node.metrics.accuracyPercent)}
@@ -556,7 +556,7 @@ export function NestedCategoryModalStack({
               {modalStack.length > 1 && (
                 <nav
                   aria-label="Category hierarchy breadcrumb"
-                  className="flex items-center gap-1 text-[11px] overflow-x-auto whitespace-nowrap"
+                  className="flex items-center gap-1 text-[0.6875rem] overflow-x-auto whitespace-nowrap"
                   style={{ color: 'var(--rush-on-muted)' }}
                 >
                   {modalStack.map((crumb, idx) => {
@@ -673,7 +673,7 @@ export function NestedCategoryModalStack({
           >
             {isSearching && (
               <div
-                className="text-[11px] font-medium tabular-nums px-0.5"
+                className="text-[0.6875rem] font-medium tabular-nums px-0.5"
                 style={{ color: 'var(--rush-on-muted)' }}
               >
                 {searchMatches.totalMatches === 0

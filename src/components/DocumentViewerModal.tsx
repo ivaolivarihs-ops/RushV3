@@ -624,7 +624,7 @@ export function DocumentViewerModal({
                     }
                     if (block.type === 'BULLET_LIST') {
                       return (
-                        <div key={block.id} ref={setBlockRef} className="flex gap-3 text-[15px] leading-relaxed">
+                        <div key={block.id} ref={setBlockRef} className="flex gap-3 text-[0.9375rem] leading-relaxed">
                           <span aria-hidden="true" style={{ color: 'var(--rush-primary)' }}>
                             •
                           </span>
@@ -636,7 +636,7 @@ export function DocumentViewerModal({
                     }
                     if (block.type === 'NUMBERED_LIST') {
                       return (
-                        <div key={block.id} ref={setBlockRef} className="flex gap-3 text-[15px] leading-relaxed">
+                        <div key={block.id} ref={setBlockRef} className="flex gap-3 text-[0.9375rem] leading-relaxed">
                           <span className="tabular-nums font-medium" style={{ color: 'var(--rush-primary)' }}>
                             {idx + 1}.
                           </span>
@@ -685,7 +685,7 @@ export function DocumentViewerModal({
                       );
                     }
                     return (
-                      <p key={block.id} ref={setBlockRef} className="text-[15px] leading-relaxed">
+                      <p key={block.id} ref={setBlockRef} className="text-[0.9375rem] leading-relaxed">
                         <FormattedInlineText text={block.text} searchQuery={searchQuery} activeMatchIndex={activeInBlock} />
                       </p>
                     );

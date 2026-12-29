@@ -409,6 +409,8 @@ export interface AppSettings {
   timerSeconds: number;
   lastDiagnosticAt: number | null;
   trashRetentionDays?: 0 | 30 | 60 | 90;
+  /** Global UI text scale multiplier (0.85..1.35, default 1.0) matching Android Settings */
+  textScale?: number;
 }
 
 export interface RushCollection {

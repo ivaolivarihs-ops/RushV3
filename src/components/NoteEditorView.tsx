@@ -866,10 +866,10 @@ export function NoteEditorView({
                           onFocus={() => setActiveBlockId(block.id)}
                           onChange={(e) => updateBlock(block.id, { text: e.target.value })}
                           placeholder="Key takeaway or quote..."
-                          className={`w-full bg-transparent text-[15px] italic leading-relaxed outline-none resize-y ${alignClass(block.align)}`}
+                          className={`w-full bg-transparent text-[0.9375rem] italic leading-relaxed outline-none resize-y ${alignClass(block.align)}`}
                         />
                       ) : (
-                        <p className={`text-[15px] italic leading-relaxed ${alignClass(block.align)}`}>
+                        <p className={`text-[0.9375rem] italic leading-relaxed ${alignClass(block.align)}`}>
                           <FormattedInlineText text={block.text} searchQuery={searchQuery} activeMatchIndex={activeInBlock} />
                         </p>
                       )}
@@ -942,7 +942,7 @@ export function NoteEditorView({
                     <div key={block.id} className={`${commonWrap} flex items-start gap-3`}>
                       <span
                         aria-hidden="true"
-                        className="mt-0.5 text-[15px] font-medium tabular-nums shrink-0 w-5 text-right"
+                        className="mt-0.5 text-[0.9375rem] font-medium tabular-nums shrink-0 w-5 text-right"
                         style={{ color: 'var(--rush-primary)' }}
                       >
                         {block.type === 'BULLET_LIST' ? '•' : `${numberIndex}.`}
@@ -954,10 +954,10 @@ export function NoteEditorView({
                           onFocus={() => setActiveBlockId(block.id)}
                           onChange={(e) => updateBlock(block.id, { text: e.target.value })}
                           placeholder="List item..."
-                          className={`flex-1 bg-transparent text-[15px] leading-relaxed outline-none ${alignClass(block.align)}`}
+                          className={`flex-1 bg-transparent text-[0.9375rem] leading-relaxed outline-none ${alignClass(block.align)}`}
                         />
                       ) : (
-                        <p ref={setBlockRef} className={`flex-1 text-[15px] leading-relaxed ${alignClass(block.align)}`}>
+                        <p ref={setBlockRef} className={`flex-1 text-[0.9375rem] leading-relaxed ${alignClass(block.align)}`}>
                           <FormattedInlineText text={block.text} searchQuery={searchQuery} activeMatchIndex={activeInBlock} />
                         </p>
                       )}
@@ -976,10 +976,10 @@ export function NoteEditorView({
                         onFocus={() => setActiveBlockId(block.id)}
                         onChange={(e) => updateBlock(block.id, { text: e.target.value })}
                         placeholder="Write study notes..."
-                        className={`w-full bg-transparent text-[15px] leading-relaxed outline-none resize-y ${alignClass(block.align)}`}
+                        className={`w-full bg-transparent text-[0.9375rem] leading-relaxed outline-none resize-y ${alignClass(block.align)}`}
                       />
                     ) : (
-                      <p className={`text-[15px] leading-relaxed ${alignClass(block.align)}`}>
+                      <p className={`text-[0.9375rem] leading-relaxed ${alignClass(block.align)}`}>
                         <FormattedInlineText text={block.text} searchQuery={searchQuery} activeMatchIndex={activeInBlock} />
                       </p>
                     )}

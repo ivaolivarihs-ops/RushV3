@@ -410,7 +410,7 @@ export function DeckNotesView({
                     </div>
 
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="text-[15px] font-semibold truncate">{note.title}</div>
+                      <div className="text-[0.9375rem] font-semibold leading-snug rush-word-wrap">{note.title}</div>
                       {!directDoc && note.plainTextPreview && (
                         <p className="text-xs line-clamp-2 leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
                           {note.plainTextPreview.startsWith(note.title)

@@ -447,7 +447,7 @@ export function DeckDetailView({
               <BookOpen className="w-5 h-5" />
               {directNoteCount > 0 && (
                 <span
-                  className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular-nums"
+                  className="absolute -top-0.5 -right-0.5 min-w-[1rem] min-h-[1rem] px-1 rounded-full text-[0.625rem] font-bold flex items-center justify-center tabular-nums"
                   style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
                 >
                   {directNoteCount}
@@ -587,7 +587,7 @@ export function DeckDetailView({
                     {primaryLine}
                   </div>
                   {subtitleLine && (
-                    <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
+                    <div className="text-[0.6875rem] leading-snug rush-word-wrap" style={{ color: 'var(--rush-on-muted)' }}>
                       {subtitleLine}
                     </div>
                   )}

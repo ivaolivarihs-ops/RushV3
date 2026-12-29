@@ -255,6 +255,37 @@ export function getThemeByKey(key: RushThemeKey): RushThemeDefinition {
   return RUSH_THEMES.find((t) => t.key === key) ?? RUSH_THEMES[0];
 }
 
+export const DEFAULT_TEXT_SCALE = 1.0;
+export const MIN_TEXT_SCALE = 0.85;
+export const MAX_TEXT_SCALE = 1.35;
+
+export const TEXT_SCALE_PRESETS: readonly { label: string; value: number }[] = [
+  { label: 'Smaller', value: 0.85 },
+  { label: 'Default', value: 1.0 },
+  { label: 'Larger', value: 1.15 },
+  { label: 'XL', value: 1.3 },
+];
+
+export function clampTextScale(raw: unknown): number {
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
+    return DEFAULT_TEXT_SCALE;
+  }
+  const parsed = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(parsed)) return DEFAULT_TEXT_SCALE;
+  const clamped = Math.min(MAX_TEXT_SCALE, Math.max(MIN_TEXT_SCALE, parsed));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function applyTextScaleToDocument(rawScale: unknown): number {
+  const clamped = clampTextScale(rawScale);
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement;
+    root.style.setProperty('--rush-text-scale', String(clamped));
+    root.dataset.textScale = String(clamped);
+  }
+  return clamped;
+}
+
 export function applyThemeToDocument(theme: RushThemeDefinition): void {
   const root = document.documentElement;
   for (const [k, v] of Object.entries(theme.vars)) {

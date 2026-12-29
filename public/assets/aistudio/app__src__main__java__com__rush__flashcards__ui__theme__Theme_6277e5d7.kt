@@ -22,7 +22,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -494,36 +497,120 @@ private val RushShapes = Shapes(
 )
 
 private val RushTypography = Typography(
+    displaySmall = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 32.sp,
+        lineHeight = 40.sp,
+        letterSpacing = (-0.4).sp,
+        lineBreak = LineBreak.Heading,
+        hyphens = Hyphens.None
+    ),
+    headlineLarge = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 28.sp,
+        lineHeight = 36.sp,
+        letterSpacing = (-0.3).sp,
+        lineBreak = LineBreak.Heading,
+        hyphens = Hyphens.None
+    ),
+    headlineMedium = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 26.sp,
+        lineHeight = 33.sp,
+        letterSpacing = (-0.3).sp,
+        lineBreak = LineBreak.Heading,
+        hyphens = Hyphens.None
+    ),
     headlineSmall = TextStyle(
         fontWeight = FontWeight.Bold,
         fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.3).sp
+        lineHeight = 31.sp,
+        letterSpacing = (-0.3).sp,
+        lineBreak = LineBreak.Heading,
+        hyphens = Hyphens.None
     ),
     titleLarge = TextStyle(
         fontWeight = FontWeight.Bold,
         fontSize = 21.sp,
-        lineHeight = 27.sp,
-        letterSpacing = (-0.2).sp
+        lineHeight = 28.sp,
+        letterSpacing = (-0.2).sp,
+        lineBreak = LineBreak.Heading,
+        hyphens = Hyphens.None
     ),
     titleMedium = TextStyle(
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
-        lineHeight = 22.sp
+        lineHeight = 22.sp,
+        lineBreak = LineBreak.Heading,
+        hyphens = Hyphens.None
     ),
     titleSmall = TextStyle(
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
-        lineHeight = 20.sp
+        lineHeight = 20.sp,
+        lineBreak = LineBreak.Heading,
+        hyphens = Hyphens.None
+    ),
+    bodyLarge = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+        lineBreak = LineBreak.Paragraph,
+        hyphens = Hyphens.None
+    ),
+    bodyMedium = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        lineBreak = LineBreak.Paragraph,
+        hyphens = Hyphens.None
+    ),
+    bodySmall = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+        lineBreak = LineBreak.Paragraph,
+        hyphens = Hyphens.None
     ),
     labelLarge = TextStyle(
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
-        lineHeight = 20.sp
+        lineHeight = 20.sp,
+        lineBreak = LineBreak.Heading,
+        hyphens = Hyphens.None
+    ),
+    labelMedium = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        lineBreak = LineBreak.Heading,
+        hyphens = Hyphens.None
+    ),
+    labelSmall = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        lineBreak = LineBreak.Heading,
+        hyphens = Hyphens.None
     )
 )
 
 val LocalRushEffectiveFontScale = staticCompositionLocalOf { 1.0f }
+
+/**
+ * Computes responsive grid column count taking both available width and active text scaling
+ * into account so multi-column grids never become cramped at large text sizes.
+ */
+fun rushAdaptiveColumnCount(
+    maxWidth: Dp,
+    fontScale: Float,
+    defaultColumns: Int = 2,
+    minColumnWidthDp: Float = 148f
+): Int {
+    val requiredPerColumn = minColumnWidthDp * fontScale.coerceIn(1f, 1.35f)
+    val maxSupported = (maxWidth.value / requiredPerColumn).toInt().coerceAtLeast(1)
+    return minOf(defaultColumns, maxSupported)
+}
 
 @Composable
 fun RushTheme(

@@ -418,7 +418,9 @@ fun CategoriesScreen(
                             val rowItems = catDeckRows[rowIdx]
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Max)
                             ) {
                                 rowItems.forEach { deck ->
                                     val isSelected = deck.deck.id in selectedDeckIds
@@ -446,7 +448,8 @@ fun CategoriesScreen(
                                         onLongPress = if (isMoveModeActive) null else {
                                             { selectedDeckIds = if (isSelected) selectedDeckIds - deck.deck.id else selectedDeckIds + deck.deck.id }
                                         },
-                                        modifier = Modifier.weight(1f)
+                                        matchParentHeight = true,
+                                        modifier = Modifier.weight(1f).fillMaxHeight()
                                     )
                                 }
                                 if (rowItems.size == 1) {

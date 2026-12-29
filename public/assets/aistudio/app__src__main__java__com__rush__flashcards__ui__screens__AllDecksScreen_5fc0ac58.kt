@@ -278,7 +278,9 @@ fun AllDecksScreen(
                         val rowItems = deckGridRows[rowIdx]
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max)
                         ) {
                             rowItems.forEach { item ->
                                 val isSelected = item.deck.id in selectedDeckIds
@@ -306,7 +308,8 @@ fun AllDecksScreen(
                                     onLongPress = if (isMoveModeActive) null else {
                                         { selectedDeckIds = if (isSelected) selectedDeckIds - item.deck.id else selectedDeckIds + item.deck.id }
                                     },
-                                    modifier = Modifier.weight(1f)
+                                    matchParentHeight = true,
+                                    modifier = Modifier.weight(1f).fillMaxHeight()
                                 )
                             }
                             if (rowItems.size == 1) {
@@ -383,7 +386,7 @@ fun AllDecksScreen(
                                                 parentTitle,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
@@ -392,7 +395,7 @@ fun AllDecksScreen(
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
@@ -444,7 +447,7 @@ fun AllDecksScreen(
                                             deckPathLabel(currentDeckId),
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(

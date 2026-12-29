@@ -558,7 +558,7 @@ export function ExportView({
                       {isSubdeck ? `↳ ${d.title}` : d.title}
                     </div>
                     {catLabel && (
-                      <div className="text-[11px] truncate" style={{ color: 'var(--rush-on-muted)' }}>
+                      <div className="text-[0.6875rem] leading-snug rush-word-wrap" style={{ color: 'var(--rush-on-muted)' }}>
                         {catLabel}
                       </div>
                     )}

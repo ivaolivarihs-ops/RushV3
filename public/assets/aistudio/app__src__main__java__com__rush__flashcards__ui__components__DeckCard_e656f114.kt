@@ -35,11 +35,11 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -49,168 +49,59 @@ import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 
 /**
- * Automatically reduces font size in a single layout pass via [rememberTextMeasurer] binary search
- * when text overflows its width, [maxLines] budget, unbroken-word width, or optional [maxHeight].
- * Keeps fixed-size deck boxes sleek and compact by shrinking text cleanly instead of growing boxes.
+ * Responsive text composable that honors the global Text Size setting (`LocalDensity.fontScale`),
+ * wraps complete words naturally using [LineBreak.Heading] + [Hyphens.None], and stays 100% safe
+ * inside [IntrinsicSize.Max] equal-height rows (no SubcomposeLayout / BoxWithConstraints).
+ *
+ * Only gently steps down font size when text still overflows its line budget (e.g., an extra-long
+ * unbroken single word on a narrow tile), preserving readability instead of clipping early or
+ * defeating the user's chosen Text Size.
  */
 @Composable
 fun AdaptiveFitText(
     text: String,
     style: TextStyle,
     maxFontSize: TextUnit,
-    minFontSize: TextUnit = 8.sp,
-    maxLines: Int = 2,
+    minFontSize: TextUnit = 10.sp,
+    maxLines: Int = 3,
     maxHeight: Dp? = null,
     fontWeight: FontWeight? = null,
     color: Color = Color.Unspecified,
     textAlign: TextAlign? = null,
     modifier: Modifier = Modifier
 ) {
-    if (text.isEmpty()) {
-        Text(
-            text = "",
-            style = style.copy(fontSize = maxFontSize, lineHeight = (maxFontSize.value * 1.18f).sp),
-            fontWeight = fontWeight,
-            color = color,
-            textAlign = textAlign,
-            maxLines = maxLines,
-            modifier = modifier
-        )
-        return
+    val safeMinSp = minFontSize.value
+        .coerceAtLeast(maxFontSize.value * 0.78f)
+        .coerceAtMost(maxFontSize.value)
+    var activeSp by remember(text, maxFontSize.value, maxLines) {
+        mutableFloatStateOf(maxFontSize.value)
     }
 
-    val density = LocalDensity.current
-    val fontScale = density.fontScale.coerceAtLeast(1f)
-    val safeMinRaw = minFontSize.value.coerceAtMost(maxFontSize.value)
-    // Allow adaptive text inside fixed boxes to shrink below fontScale amplification
-    val effectiveMinSp = (safeMinRaw / fontScale).coerceAtLeast(6.5f).coerceAtMost(maxFontSize.value)
-    val explicitMaxHeightPx = remember(maxHeight, density) {
-        maxHeight?.let { with(density) { it.roundToPx() } } ?: 0
-    }
-    val longestWord = remember(text, maxLines) {
-        if (maxLines > 1) {
-            text.trim().split(Regex("\\s+")).maxByOrNull { it.length }.orEmpty()
-        } else {
-            ""
-        }
-    }
-
-    val textMeasurer = rememberTextMeasurer(cacheSize = 96)
-    val baseStyle = remember(style, fontWeight, textAlign) {
+    val resolvedStyle = remember(style, activeSp, fontWeight, textAlign) {
         style.copy(
+            fontSize = activeSp.sp,
+            lineHeight = (activeSp * 1.24f).sp,
             fontWeight = fontWeight ?: style.fontWeight,
-            textAlign = textAlign ?: style.textAlign
+            textAlign = textAlign ?: style.textAlign,
+            lineBreak = LineBreak.Heading,
+            hyphens = Hyphens.None
         )
     }
 
-    val boxModifier = if (maxHeight != null) modifier.heightIn(max = maxHeight) else modifier
-
-    BoxWithConstraints(modifier = boxModifier) {
-        val maxWidthPx = constraints.maxWidth
-        val boundedConstraintHeightPx = if (constraints.hasBoundedHeight && constraints.maxHeight > 0) {
-            constraints.maxHeight
-        } else {
-            0
-        }
-        val effectiveMaxHeightPx = when {
-            explicitMaxHeightPx > 0 && boundedConstraintHeightPx > 0 ->
-                minOf(explicitMaxHeightPx, boundedConstraintHeightPx)
-            explicitMaxHeightPx > 0 -> explicitMaxHeightPx
-            boundedConstraintHeightPx > 0 -> boundedConstraintHeightPx
-            else -> 0
-        }
-
-        val fittedSizeSp = remember(
-            text,
-            longestWord,
-            maxWidthPx,
-            effectiveMaxHeightPx,
-            maxFontSize.value,
-            effectiveMinSp,
-            maxLines,
-            baseStyle,
-            fontScale
-        ) {
-            if (maxWidthPx <= 0 || maxWidthPx == Constraints.Infinity) {
-                maxFontSize.value
-            } else {
-                val measureConstraints = Constraints(maxWidth = maxWidthPx)
-                fun fits(sizeSp: Float): Boolean {
-                    val candidateStyle = baseStyle.copy(
-                        fontSize = sizeSp.sp,
-                        lineHeight = (sizeSp * 1.18f).sp
-                    )
-                    // Measure with Int.MAX_VALUE lines so Compose reports the TRUE natural line count
-                    // instead of hiding overflow behind an ellipsis.
-                    val result = textMeasurer.measure(
-                        text = text,
-                        style = candidateStyle,
-                        overflow = TextOverflow.Clip,
-                        softWrap = maxLines > 1,
-                        maxLines = Int.MAX_VALUE,
-                        constraints = measureConstraints
-                    )
-                    if (result.lineCount > maxLines) return false
-                    if (result.didOverflowWidth || result.hasVisualOverflow) return false
-                    if (effectiveMaxHeightPx > 0 && result.size.height > effectiveMaxHeightPx) return false
-
-                    // Ensure long single words (e.g. "Cardiovascular", "Pathophysiology") shrink
-                    // rather than breaking awkwardly mid-word at full size.
-                    if (maxLines > 1 && longestWord.length >= 5) {
-                        val wordResult = textMeasurer.measure(
-                            text = longestWord,
-                            style = candidateStyle,
-                            overflow = TextOverflow.Clip,
-                            softWrap = false,
-                            maxLines = 1,
-                            constraints = measureConstraints
-                        )
-                        if (wordResult.didOverflowWidth || wordResult.hasVisualOverflow) return false
-                    }
-                    return true
-                }
-
-                if (fits(maxFontSize.value)) {
-                    maxFontSize.value
-                } else if (!fits(effectiveMinSp)) {
-                    effectiveMinSp
-                } else {
-                    var low = effectiveMinSp
-                    var high = maxFontSize.value
-                    var best = effectiveMinSp
-                    repeat(8) {
-                        val mid = (low + high) * 0.5f
-                        if (fits(mid)) {
-                            best = mid
-                            low = mid
-                        } else {
-                            high = mid
-                        }
-                    }
-                    best
-                }
+    Text(
+        text = text,
+        style = resolvedStyle,
+        color = color,
+        maxLines = maxLines,
+        softWrap = maxLines > 1,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { layoutResult ->
+            if ((layoutResult.didOverflowHeight || layoutResult.didOverflowWidth) && activeSp > safeMinSp + 0.25f) {
+                activeSp = (activeSp - 0.75f).coerceAtLeast(safeMinSp)
             }
-        }
-
-        val innerModifier = if (constraints.minWidth == constraints.maxWidth || textAlign != null) {
-            Modifier.fillMaxWidth()
-        } else {
-            Modifier
-        }
-
-        Text(
-            text = text,
-            style = baseStyle.copy(
-                fontSize = fittedSizeSp.sp,
-                lineHeight = (fittedSizeSp * 1.18f).sp
-            ),
-            color = color,
-            maxLines = maxLines,
-            softWrap = maxLines > 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = innerModifier
-        )
-    }
+        },
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -219,7 +110,7 @@ fun CompactDeckCounters(
     learningCards: Int,
     reviewCards: Int,
     maxFontSize: TextUnit = 11.5.sp,
-    minFontSize: TextUnit = 7.5.sp,
+    minFontSize: TextUnit = 9.sp,
     modifier: Modifier = Modifier,
     useIntrinsicSafeLayout: Boolean = false
 ) {
@@ -249,87 +140,35 @@ fun CompactDeckCounters(
         }
     }
 
-    if (useIntrinsicSafeLayout) {
-        val digitCount = newCards.toString().length + learningCards.toString().length + reviewCards.toString().length
-        val safeFontSize = when {
-            digitCount >= 12 -> minFontSize
-            digitCount >= 9 -> ((maxFontSize.value + minFontSize.value) * 0.5f).sp
-            else -> maxFontSize
-        }
-        Text(
-            text = counterText,
-            style = baseStyle.copy(
-                fontSize = safeFontSize,
-                lineHeight = (safeFontSize.value * 1.15f).sp
-            ),
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = modifier
-        )
-        return
+    val safeMinSp = minFontSize.value.coerceAtMost(maxFontSize.value)
+    val digitCount = newCards.toString().length + learningCards.toString().length + reviewCards.toString().length
+    val initialSp = when {
+        digitCount >= 12 -> safeMinSp
+        digitCount >= 9 -> ((maxFontSize.value + safeMinSp) * 0.5f)
+        else -> maxFontSize.value
+    }
+    var activeSp by remember(counterText, maxFontSize.value, safeMinSp, useIntrinsicSafeLayout) {
+        mutableFloatStateOf(initialSp)
     }
 
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val safeMinRaw = minFontSize.value.coerceAtMost(maxFontSize.value)
-    val effectiveMinSp = (safeMinRaw / fontScale).coerceAtLeast(6.5f).coerceAtMost(maxFontSize.value)
-    val textMeasurer = rememberTextMeasurer(cacheSize = 96)
-
-    BoxWithConstraints(modifier = modifier) {
-        val maxWidthPx = constraints.maxWidth
-        val fittedSizeSp = remember(counterText, maxWidthPx, maxFontSize.value, effectiveMinSp, baseStyle, fontScale) {
-            if (maxWidthPx <= 0 || maxWidthPx == Constraints.Infinity) {
-                maxFontSize.value
-            } else {
-                val measureConstraints = Constraints(maxWidth = maxWidthPx)
-                fun fits(sizeSp: Float): Boolean {
-                    val result = textMeasurer.measure(
-                        text = counterText,
-                        style = baseStyle.copy(
-                            fontSize = sizeSp.sp,
-                            lineHeight = (sizeSp * 1.15f).sp
-                        ),
-                        overflow = TextOverflow.Clip,
-                        softWrap = false,
-                        maxLines = 1,
-                        constraints = measureConstraints
-                    )
-                    return !result.hasVisualOverflow && !result.didOverflowWidth
-                }
-
-                if (fits(maxFontSize.value)) {
-                    maxFontSize.value
-                } else if (!fits(effectiveMinSp)) {
-                    effectiveMinSp
-                } else {
-                    var low = effectiveMinSp
-                    var high = maxFontSize.value
-                    var best = effectiveMinSp
-                    repeat(8) {
-                        val mid = (low + high) * 0.5f
-                        if (fits(mid)) {
-                            best = mid
-                            low = mid
-                        } else {
-                            high = mid
-                        }
-                    }
-                    best
-                }
+    Text(
+        text = counterText,
+        style = baseStyle.copy(
+            fontSize = activeSp.sp,
+            lineHeight = (activeSp * 1.2f).sp,
+            lineBreak = LineBreak.Heading,
+            hyphens = Hyphens.None
+        ),
+        maxLines = 2,
+        softWrap = true,
+        overflow = TextOverflow.Clip,
+        onTextLayout = { layoutResult ->
+            if ((layoutResult.lineCount > 1 || layoutResult.didOverflowWidth) && activeSp > safeMinSp + 0.25f) {
+                activeSp = (activeSp - 0.75f).coerceAtLeast(safeMinSp)
             }
-        }
-
-        Text(
-            text = counterText,
-            style = baseStyle.copy(
-                fontSize = fittedSizeSp.sp,
-                lineHeight = (fittedSizeSp * 1.15f).sp
-            ),
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
+        },
+        modifier = modifier
+    )
 }
 
 /**
@@ -375,8 +214,8 @@ private fun DeckProgressRing(
     modifier: Modifier = Modifier
 ) {
     val fontScale = LocalDensity.current.fontScale
-    val ringSize = (baseSize.value * fontScale.coerceIn(1f, 1.3f)).dp
-    if (fontScale >= 1.7f) {
+    val ringSize = (baseSize.value * fontScale.coerceIn(0.92f, 1.38f)).dp
+    if (fontScale >= 1.65f) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -393,7 +232,8 @@ private fun DeckProgressRing(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
     } else {
@@ -412,7 +252,8 @@ private fun DeckProgressRing(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -543,8 +384,8 @@ fun DeckCard(
                         text = item.deck.title,
                         style = MaterialTheme.typography.titleMedium,
                         maxFontSize = 16.sp,
-                        minFontSize = 10.sp,
-                        maxLines = 2,
+                        minFontSize = 13.sp,
+                        maxLines = 3,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
@@ -706,11 +547,13 @@ fun MainDeckGridTile(
     isSelected: Boolean = false,
     isMoveBlocked: Boolean = false,
     onLongPress: (() -> Unit)? = null,
+    matchParentHeight: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val progress = DeckOrganizer.completionPercent(item.totalCards, item.knownCards)
-    val tileHeight = 144.dp
-    val ringSize = 46.dp
+    val fontScale = LocalDensity.current.fontScale
+    val minTileHeight = (144f * fontScale.coerceIn(0.92f, 1.24f)).dp
+    val ringSize = 44.dp
     var menuExpanded by remember { mutableStateOf(false) }
     val tileShape = RoundedCornerShape(18.dp)
     val tokens = LocalRushThemeTokens.current
@@ -729,7 +572,8 @@ fun MainDeckGridTile(
             shape = tileShape,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(tileHeight)
+                .heightIn(min = minTileHeight)
+                .then(if (matchParentHeight) Modifier.fillMaxHeight() else Modifier)
                 .alpha(if (isMoveBlocked) 0.45f else 1f)
                 .clip(tileShape)
                 .drawWithContent {
@@ -760,17 +604,18 @@ fun MainDeckGridTile(
                 )
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .then(if (matchParentHeight) Modifier.fillMaxHeight() else Modifier.heightIn(min = minTileHeight))
                     .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 12.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(28.dp)
+                        .heightIn(min = 28.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -799,14 +644,12 @@ fun MainDeckGridTile(
                                     shape = RoundedCornerShape(6.dp),
                                     border = if (tokens.isGlossy) BorderStroke(0.75.dp, tokens.borderTop.copy(alpha = 0.55f)) else null
                                 ) {
-                                    AdaptiveFitText(
+                                    Text(
                                         text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        maxFontSize = 11.sp,
-                                        minFontSize = 7.5.sp,
-                                        maxLines = 1,
                                         color = if (tokens.isGlossy && tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        maxLines = 2,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
                             } else if (!item.deck.isPinned) {
@@ -879,16 +722,14 @@ fun MainDeckGridTile(
                     contentAlignment = Alignment.CenterStart,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f)
-                        .padding(end = 2.dp)
+                        .padding(vertical = 6.dp, horizontal = 0.dp)
                 ) {
                     AdaptiveFitText(
                         text = item.deck.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxFontSize = 17.sp,
-                        minFontSize = 10.sp,
-                        maxLines = 2,
-                        maxHeight = 46.dp,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxFontSize = 16.sp,
+                        minFontSize = 13.sp,
+                        maxLines = 3,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.fillMaxWidth()
@@ -908,23 +749,19 @@ fun MainDeckGridTile(
                     ) {
                         Text(
                             text = "${item.totalCards} Card${if (item.totalCards == 1) "" else "s"}",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 12.5.sp,
-                                lineHeight = 15.sp
-                            ),
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            maxLines = 2,
                             modifier = Modifier.fillMaxWidth()
                         )
                         CompactDeckCounters(
                             newCards = item.newCards,
                             learningCards = item.learningCards,
                             reviewCards = item.reviewCards,
-                            maxFontSize = 12.5.sp,
-                            minFontSize = 8.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 9.5.sp,
                             modifier = Modifier.fillMaxWidth(),
-                            useIntrinsicSafeLayout = false
+                            useIntrinsicSafeLayout = true
                         )
                     }
 

@@ -8,14 +8,23 @@ import {
   FolderPlus,
   Pin,
   Plus,
+  RotateCcw,
   Search,
   Star,
   Trash2,
+  Type,
   Undo2,
   Upload,
   X,
 } from 'lucide-react';
-import { RUSH_THEMES } from '../data/themes';
+import {
+  DEFAULT_TEXT_SCALE,
+  MAX_TEXT_SCALE,
+  MIN_TEXT_SCALE,
+  RUSH_THEMES,
+  TEXT_SCALE_PRESETS,
+  clampTextScale,
+} from '../data/themes';
 import {
   normalizeCategoryLevel,
   type CategoryEntity,
@@ -324,7 +333,7 @@ export function HomeView({
         <button
           type="button"
           onClick={() => onNavigate('import')}
-          className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-[14px] text-xs sm:text-sm font-semibold whitespace-nowrap transition-opacity hover:opacity-90"
+          className="min-h-[2.75rem] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-[14px] text-xs sm:text-sm font-semibold leading-tight text-center whitespace-normal transition-opacity hover:opacity-90"
           style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
         >
           <Download className="w-4 h-4 shrink-0" />
@@ -335,7 +344,7 @@ export function HomeView({
           type="button"
           onClick={onCreateDeck}
           data-testid="home-create-deck-btn"
-          className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-[14px] text-xs sm:text-sm font-semibold whitespace-nowrap transition-opacity hover:opacity-90 rush-gloss-btn"
+          className="min-h-[2.75rem] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-[14px] text-xs sm:text-sm font-semibold leading-tight text-center whitespace-normal transition-opacity hover:opacity-90 rush-gloss-btn"
         >
           <Plus className="w-4 h-4 shrink-0" />
           <span>Create</span>
@@ -344,7 +353,7 @@ export function HomeView({
         <button
           type="button"
           onClick={() => onNavigate('export')}
-          className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-[14px] text-xs sm:text-sm font-semibold whitespace-nowrap border transition-opacity hover:opacity-85"
+          className="min-h-[2.75rem] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-[14px] text-xs sm:text-sm font-semibold leading-tight text-center whitespace-normal border transition-opacity hover:opacity-85"
           style={{
             borderColor: 'var(--rush-border-strong)',
             color: 'var(--rush-on-bg)',
@@ -861,7 +870,7 @@ export function CategoriesView({
         >
           <div className="flex items-center gap-2">
             <span
-              className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide shrink-0"
+              className="px-2 py-0.5 rounded-md text-[0.625rem] font-bold uppercase tracking-wide shrink-0"
               style={{
                 backgroundColor: 'var(--rush-primary-container)',
                 color: 'var(--rush-on-primary-container)',
@@ -1069,7 +1078,7 @@ export function CategoriesView({
                 }}
               >
                 <span>{tab.label}</span>
-                <span className="text-[11px] tabular-nums opacity-80">({tab.count})</span>
+                <span className="text-[0.6875rem] tabular-nums opacity-80">({tab.count})</span>
               </button>
             );
           })}
@@ -1497,10 +1506,18 @@ export function SearchView({
 export function SettingsView({
   themeKey,
   onSelectTheme,
+  textScale = DEFAULT_TEXT_SCALE,
+  onSetTextScale,
 }: {
   themeKey: RushThemeKey;
   onSelectTheme: (key: RushThemeKey) => void;
+  textScale?: number;
+  onSetTextScale?: (scale: number) => void;
 }) {
+  const safeScale = clampTextScale(textScale);
+  const scalePercent = Math.round(safeScale * 100);
+  const isDefaultScale = Math.abs(safeScale - DEFAULT_TEXT_SCALE) < 0.005;
+
   return (
     <div
       data-testid="settings-view"
@@ -1509,9 +1526,112 @@ export function SettingsView({
       <div className="space-y-1">
         <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
         <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }}>
-          Choose a RUSH theme and matching app icon. Changes apply immediately and persist offline.
+          Customize text scaling and visual themes across RUSH. Changes apply immediately and persist offline.
         </p>
       </div>
+
+      {/* Global Text Size Card — matches Android Settings */}
+      {onSetTextScale && (
+        <section
+          data-testid="text-size-settings-section"
+          className="rounded-2xl p-5 rush-card space-y-4"
+        >
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border"
+                  style={{
+                    backgroundColor: 'var(--rush-surface-2)',
+                    borderColor: 'var(--rush-border)',
+                    color: 'var(--rush-primary)',
+                  }}
+                >
+                  <Type className="w-5 h-5" />
+                </div>
+                <h2 className="text-base font-semibold leading-snug">Text Size</h2>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  data-testid="text-scale-value"
+                  className="px-2.5 py-1 rounded-lg text-xs font-bold tabular-nums border"
+                  style={{
+                    backgroundColor: 'var(--rush-surface-2)',
+                    borderColor: 'var(--rush-border)',
+                    color: 'var(--rush-primary)',
+                  }}
+                >
+                  {scalePercent}%
+                </span>
+                {!isDefaultScale && (
+                  <button
+                    type="button"
+                    data-testid="text-scale-reset"
+                    onClick={() => onSetTextScale(DEFAULT_TEXT_SCALE)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold rush-gloss-btn hover:opacity-85 transition-opacity"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <p className="text-xs leading-relaxed rush-word-wrap" style={{ color: 'var(--rush-on-muted)' }}>
+              Adjusts text and component sizing across menus, cards, study screens, and statistics.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center gap-3">
+              <span className="text-xs font-semibold opacity-75 shrink-0">A</span>
+              <input
+                type="range"
+                data-testid="text-scale-slider"
+                aria-label="Text Size"
+                min={MIN_TEXT_SCALE}
+                max={MAX_TEXT_SCALE}
+                step={0.05}
+                value={safeScale}
+                onChange={(e) => onSetTextScale(Number(e.target.value))}
+                className="w-full accent-[var(--rush-primary)] cursor-pointer"
+              />
+              <span className="text-lg font-bold shrink-0">A</span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {TEXT_SCALE_PRESETS.map((preset) => {
+                const active = Math.abs(safeScale - preset.value) < 0.025;
+                const pct = Math.round(preset.value * 100);
+                return (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    data-testid={`text-scale-preset-${preset.value}`}
+                    onClick={() => onSetTextScale(preset.value)}
+                    className="h-full px-3 py-2 rounded-xl border text-center flex flex-col items-center justify-center gap-0.5 transition-colors hover:opacity-90"
+                    style={{
+                      borderColor: active ? 'var(--rush-primary)' : 'var(--rush-border)',
+                      backgroundColor: active
+                        ? 'var(--rush-primary-container)'
+                        : 'var(--rush-surface-2)',
+                      color: active
+                        ? 'var(--rush-on-primary-container)'
+                        : 'var(--rush-on-surface)',
+                    }}
+                  >
+                    <span className="text-xs font-semibold leading-snug rush-word-wrap">
+                      {preset.label}
+                    </span>
+                    <span className="text-[0.6875rem] tabular-nums opacity-75">{pct}%</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
 
       <section className="rounded-2xl p-5 rush-card space-y-4">
         <h2 className="text-base font-semibold">Theme Gallery</h2>
@@ -1523,7 +1643,7 @@ export function SettingsView({
                 key={theme.key}
                 type="button"
                 onClick={() => onSelectTheme(theme.key)}
-                className="p-3.5 rounded-2xl border text-left flex items-center gap-3.5 transition-transform hover:-translate-y-[1px]"
+                className="h-full p-3.5 rounded-2xl border text-left flex items-center gap-3.5 transition-transform hover:-translate-y-[1px]"
                 style={{
                   borderColor: active ? 'var(--rush-primary)' : 'var(--rush-border)',
                   backgroundColor: active ? 'var(--rush-surface-2)' : 'var(--rush-surface)',
@@ -1532,10 +1652,12 @@ export function SettingsView({
                 <RushBrandIcon themeKey={theme.key} size={42} />
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-sm font-semibold truncate">{theme.displayName}</span>
+                    <span className="text-sm font-semibold leading-snug rush-word-wrap">
+                      {theme.displayName}
+                    </span>
                     {active && <Check className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-primary)' }} />}
                   </div>
-                  <p className="text-xs truncate" style={{ color: 'var(--rush-on-muted)' }}>
+                  <p className="text-xs leading-snug break-normal [overflow-wrap:break-word]" style={{ color: 'var(--rush-on-muted)' }}>
                     {theme.subtitle}
                   </p>
                   <div className="flex items-center gap-1 pt-0.5">

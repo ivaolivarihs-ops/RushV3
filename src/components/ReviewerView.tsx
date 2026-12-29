@@ -546,7 +546,7 @@ export function ReviewerView({
               <span className="text-sm font-semibold" style={{ color: btn.color }}>
                 {btn.label}
               </span>
-              <span className="text-[11px] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+              <span className="text-[0.6875rem] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
                 {btn.sub}
               </span>
             </button>

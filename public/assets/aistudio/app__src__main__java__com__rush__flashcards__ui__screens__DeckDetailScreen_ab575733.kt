@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -865,8 +866,8 @@ fun DeckDetailScreen(
                                             text = primaryLine,
                                             style = MaterialTheme.typography.labelLarge,
                                             maxFontSize = 13.sp,
-                                            minFontSize = 10.sp,
-                                            maxLines = 1,
+                                            minFontSize = 11.sp,
+                                            maxLines = 2,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (isCategorized) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.fillMaxWidth()
@@ -876,8 +877,8 @@ fun DeckDetailScreen(
                                                 text = subtitleText,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 maxFontSize = 11.sp,
-                                                minFontSize = 8.5.sp,
-                                                maxLines = 1,
+                                                minFontSize = 9.5.sp,
+                                                maxLines = 2,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.fillMaxWidth()
                                             )
@@ -937,7 +938,9 @@ fun DeckDetailScreen(
                     val rowItems = subdeckGridRows[rowIdx]
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max)
                     ) {
                         rowItems.forEach { sub ->
                             val isSubSelected = sub.deck.id in selectedSubdeckIds
@@ -971,7 +974,8 @@ fun DeckDetailScreen(
                                 onLongPress = if (isMoveModeActive) null else {
                                     { selectedSubdeckIds = if (isSubSelected) selectedSubdeckIds - sub.deck.id else selectedSubdeckIds + sub.deck.id }
                                 },
-                                modifier = Modifier.weight(1f)
+                                matchParentHeight = true,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
                             )
                         }
                         if (rowItems.size == 1) {

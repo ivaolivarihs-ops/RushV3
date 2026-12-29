@@ -404,7 +404,7 @@ fun RushAppShell(vm: RushViewModel) {
                             label = {
                                 Text(
                                     text = label,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             },

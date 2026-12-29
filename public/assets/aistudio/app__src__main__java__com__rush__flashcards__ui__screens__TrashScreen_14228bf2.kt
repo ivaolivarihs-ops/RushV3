@@ -317,7 +317,7 @@ fun TrashScreen(
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.height(34.dp),
+                                modifier = Modifier.heightIn(min = 34.dp),
                                 border = BorderStroke(1.dp, tokens.borderBottom)
                             ) {
                                 Icon(
@@ -335,7 +335,7 @@ fun TrashScreen(
                             TextButton(
                                 onClick = openDeleteAllDialog,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.height(34.dp),
+                                modifier = Modifier.heightIn(min = 34.dp),
                                 colors = ButtonDefaults.textButtonColors(
                                     contentColor = MaterialTheme.colorScheme.error
                                 )
@@ -388,7 +388,7 @@ fun TrashScreen(
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                                 )
                             },
-                            modifier = Modifier.height(28.dp)
+                            modifier = Modifier.heightIn(min = 28.dp)
                         )
                     }
                 }
@@ -500,7 +500,7 @@ fun TrashScreen(
                                 fontWeight = if (filterMode == mode) FontWeight.Bold else FontWeight.Medium
                             )
                         },
-                        modifier = Modifier.height(30.dp)
+                        modifier = Modifier.heightIn(min = 30.dp)
                     )
                 }
             }
@@ -558,7 +558,7 @@ fun TrashScreen(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp)
+                            modifier = Modifier.heightIn(min = 34.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.RestoreFromTrash,
@@ -571,7 +571,7 @@ fun TrashScreen(
                         OutlinedButton(
                             onClick = openSelectedDeleteDialog,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp),
+                            modifier = Modifier.heightIn(min = 34.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = MaterialTheme.colorScheme.error

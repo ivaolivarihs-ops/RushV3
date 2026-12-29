@@ -16,7 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { createSeedData } from './data/seedData';
-import { applyThemeToDocument, getThemeByKey } from './data/themes';
+import {
+  applyTextScaleToDocument,
+  applyThemeToDocument,
+  clampTextScale,
+  getThemeByKey,
+} from './data/themes';
 import {
   WEB_PLACEHOLDER_PARAMETER_SET_ID,
   WEB_PLACEHOLDER_SCHEDULER_VERSION,
@@ -128,6 +133,7 @@ export default function App() {
         if (active) {
           setCollection(finalSaved);
           applyThemeToDocument(getThemeByKey(finalSaved.settings.themeKey));
+          applyTextScaleToDocument(finalSaved.settings.textScale);
           const removedTotal = purged
             ? purged.deletedDecks + purged.deletedCards + purged.deletedCategories
             : 0;
@@ -146,6 +152,7 @@ export default function App() {
       if (active) {
         setCollection(syncedSeeded);
         applyThemeToDocument(getThemeByKey(syncedSeeded.settings.themeKey));
+        applyTextScaleToDocument(syncedSeeded.settings.textScale);
       }
     }
     init();
@@ -193,6 +200,14 @@ export default function App() {
     commit((prev) => ({
       ...prev,
       settings: { ...prev.settings, themeKey: key },
+    }));
+  };
+
+  const handleSetTextScale = (rawScale: number) => {
+    const clamped = applyTextScaleToDocument(rawScale);
+    commit((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, textScale: clamped },
     }));
   };
 
@@ -1247,6 +1262,8 @@ export default function App() {
         <SettingsView
           themeKey={collection.settings.themeKey}
           onSelectTheme={handleSelectTheme}
+          textScale={clampTextScale(collection.settings.textScale)}
+          onSetTextScale={handleSetTextScale}
         />
       );
     }
@@ -1298,7 +1315,7 @@ export default function App() {
     <div className="min-h-screen flex rush-backdrop">
       {/* Desktop sidebar */}
       <aside
-        className="hidden md:flex flex-col w-60 shrink-0 border-r p-4 gap-4 sticky top-0 h-[100dvh] overflow-hidden rush-sidebar"
+        className="hidden md:flex flex-col w-[clamp(228px,15.5rem,280px)] shrink-0 border-r p-4 gap-4 sticky top-0 h-[100dvh] overflow-hidden rush-sidebar"
       >
         <button
           type="button"
@@ -1321,14 +1338,14 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => handleNavigateRoute({ name: item.id } as Route)}
-                className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap shrink-0 text-left"
+                className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors shrink-0 text-left"
                 style={{
                   backgroundColor: active ? 'var(--rush-primary-container)' : 'transparent',
                   color: active ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
                 }}
               >
                 <span className="shrink-0">{item.icon}</span>
-                <span className="truncate">{item.label}</span>
+                <span className="leading-snug rush-word-wrap">{item.label}</span>
               </button>
             );
           })}
@@ -1339,16 +1356,16 @@ export default function App() {
             type="button"
             data-testid="toggle-phone-preview"
             onClick={() => setPhonePreviewMode((prev) => !prev)}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold rush-gloss-btn hover:opacity-90 transition-opacity whitespace-nowrap"
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold rush-gloss-btn hover:opacity-90 transition-opacity leading-snug text-center"
           >
             {phonePreviewMode ? (
               <>
-                <Monitor className="w-3.5 h-3.5" />
+                <Monitor className="w-3.5 h-3.5 shrink-0" />
                 <span>Full Desktop Width</span>
               </>
             ) : (
               <>
-                <Smartphone className="w-3.5 h-3.5" />
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
                 <span>Phone Preview (390px)</span>
               </>
             )}
@@ -1394,7 +1411,7 @@ export default function App() {
                 {route.name === 'home' && (
                   <RushBrandIcon themeKey={collection.settings.themeKey} size={28} />
                 )}
-                <span className="text-[18px] font-bold tracking-tight truncate">
+                <span className="text-[1.125rem] font-bold tracking-tight truncate">
                   {topBarTitle}
                 </span>
               </button>
@@ -1509,7 +1526,7 @@ export default function App() {
                         }}
                       >
                         <span className="shrink-0">{item.icon}</span>
-                        <span className="truncate">{item.label}</span>
+                        <span className="leading-snug rush-word-wrap">{item.label}</span>
                       </button>
                     );
                   })}

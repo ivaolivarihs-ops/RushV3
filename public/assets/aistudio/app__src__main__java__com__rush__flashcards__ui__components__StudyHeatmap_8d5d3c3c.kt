@@ -31,6 +31,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -117,6 +120,7 @@ private object HeatmapRenderCache {
         }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudyHeatmap(
     dailyCounts: Map<LocalDate, Int>,
@@ -353,22 +357,26 @@ fun StudyHeatmap(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = titleModifier.then(
-                        if (onTitleClick != null) {
-                            Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onTitleClick)
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                        } else {
-                            Modifier
-                        }
-                    )
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(titleModifier)
+                        .then(
+                            if (onTitleClick != null) {
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onTitleClick)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
                     Text(
                         "Study Activity",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = if (onTitleClick != null) primaryColor else onSurfaceColor
+                        color = if (onTitleClick != null) primaryColor else onSurfaceColor,
+                        maxLines = 2
                     )
                     if (onTitleClick != null) {
                         Icon(
@@ -428,41 +436,95 @@ fun StudyHeatmap(
                 }
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                HeatmapStatTile(
-                    label = "Year",
-                    value = yearStats.year.toString(),
-                    modifier = Modifier.weight(1f)
-                )
-                HeatmapStatTile(
-                    label = "Cards",
-                    value = yearStats.totalCardsInCollection.toString(),
-                    modifier = Modifier.weight(1f)
-                )
-                HeatmapStatTile(
-                    label = "Active Days",
-                    value = yearStats.activeStudyDays.toString(),
-                    modifier = Modifier.weight(1f)
-                )
-                HeatmapStatTile(
-                    label = "Streak",
-                    value = "${yearStats.currentStreak}d",
-                    modifier = Modifier.weight(1f)
-                )
-                HeatmapStatTile(
-                    label = "Studied",
-                    value = yearStats.cardsStudiedInYear.toString(),
-                    modifier = Modifier.weight(1f)
-                )
+            val fontScale = density.fontScale
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val useTwoRows = maxWidth < 340.dp || fontScale >= 1.15f
+                if (useTwoRows) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max)
+                        ) {
+                            HeatmapStatTile(
+                                label = "Year",
+                                value = yearStats.year.toString(),
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                            HeatmapStatTile(
+                                label = "Cards",
+                                value = yearStats.totalCardsInCollection.toString(),
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                            HeatmapStatTile(
+                                label = "Studied",
+                                value = yearStats.cardsStudiedInYear.toString(),
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max)
+                        ) {
+                            HeatmapStatTile(
+                                label = "Active Days",
+                                value = yearStats.activeStudyDays.toString(),
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                            HeatmapStatTile(
+                                label = "Streak",
+                                value = "${yearStats.currentStreak}d",
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max)
+                    ) {
+                        HeatmapStatTile(
+                            label = "Year",
+                            value = yearStats.year.toString(),
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                        HeatmapStatTile(
+                            label = "Cards",
+                            value = yearStats.totalCardsInCollection.toString(),
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                        HeatmapStatTile(
+                            label = "Active Days",
+                            value = yearStats.activeStudyDays.toString(),
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                        HeatmapStatTile(
+                            label = "Streak",
+                            value = "${yearStats.currentStreak}d",
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                        HeatmapStatTile(
+                            label = "Studied",
+                            value = yearStats.cardsStudiedInYear.toString(),
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
+                }
             }
 
+            val monthHeaderHeight = (15f * fontScale.coerceIn(1f, 1.35f)).dp
             Row(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(HEATMAP_CELL_GAP),
-                    modifier = Modifier.padding(top = 18.dp, end = 6.dp)
+                    modifier = Modifier.padding(top = monthHeaderHeight + HEATMAP_CELL_GAP, end = 6.dp)
                 ) {
                     val dayLabels = remember { listOf("M", "", "W", "", "F", "", "S") }
                     dayLabels.forEach { label ->
@@ -490,7 +552,7 @@ fun StudyHeatmap(
                     Box(
                         modifier = Modifier
                             .width(gridWidth)
-                            .height(15.dp)
+                            .height(monthHeaderHeight)
                     ) {
                         gridData.monthLabels.forEach { (weekIndex, monthName) ->
                             Text(
@@ -586,9 +648,9 @@ fun StudyHeatmap(
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -618,16 +680,18 @@ private fun HeatmapStatTile(
     value: String,
     modifier: Modifier = Modifier
 ) {
+    val fontScale = LocalDensity.current.fontScale
+    val minTileHeight = (58f * fontScale.coerceIn(0.95f, 1.25f)).dp
     RushGlassSubSurface(
         shape = RoundedCornerShape(10.dp),
-        modifier = modifier.height(58.dp)
+        modifier = modifier.heightIn(min = minTileHeight)
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 5.dp)
+                .padding(horizontal = 5.dp, vertical = 6.dp)
         ) {
             Text(
                 text = value,
@@ -640,20 +704,22 @@ private fun HeatmapStatTile(
                 overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
-                    lineHeight = 13.sp
+                    fontSize = 10.5.sp,
+                    lineHeight = 13.5.sp,
+                    lineBreak = LineBreak.Heading,
+                    hyphens = Hyphens.None
                 ),
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = 2,
+                softWrap = true,
+                overflow = TextOverflow.Clip,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
         }

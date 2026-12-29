@@ -30,9 +30,14 @@
   --rush-amber: #f6ce5b;
   --rush-new: #7bb8ff;
   --rush-error: #dc2626;
+  --rush-text-scale: 1;
 }
 
 @layer base {
+  html {
+    font-size: calc(16px * var(--rush-text-scale, 1));
+  }
+
   html, body {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     background: linear-gradient(180deg, var(--rush-bg) 0%, var(--rush-bg-2) 55%, var(--rush-bg-3) 100%);
@@ -237,6 +242,13 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.rush-word-wrap {
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: none;
+  text-wrap: balance;
 }
 
 @media (prefers-reduced-motion: reduce) {

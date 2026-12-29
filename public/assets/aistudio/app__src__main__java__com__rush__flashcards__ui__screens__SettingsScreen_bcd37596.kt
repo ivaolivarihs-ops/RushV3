@@ -168,7 +168,7 @@ fun SettingsScreen(
                                 "Active: ${activeTheme.displayName}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -539,7 +539,7 @@ fun SettingsScreen(
                                 }
                                 Text(
                                     text = if (driveStatus.isConnected) "Reconnect Folder" else "Connect Folder",
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -549,7 +549,7 @@ fun SettingsScreen(
                                     onClick = onDisconnectDriveFolder,
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
                                 ) {
-                                    Text("Disconnect", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("Disconnect", maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -1847,7 +1847,7 @@ private fun AppUpdatesSectionCard(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = if (state.status == AppUpdateStatus.CHECKING) "Checking..." else "Check Updates",
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1871,7 +1871,7 @@ private fun AppUpdatesSectionCard(
                                         } else {
                                             "Install Update"
                                         },
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -1896,7 +1896,7 @@ private fun AppUpdatesSectionCard(
                                         } else {
                                             "Download Update"
                                         },
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -1925,7 +1925,7 @@ private fun SettingsExpandToggleButton(
             text = if (expanded) expandedLabel else collapsedLabel,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.width(4.dp))

@@ -116,7 +116,7 @@ export function DeckGridTile({
   return (
     <div
       data-testid={`deck-tile-${item.deck.id}`}
-      className={`relative rounded-[18px] px-3 pt-2.5 pb-3 rush-card h-[144px] sm:h-[148px] w-full min-w-0 flex flex-col gap-1 select-none transition-transform hover:-translate-y-[1px] ${menuOpen ? 'z-40' : ''}`}
+      className={`relative rounded-[18px] px-3 pt-2.5 pb-3 rush-card min-h-[9rem] h-full w-full min-w-0 flex flex-col gap-1.5 select-none transition-transform hover:-translate-y-[1px] ${menuOpen ? 'z-40' : ''}`}
       style={
         isSelected
           ? {
@@ -128,7 +128,7 @@ export function DeckGridTile({
       }
     >
       {/* Compact top row: Folder/Subdeck badge + Star & ⋮ menu */}
-      <div className="flex items-center justify-between gap-1 h-7 shrink-0">
+      <div className="flex items-center justify-between gap-1 min-h-[1.75rem] shrink-0">
         <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
           {isSelectionMode && (
             <button
@@ -159,7 +159,7 @@ export function DeckGridTile({
 
           {showSubdeckCount ? (
             <div
-              className="inline-flex items-center px-1.5 py-0.5 rounded-[6px] max-w-full min-w-0 border overflow-hidden"
+              className="inline-flex items-center px-1.5 py-0.5 rounded-[6px] max-w-full min-w-0 border"
               style={{
                 backgroundColor: 'color-mix(in srgb, var(--rush-on-surface) 11%, transparent)',
                 borderColor: 'color-mix(in srgb, var(--rush-on-surface) 24%, transparent)',
@@ -167,14 +167,9 @@ export function DeckGridTile({
               }}
               title={topMetaText || undefined}
             >
-              <AdaptiveFitText
-                as="span"
-                text={`${item.subdeckCount} Subdeck${item.subdeckCount === 1 ? '' : 's'}`}
-                maxFontSize={11}
-                minFontSize={7.5}
-                maxLines={1}
-                className="font-medium tabular-nums"
-              />
+              <span className="text-[0.6875rem] leading-tight font-medium tabular-nums break-normal [overflow-wrap:break-word]">
+                {item.subdeckCount} Subdeck{item.subdeckCount === 1 ? '' : 's'}
+              </span>
             </div>
           ) : !item.deck.isPinned ? (
             <Folder
@@ -340,24 +335,23 @@ export function DeckGridTile({
       <button
         type="button"
         onClick={handleTileClick}
-        className="w-full flex-1 min-h-0 flex flex-col gap-1 text-left overflow-hidden focus:outline-none"
+        className="w-full flex-1 flex flex-col justify-between gap-2 text-left focus:outline-none"
       >
-        <div className="w-full flex-1 min-h-0 flex items-center overflow-hidden">
+        <div className="w-full flex-1 flex items-center">
           <AdaptiveFitText
             as="h3"
             text={item.deck.title}
-            maxFontSize={17}
-            minFontSize={10}
-            maxLines={2}
-            maxHeight={44}
+            maxFontSize={16.5}
+            minFontSize={12.5}
+            maxLines={3}
             className="font-bold tracking-tight"
           />
         </div>
 
         <div className="w-full shrink-0 flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5 overflow-hidden">
+          <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
             <span
-              className="text-[12.5px] leading-[15px] font-medium tabular-nums truncate"
+              className="text-[0.78rem] leading-snug font-medium tabular-nums break-normal"
               style={{ color: 'var(--rush-on-muted)' }}
             >
               {item.totalCards} Card{item.totalCards === 1 ? '' : 's'}
@@ -367,21 +361,18 @@ export function DeckGridTile({
               learningCards={item.learningCards}
               reviewCards={item.reviewCards}
               maxFontSize={12.5}
-              minFontSize={8.5}
+              minFontSize={9.5}
             />
           </div>
 
           {/* Circular Progress Ring */}
           <div
-            className="relative shrink-0 flex items-center justify-center"
-            style={{ width: `${RING_SIZE}px`, height: `${RING_SIZE}px` }}
+            className="relative shrink-0 flex items-center justify-center w-[2.875rem] h-[2.875rem]"
             aria-label={`${progress}% completed`}
           >
             <svg
-              width={RING_SIZE}
-              height={RING_SIZE}
               viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
-              className="-rotate-90"
+              className="w-full h-full -rotate-90"
             >
               <circle
                 cx={RING_SIZE / 2}
@@ -404,7 +395,7 @@ export function DeckGridTile({
               />
             </svg>
             <span
-              className="absolute text-[11px] font-bold tabular-nums"
+              className="absolute text-[0.6875rem] font-bold tabular-nums"
               style={{ color: 'var(--rush-primary)' }}
             >
               {progress}%

@@ -191,13 +191,13 @@ export const StudyHeatmap = React.memo(function StudyHeatmap({
         </div>
       </div>
 
-      {/* 5 Summary Stat Tiles */}
-      <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+      {/* 5 Summary Stat Tiles — responsive grid with matched equal-height tiles */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 sm:gap-2">
         <HeatmapStatTile label="Year" value={String(yearStats.year)} />
         <HeatmapStatTile label="Cards" value={String(yearStats.totalCardsInCollection)} />
         <HeatmapStatTile label="Active Days" value={String(yearStats.activeStudyDays)} />
         <HeatmapStatTile label="Streak" value={`${yearStats.currentStreak}d`} />
-        <HeatmapStatTile label="Studied" value={String(yearStats.cardsStudiedInYear)} />
+        <HeatmapStatTile label="Studied" value={String(yearStats.cardsStudiedInYear)} className="col-span-2 sm:col-span-1" />
       </div>
 
       {/* Weekly Calendar Grid */}
@@ -315,7 +315,7 @@ export const StudyHeatmap = React.memo(function StudyHeatmap({
           {selectedCount === 1 ? '' : 's'} studied
         </span>
 
-        <div className="flex items-center gap-1 text-[10px]" style={{ color: 'var(--rush-on-muted)' }}>
+        <div className="flex items-center gap-1 text-[0.6875rem]" style={{ color: 'var(--rush-on-muted)' }}>
           <span>Less</span>
           {([0, 1, 2, 3, 4] as const).map((lvl) => (
             <span
@@ -331,17 +331,28 @@ export const StudyHeatmap = React.memo(function StudyHeatmap({
   );
 });
 
-function HeatmapStatTile({ label, value }: { label: string; value: string }) {
+function HeatmapStatTile({
+  label,
+  value,
+  className = '',
+}: {
+  label: string;
+  value: string;
+  className?: string;
+}) {
   return (
-    <div className="rounded-[10px] px-1 sm:px-2 h-[52px] w-full flex flex-col items-center justify-center text-center rush-subsurface min-w-0 overflow-hidden">
+    <div
+      data-testid={`heatmap-stat-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+      className={`rounded-[10px] px-2 py-2 min-h-[3.5rem] h-full w-full flex flex-col items-center justify-center text-center rush-subsurface min-w-0 ${className}`}
+    >
       <div
-        className="text-xs sm:text-sm font-bold tabular-nums leading-tight truncate w-full"
+        className="text-xs sm:text-sm font-bold tabular-nums leading-tight w-full"
         style={{ color: 'var(--rush-primary)' }}
       >
         {value}
       </div>
       <div
-        className="text-[9.5px] sm:text-[10.5px] leading-tight truncate w-full mt-0.5 tracking-tight"
+        className="text-[0.6875rem] leading-snug rush-word-wrap w-full mt-0.5 tracking-tight"
         style={{ color: 'var(--rush-on-muted)' }}
       >
         {label}

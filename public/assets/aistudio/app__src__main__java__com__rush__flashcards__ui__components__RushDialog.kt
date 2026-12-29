@@ -98,7 +98,7 @@ fun RushDialog(
 fun RushAdaptiveButtonRow(
     modifier: Modifier = Modifier,
     stackThresholdDp: Dp = 320.dp,
-    stackFontScaleThreshold: Float = 1.35f,
+    stackFontScaleThreshold: Float = 1.25f,
     spacing: Dp = 8.dp,
     horizontalContent: @Composable RowScope.() -> Unit,
     verticalContent: @Composable ColumnScope.() -> Unit
@@ -224,15 +224,19 @@ fun RushProgressTile(
     percent: Int,
     subtitle: String? = null,
     onClick: (() -> Unit)? = null,
+    matchParentHeight: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val clamped = percent.coerceIn(0, 100)
+    val fontScale = LocalDensity.current.fontScale
+    val minHeight = (108f * fontScale.coerceIn(0.92f, 1.25f)).dp
     val tileSurfaceColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
     val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
     val tileBody: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (matchParentHeight) Modifier.heightIn(min = minHeight) else Modifier)
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -240,8 +244,8 @@ fun RushProgressTile(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 maxFontSize = 14.sp,
-                minFontSize = 10.5.sp,
-                maxLines = 2,
+                minFontSize = 12.sp,
+                maxLines = 3,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.fillMaxWidth()
@@ -251,8 +255,8 @@ fun RushProgressTile(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     maxFontSize = 12.sp,
-                    minFontSize = 9.5.sp,
-                    maxLines = 2,
+                    minFontSize = 10.5.sp,
+                    maxLines = 3,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -285,7 +289,7 @@ fun RushProgressTile(
             onClick = onClick,
             modifier = modifier
                 .fillMaxWidth()
-                .heightIn(min = 108.dp),
+                .heightIn(min = minHeight),
             shape = RoundedCornerShape(16.dp),
             color = tileSurfaceColor,
             border = BorderStroke(1.dp, borderColor)
@@ -296,7 +300,7 @@ fun RushProgressTile(
         Surface(
             modifier = modifier
                 .fillMaxWidth()
-                .heightIn(min = 108.dp),
+                .heightIn(min = minHeight),
             shape = RoundedCornerShape(16.dp),
             color = tileSurfaceColor,
             border = BorderStroke(1.dp, borderColor)

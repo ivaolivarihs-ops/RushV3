@@ -591,7 +591,7 @@ export function CategorizeDeckModal({
               className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none"
               style={{ borderColor: 'var(--rush-border)' }}
             />
-            <p className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+            <p className="text-[0.6875rem]" style={{ color: 'var(--rush-on-muted)' }}>
               Automatically saved as {targetLabel} for &ldquo;{deck.title}&rdquo;.
             </p>
           </div>
@@ -751,7 +751,7 @@ export function CategorizeDeckModal({
                   <Trash2 className="w-4 h-4 shrink-0 text-rose-500" />
                   <div className="min-w-0 flex-1">
                     <div className="text-sm font-semibold truncate">{cat.name}</div>
-                    <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+                    <div className="text-[0.6875rem]" style={{ color: 'var(--rush-on-muted)' }}>
                       {lvlLabel} · {count} deck{count === 1 ? '' : 's'}
                     </div>
                   </div>
@@ -832,7 +832,7 @@ export function CategorizeDeckModal({
             <Plus className="w-5 h-5 shrink-0" style={{ color: 'var(--rush-primary)' }} />
             <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold">Create New Category</div>
-              <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+              <div className="text-[0.6875rem]" style={{ color: 'var(--rush-on-muted)' }}>
                 Create a category and assign it to this deck
               </div>
             </div>
@@ -868,7 +868,7 @@ export function CategorizeDeckModal({
             <X className="w-5 h-5 shrink-0 text-rose-400" />
             <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold">Uncategorize</div>
-              <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+              <div className="text-[0.6875rem]" style={{ color: 'var(--rush-on-muted)' }}>
                 Remove category assignment from this deck
               </div>
             </div>
@@ -910,7 +910,7 @@ export function CategorizeDeckModal({
             <Sparkles className="w-5 h-5 shrink-0" style={{ color: 'var(--rush-primary)' }} />
             <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold">Automatic</div>
-              <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+              <div className="text-[0.6875rem]" style={{ color: 'var(--rush-on-muted)' }}>
                 Use deck hierarchy ({HIERARCHY_LEVEL_LABELS[autoLevel]})
               </div>
             </div>
@@ -949,7 +949,7 @@ export function CategorizeDeckModal({
             <Layers className="w-5 h-5 shrink-0" style={{ color: 'var(--rush-on-muted)' }} />
             <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold">Normal Deck</div>
-              <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+              <div className="text-[0.6875rem]" style={{ color: 'var(--rush-on-muted)' }}>
                 Keep as an ordinary deck without a category role
               </div>
             </div>
@@ -981,7 +981,7 @@ export function CategorizeDeckModal({
               <Trash2 className="w-5 h-5 shrink-0 text-rose-500" />
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-semibold">Delete Category</div>
-                <div className="text-[11px]" style={{ color: 'var(--rush-on-muted)' }}>
+                <div className="text-[0.6875rem]" style={{ color: 'var(--rush-on-muted)' }}>
                   {linkedCategories.length === 1
                     ? `Delete "${linkedCategories[0].name}" (keeps decks & cards)`
                     : linkedCategories.length > 1
