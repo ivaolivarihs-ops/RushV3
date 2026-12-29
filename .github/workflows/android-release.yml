@@ -379,8 +379,8 @@ jobs:
           import os, re, sys
 
           out = os.environ["VERIFY_OUT"]
-          m1 = re.search(r"Signer #1 certificate SHA-1 digest:\s*([0-9a-fA-F:]+)", out)
-          m256 = re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F:]+)", out)
+          m1 = re.search(r"(?m)^[^\n]*certificate SHA-1 digest:\s*([0-9a-fA-F:]+)", out)
+          m256 = re.search(r"(?m)^[^\n]*certificate SHA-256 digest:\s*([0-9a-fA-F:]+)", out)
           if not m1 or not m256:
               print("::error::Failed to extract signing certificate SHA-1/SHA-256 from apksigner output.")
               sys.exit(1)
