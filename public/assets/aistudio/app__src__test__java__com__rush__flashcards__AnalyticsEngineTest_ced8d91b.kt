@@ -651,7 +651,10 @@ class AnalyticsEngineTest {
         }
         val strongSubtopic = DeckEntity(id = "d-strong", title = "Bed Making", parentDeckId = "d-topic")
 
-        val now = 1_750_000_000_000L
+        val day1 = LocalDate.of(2025, 6, 15)
+        val day2 = LocalDate.of(2025, 6, 16)
+        val utc = ZoneId.of("UTC")
+        val now = day1.atStartOfDay(utc).toInstant().toEpochMilli() + 43_200_000L
         val dayMs = 86_400_000L
         val cards = subtopics.mapIndexed { idx, d ->
             CardEntity(
@@ -697,16 +700,13 @@ class AnalyticsEngineTest {
         }
 
         val allDecks = listOf(program, course, majorTopic, strongSubtopic) + subtopics
-        val day1 = LocalDate.of(2025, 6, 15)
-        val day2 = LocalDate.of(2025, 6, 16)
 
         val dashDay1 = AnalyticsEngine.buildDashboard(
             decks = allDecks,
             cards = cards,
             history = history,
             today = day1,
-            zoneId = ZoneId.of("UTC"),
-            nowMs = now,
+            zoneId = utc,
             dailyRecommendationCache = null
         )
 
@@ -725,8 +725,7 @@ class AnalyticsEngineTest {
             cards = cards,
             history = history,
             today = day1,
-            zoneId = ZoneId.of("UTC"),
-            nowMs = now + 3_600_000L,
+            zoneId = utc,
             dailyRecommendationCache = dashDay1.dailyRecommendationCache
         )
         assertEquals(dashDay1.recommendations.map { it.deck.id }, dashDay1Again.recommendations.map { it.deck.id })
@@ -737,8 +736,7 @@ class AnalyticsEngineTest {
             cards = cards,
             history = history,
             today = day2,
-            zoneId = ZoneId.of("UTC"),
-            nowMs = now + dayMs,
+            zoneId = utc,
             dailyRecommendationCache = dashDay1.dailyRecommendationCache
         )
         val day1Ids = dashDay1.recommendations.map { it.deck.id }.toSet()

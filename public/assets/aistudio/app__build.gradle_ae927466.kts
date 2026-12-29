@@ -33,6 +33,12 @@ val resolvedReleaseKeystore = releaseKeystorePath
     }
     ?.takeIf { it.exists() }
 
+val hasPersistentKeystore =
+    resolvedReleaseKeystore != null &&
+        !releaseKeystorePassword.isNullOrEmpty() &&
+        !releaseKeyAlias.isNullOrEmpty() &&
+        !releaseKeyPassword.isNullOrEmpty()
+
 android {
     namespace = "com.rush.flashcards"
     compileSdk = 35
@@ -52,17 +58,21 @@ android {
 
     signingConfigs {
         getByName("debug") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            if (hasPersistentKeystore) {
+                storeFile = resolvedReleaseKeystore
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            } else {
+                storeFile = file("debug.keystore")
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
-        if (
-            resolvedReleaseKeystore != null &&
-            !releaseKeystorePassword.isNullOrEmpty() &&
-            !releaseKeyAlias.isNullOrEmpty() &&
-            !releaseKeyPassword.isNullOrEmpty()
-        ) {
+        if (hasPersistentKeystore) {
             create("release") {
                 storeFile = resolvedReleaseKeystore
                 storePassword = releaseKeystorePassword

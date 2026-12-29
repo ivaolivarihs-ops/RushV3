@@ -55,18 +55,32 @@ In your private `RushV3` repository, open **Settings → Secrets and variables �
 | `RUSH_KEYSTORE_PASSWORD` | Keystore password |
 | `RUSH_KEY_ALIAS` | Key alias (e.g. `rushrelease`) |
 | `RUSH_KEY_PASSWORD` | Key password |
+| `RUSH_EXPECTED_CERT_SHA1` *(optional)* | Permanent colon-separated `SHA-1` (`AA:BB:...`) to hard-lock CI so a mismatched keystore can never ship |
 
 ---
 
-## 5. How Automated Versioning Works
+## 5. Permanent Google Drive OAuth SHA-1 Consistency
+Both **Build RUSH Android APK** (`build-android-apk.yml`) and **Release RUSH Android APK** (`android-release.yml`) automatically sign with your persistent `RUSH_KEYSTORE_BASE64` keystore whenever the 4 keystore secrets above are configured.
+
+1. Read your keystore's permanent SHA-1 fingerprint once (either locally or from the GitHub Actions run summary):
+   ```bash
+   keytool -list -v -keystore rush-release.jks -alias rushrelease | grep SHA1
+   ```
+2. Register that **single** `SHA-1` fingerprint once in your Google Cloud Console Android OAuth client (`com.rush.flashcards`) for Google Drive auto-sync.
+3. Every future update — both debug CI artifacts and published release APKs — keeps the **exact same SHA-1 and SHA-256** automatically.
+4. `Release RUSH Android APK` also records `signingCertSha1` and `signingCertSha256` inside `update.json` and automatically **aborts** any build whose certificate differs from the previously published release or from `RUSH_EXPECTED_CERT_SHA1`, so Google Drive OAuth never breaks across updates.
+
+---
+
+## 6. How Automated Versioning Works
 - On push to `main` (when Android sources or `.github/workflows/android-release.yml` change, unless commit message contains `[skip release]`) or via manual **Actions → Release RUSH Android APK → Run workflow**:
   1. Reads the currently published `update.json` in `RUSH-Updates`.
   2. Sets `versionCode = max(publishedVersionCode, baseVersionCode) + 1` (guaranteed monotonic increase).
   3. Increments the patch component of `versionName` (`X.Y.Z` → `X.Y.(Z+1)`), unless manually overridden in `workflow_dispatch`.
   4. Rejects duplicate tags or any manual `versionCode <= publishedVersionCode`.
-  5. Runs `:app:testDebugUnitTest`, builds & signs a **single universal R8-shrunk release APK** (`isMinifyEnabled = true`, `isShrinkResources = true`), verifies signature + package ID + `versionCode`, uploads the APK to the GitHub Release first, verifies the download URL returns HTTP 200, and updates `update.json` last.
+  5. Runs `:app:testDebugUnitTest`, builds & signs a **single universal R8-shrunk release APK** (`isMinifyEnabled = true`, `isShrinkResources = true`), verifies signature + certificate SHA-1/SHA-256 consistency + package ID + `versionCode`, uploads the APK to the GitHub Release first, verifies the download URL returns HTTP 200, and updates `update.json` last.
 
 ---
 
-## 6. First-Time Migration Note
-If your device currently has an older **debug-signed** APK installed, Android requires one final manual uninstall/reinstall when switching to the **release-signed** APK (because Android enforces matching signing certificates across upgrades). Export a `.rush` backup or sync Google Drive beforehand, install the first release-signed `RUSH-vX.Y.Z.apk`, and all future updates through **Settings → App Updates** will verify and upgrade seamlessly in-place with all data preserved.
+## 7. First-Time Migration Note
+If your device currently has an older **debug-signed** APK installed, Android requires one final manual uninstall/reinstall when switching to the **persistent keystore-signed** APK (because Android enforces matching signing certificates across upgrades). Export a `.rush` backup or sync Google Drive beforehand, install the new persistently signed APK, and all future updates through **Settings → App Updates** (as well as Google Drive auto-sync) will stay verified and upgrade seamlessly in-place with all data preserved.

@@ -98,11 +98,28 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Ensure debug keystore and proguard rules exist
+      - name: Configure signing keystore and proguard rules
+        id: signing
         working-directory: ${{ steps.locate.outputs.build_dir }}
+        env:
+          RUSH_KEYSTORE_BASE64: ${{ secrets.RUSH_KEYSTORE_BASE64 }}
+          RUSH_KEYSTORE_PASSWORD: ${{ secrets.RUSH_KEYSTORE_PASSWORD }}
+          RUSH_KEY_ALIAS: ${{ secrets.RUSH_KEY_ALIAS }}
+          RUSH_KEY_PASSWORD: ${{ secrets.RUSH_KEY_PASSWORD }}
         run: |
           mkdir -p app
           touch app/proguard-rules.pro
+          if [ -n "$RUSH_KEYSTORE_BASE64" ] && [ -n "$RUSH_KEYSTORE_PASSWORD" ] && [ -n "$RUSH_KEY_ALIAS" ] && [ -n "$RUSH_KEY_PASSWORD" ]; then
+            echo "$RUSH_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > app/release.keystore
+            chmod 600 app/release.keystore
+            echo "Using persistent repository signing keystore (consistent SHA-1/SHA-256 across updates)."
+            echo "has_persistent_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=release.keystore" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Persistent signing secrets (RUSH_KEYSTORE_BASE64, RUSH_KEYSTORE_PASSWORD, RUSH_KEY_ALIAS, RUSH_KEY_PASSWORD) are not set; falling back to an ephemeral debug.keystore. Configure these secrets so the Google OAuth SHA-1 stays identical across every build."
+            echo "has_persistent_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+          fi
           if [ ! -f "app/debug.keystore" ]; then
             keytool -genkeypair \
               -keystore app/debug.keystore \
@@ -130,19 +147,89 @@ jobs:
 
       - name: Build debug APK
         working-directory: ${{ steps.locate.outputs.build_dir }}
+        env:
+          RUSH_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          RUSH_KEYSTORE_PASSWORD: ${{ secrets.RUSH_KEYSTORE_PASSWORD }}
+          RUSH_KEY_ALIAS: ${{ secrets.RUSH_KEY_ALIAS }}
+          RUSH_KEY_PASSWORD: ${{ secrets.RUSH_KEY_PASSWORD }}
         run: gradle :app:assembleDebug --no-daemon --console=plain
 
-      - name: Write build summary
+      - name: Verify signing certificate SHA consistency and write build summary
+        id: verify_apk
         working-directory: ${{ steps.locate.outputs.build_dir }}
+        env:
+          HAS_PERSISTENT_KEYSTORE: ${{ steps.signing.outputs.has_persistent_keystore }}
+          EXPECTED_CERT_SHA1: ${{ secrets.RUSH_EXPECTED_CERT_SHA1 || vars.RUSH_EXPECTED_CERT_SHA1 }}
+          EXPECTED_CERT_SHA256: ${{ secrets.RUSH_EXPECTED_CERT_SHA256 || vars.RUSH_EXPECTED_CERT_SHA256 }}
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
+          APKSIGNER=$(command -v apksigner || find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | head -n 1)
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK")
+          echo "$VERIFY_OUT"
+
+          export VERIFY_OUT
+          python3 - <<'EOF'
+          import os, re, sys
+
+          out = os.environ["VERIFY_OUT"]
+          m1 = re.search(r"Signer #1 certificate SHA-1 digest:\s*([0-9a-fA-F:]+)", out)
+          m256 = re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F:]+)", out)
+          if not m1 or not m256:
+              print("::error::Could not extract signing certificate SHA-1/SHA-256 from apksigner output.")
+              sys.exit(1)
+
+          def normalize_hex(val):
+              return re.sub(r"[^0-9a-fA-F]", "", val or "").lower()
+
+          def colon_upper(hex_str):
+              clean = normalize_hex(hex_str).upper()
+              return ":".join(clean[i:i+2] for i in range(0, len(clean), 2))
+
+          actual_sha1_hex = normalize_hex(m1.group(1))
+          actual_sha256_hex = normalize_hex(m256.group(1))
+          actual_sha1_colon = colon_upper(actual_sha1_hex)
+          actual_sha256_colon = colon_upper(actual_sha256_hex)
+
+          expected_sha1 = normalize_hex(os.environ.get("EXPECTED_CERT_SHA1", ""))
+          expected_sha256 = normalize_hex(os.environ.get("EXPECTED_CERT_SHA256", ""))
+          has_persistent = os.environ.get("HAS_PERSISTENT_KEYSTORE", "false").lower() == "true"
+          is_pr = os.environ.get("GITHUB_EVENT_NAME", "") == "pull_request"
+
+          if has_persistent or not is_pr:
+              if expected_sha1 and actual_sha1_hex != expected_sha1:
+                  print(f"::error::APK signing certificate SHA-1 mismatch! Expected {colon_upper(expected_sha1)}, got {actual_sha1_colon}. Refusing to proceed so Google Drive OAuth does not break.")
+                  sys.exit(1)
+
+              if expected_sha256 and actual_sha256_hex != expected_sha256:
+                  print(f"::error::APK signing certificate SHA-256 mismatch! Expected {colon_upper(expected_sha256)}, got {actual_sha256_colon}.")
+                  sys.exit(1)
+          elif expected_sha1 or expected_sha256:
+              print("::warning::Skipping pinned SHA check on pull_request without persistent keystore secrets.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"cert_sha1={actual_sha1_colon}\n")
+              f.write(f"cert_sha256={actual_sha256_colon}\n")
+
+          print(f"Verified APK Signing Certificate SHA-1 (Google OAuth): {actual_sha1_colon}")
+          print(f"Verified APK Signing Certificate SHA-256: {actual_sha256_colon}")
+          EOF
+
+          CERT_SHA1=$(grep '^cert_sha1=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d'=' -f2-)
+          CERT_SHA256=$(grep '^cert_sha256=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d'=' -f2-)
           SIZE=$(du -h "$APK" | cut -f1)
           SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          SIGNING_MODE="Ephemeral Debug Keystore (changes per run)"
+          if [ "$HAS_PERSISTENT_KEYSTORE" = "true" ]; then
+            SIGNING_MODE="Persistent Keystore (SHA-1 locked across updates)"
+          fi
           {
             echo "### RUSH Android APK Built Successfully"
             echo "- **Artifact:** \`rush-android-debug-apk\` (\`app-debug.apk\`)"
             echo "- **Size:** $SIZE"
-            echo "- **SHA-256:** \`$SHA\`"
+            echo "- **Signing Mode:** $SIGNING_MODE"
+            echo "- **Signing Cert SHA-1 (Google OAuth):** \`$CERT_SHA1\`"
+            echo "- **Signing Cert SHA-256:** \`$CERT_SHA256\`"
+            echo "- **APK File SHA-256:** \`$SHA\`"
             echo "- **Build root:** \`${{ steps.locate.outputs.build_dir }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -153,3 +240,7 @@ jobs:
           path: ${{ steps.locate.outputs.build_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f app/release.keystore android-build/app/release.keystore

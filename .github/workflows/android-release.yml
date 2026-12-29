@@ -221,6 +221,8 @@ jobs:
 
           published_code = 0
           published_name = ""
+          published_cert_sha1 = ""
+          published_cert_sha256 = ""
           res = subprocess.run(
               ["gh", "api", f"repos/{updates_repo}/contents/update.json"],
               capture_output=True, text=True
@@ -231,6 +233,8 @@ jobs:
               meta = json.loads(raw)
               published_code = int(meta.get("versionCode", 0))
               published_name = str(meta.get("versionName", "")).strip()
+              published_cert_sha1 = str(meta.get("signingCertSha1", "")).strip()
+              published_cert_sha256 = str(meta.get("signingCertSha256", "")).strip()
 
           input_code = os.environ.get("INPUT_VERSION_CODE", "").strip()
           input_name = os.environ.get("INPUT_VERSION_NAME", "").strip()
@@ -278,6 +282,8 @@ jobs:
           apk_filename = f"RUSH-v{next_name}.apk"
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"published_code={published_code}\n")
+              out.write(f"published_cert_sha1={published_cert_sha1}\n")
+              out.write(f"published_cert_sha256={published_cert_sha256}\n")
               out.write(f"version_code={next_code}\n")
               out.write(f"version_name={next_name}\n")
               out.write(f"release_tag={release_tag}\n")
@@ -346,10 +352,15 @@ jobs:
             -PrushVersionName=${{ steps.version.outputs.version_name }} \
             --no-daemon --console=plain
 
-      - name: Verify APK signature, package ID, version, and compute SHA-256
+      - name: Verify APK signature, cert SHA consistency, package ID, version, and compute SHA-256
         if: steps.gate.outputs.should_release == 'true'
         id: verify_apk
         working-directory: ${{ steps.locate.outputs.build_dir }}
+        env:
+          PUBLISHED_CERT_SHA1: ${{ steps.version.outputs.published_cert_sha1 }}
+          PUBLISHED_CERT_SHA256: ${{ steps.version.outputs.published_cert_sha256 }}
+          EXPECTED_CERT_SHA1: ${{ secrets.RUSH_EXPECTED_CERT_SHA1 || vars.RUSH_EXPECTED_CERT_SHA1 }}
+          EXPECTED_CERT_SHA256: ${{ secrets.RUSH_EXPECTED_CERT_SHA256 || vars.RUSH_EXPECTED_CERT_SHA256 }}
         run: |
           RAW_APK="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$RAW_APK" ]; then
@@ -360,7 +371,56 @@ jobs:
           APKSIGNER=$(command -v apksigner || find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | head -n 1)
           AAPT2=$(command -v aapt2 || find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name aapt2 | head -n 1)
 
-          "$APKSIGNER" verify --verbose --print-certs "$RAW_APK"
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$RAW_APK")
+          echo "$VERIFY_OUT"
+
+          export VERIFY_OUT
+          python3 - <<'EOF'
+          import os, re, sys
+
+          out = os.environ["VERIFY_OUT"]
+          m1 = re.search(r"Signer #1 certificate SHA-1 digest:\s*([0-9a-fA-F:]+)", out)
+          m256 = re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F:]+)", out)
+          if not m1 or not m256:
+              print("::error::Failed to extract signing certificate SHA-1/SHA-256 from apksigner output.")
+              sys.exit(1)
+
+          def normalize_hex(val):
+              return re.sub(r"[^0-9a-fA-F]", "", val or "").lower()
+
+          def colon_upper(hex_str):
+              clean = normalize_hex(hex_str).upper()
+              return ":".join(clean[i:i+2] for i in range(0, len(clean), 2))
+
+          actual_sha1_hex = normalize_hex(m1.group(1))
+          actual_sha256_hex = normalize_hex(m256.group(1))
+          actual_sha1_colon = colon_upper(actual_sha1_hex)
+          actual_sha256_colon = colon_upper(actual_sha256_hex)
+
+          checks = [
+              ("pinned RUSH_EXPECTED_CERT_SHA1", os.environ.get("EXPECTED_CERT_SHA1", ""), actual_sha1_hex, actual_sha1_colon),
+              ("pinned RUSH_EXPECTED_CERT_SHA256", os.environ.get("EXPECTED_CERT_SHA256", ""), actual_sha256_hex, actual_sha256_colon),
+              ("previously published update.json signingCertSha1", os.environ.get("PUBLISHED_CERT_SHA1", ""), actual_sha1_hex, actual_sha1_colon),
+              ("previously published update.json signingCertSha256", os.environ.get("PUBLISHED_CERT_SHA256", ""), actual_sha256_hex, actual_sha256_colon),
+          ]
+          for label, expected_raw, actual_hex, actual_colon in checks:
+              expected_hex = normalize_hex(expected_raw)
+              if expected_hex and actual_hex != expected_hex:
+                  print(
+                      f"::error::Signing certificate mismatch against {label}! "
+                      f"Expected {colon_upper(expected_hex)}, got {actual_colon}. "
+                      "Aborting release to preserve Google Drive OAuth SHA-1 and in-place Android upgrade compatibility."
+                  )
+                  sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"cert_sha1={actual_sha1_colon}\n")
+              f.write(f"cert_sha256={actual_sha256_colon}\n")
+
+          print(f"Verified consistent Signing Certificate SHA-1 (Google OAuth): {actual_sha1_colon}")
+          print(f"Verified consistent Signing Certificate SHA-256: {actual_sha256_colon}")
+          EOF
+
           BADGING=$("$AAPT2" dump badging "$RAW_APK")
           echo "$BADGING" | head -n 5
 
@@ -405,6 +465,8 @@ jobs:
           RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
           APK_FILENAME: ${{ steps.version.outputs.apk_filename }}
           APK_SHA256: ${{ steps.verify_apk.outputs.sha256 }}
+          CERT_SHA1: ${{ steps.verify_apk.outputs.cert_sha1 }}
+          CERT_SHA256: ${{ steps.verify_apk.outputs.cert_sha256 }}
         run: |
           python3 - <<'EOF'
           import datetime, json, os, re, subprocess
@@ -454,6 +516,8 @@ jobs:
               "minimumSupportedVersionCode": min_supported,
               "downloadUrl": download_url,
               "sha256": os.environ["APK_SHA256"],
+              "signingCertSha1": os.environ["CERT_SHA1"],
+              "signingCertSha256": os.environ["CERT_SHA256"],
               "releaseNotes": notes,
               "mandatoryUpdate": mandatory,
           }
@@ -471,9 +535,11 @@ jobs:
               f.write("### What's New\n")
               for n in notes:
                   f.write(f"- {n}\n")
-              f.write("\n### Integrity Checksum\n")
+              f.write("\n### Integrity & Signing Verification\n")
               f.write(f"- **File:** `{apk_name}`\n")
-              f.write(f"- **SHA-256:** `{os.environ['APK_SHA256']}`\n")
+              f.write(f"- **APK SHA-256:** `{os.environ['APK_SHA256']}`\n")
+              f.write(f"- **Signing Cert SHA-1 (Google OAuth):** `{os.environ['CERT_SHA1']}`\n")
+              f.write(f"- **Signing Cert SHA-256:** `{os.environ['CERT_SHA256']}`\n")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"download_url={download_url}\n")
@@ -540,7 +606,9 @@ jobs:
             echo "### RUSH v${{ steps.version.outputs.version_name }} Released"
             echo "- **Version Code:** \`${{ steps.version.outputs.version_code }}\`"
             echo "- **APK:** \`${{ steps.version.outputs.apk_filename }}\` (${{ steps.verify_apk.outputs.size_human }})"
-            echo "- **SHA-256:** \`${{ steps.verify_apk.outputs.sha256 }}\`"
+            echo "- **Signing Cert SHA-1 (Google OAuth):** \`${{ steps.verify_apk.outputs.cert_sha1 }}\`"
+            echo "- **Signing Cert SHA-256:** \`${{ steps.verify_apk.outputs.cert_sha256 }}\`"
+            echo "- **APK File SHA-256:** \`${{ steps.verify_apk.outputs.sha256 }}\`"
             echo "- **Download URL:** ${{ steps.metadata.outputs.download_url }}"
             echo "- **Distribution Repo:** \`${UPDATES_REPO}\`"
           } >> "$GITHUB_STEP_SUMMARY"
