@@ -330,14 +330,16 @@ fun ReviewerScreen(
     }
 
     if (activeQueue.isEmpty() || index >= activeQueue.size) {
-        val waitingOnMinuteCards = mode == StudyMode.RECALL && pendingMinuteCount > 0 && earliestPendingMinuteDueAt != null
+        val minuteDueAt = earliestPendingMinuteDueAt
+        val dayDueAt = earliestDayDueAtMs
+        val waitingOnMinuteCards = mode == StudyMode.RECALL && pendingMinuteCount > 0 && minuteDueAt != null
         if (mode == StudyMode.RECALL && pendingRatingSaves > 0 && !waitingOnMinuteCards) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                 CircularProgressIndicator()
             }
             return
         }
-        val activeTargetDueAt = if (waitingOnMinuteCards) earliestPendingMinuteDueAt else earliestDayDueAtMs
+        val activeTargetDueAt = if (waitingOnMinuteCards) minuteDueAt else dayDueAt
         var remainingSeconds by remember(activeTargetDueAt, reviewResumeTick) {
             mutableLongStateOf(
                 activeTargetDueAt?.let { DeckOrganizer.remainingSecondsUntil(it, System.currentTimeMillis()) } ?: 0L
@@ -386,7 +388,7 @@ fun ReviewerScreen(
                 Text(
                     text = when {
                         waitingOnMinuteCards -> "Next review coming up"
-                        mode == StudyMode.RECALL && activeQueue.isEmpty() && earliestDayDueAtMs != null -> "No cards due right now"
+                        mode == StudyMode.RECALL && activeQueue.isEmpty() && dayDueAt != null -> "No cards due right now"
                         activeQueue.isEmpty() -> "No cards to study."
                         else -> "Session Complete!"
                     },
@@ -396,7 +398,7 @@ fun ReviewerScreen(
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(10.dp))
-                if (waitingOnMinuteCards && earliestPendingMinuteDueAt != null) {
+                if (waitingOnMinuteCards && minuteDueAt != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -416,7 +418,7 @@ fun ReviewerScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "$pendingMinuteCount card${if (pendingMinuteCount == 1) "" else "s"} queued · Ready at ${formatScheduledAvailabilityTime(earliestPendingMinuteDueAt)}",
+                        text = "$pendingMinuteCount card${if (pendingMinuteCount == 1) "" else "s"} queued · Ready at ${formatScheduledAvailabilityTime(minuteDueAt)}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -428,7 +430,7 @@ fun ReviewerScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
-                } else if (mode == StudyMode.RECALL && earliestDayDueAtMs != null) {
+                } else if (mode == StudyMode.RECALL && dayDueAt != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -440,7 +442,7 @@ fun ReviewerScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Next review due ${formatScheduledDueDate(earliestDayDueAtMs)} (${formatRemainingCountdown(remainingSeconds)})",
+                            text = "Next review due ${formatScheduledDueDate(dayDueAt)} (${formatRemainingCountdown(remainingSeconds)})",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Medium,
