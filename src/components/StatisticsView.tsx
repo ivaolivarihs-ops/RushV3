@@ -170,10 +170,10 @@ function StatMetricBox({
 interface ProgramProgressCardProps {
   node: HierarchyAnalyticsNode;
   deckEntity: DeckEntity | null;
-  onOpenModalOrDeck: () => void;
+  onPrimaryAction: (node: HierarchyAnalyticsNode, deckEntity: DeckEntity | null) => void;
   onOpenDeck: (deckId: string) => void;
   onCategorizeDeck: (deck: DeckEntity) => void;
-  onTogglePin?: () => void;
+  onPinAction?: (node: HierarchyAnalyticsNode, deckEntity: DeckEntity | null) => void;
   canPin: boolean;
 }
 
@@ -182,10 +182,10 @@ const PROGRAM_RENDER_BATCH_SIZE = 30;
 const ProgramProgressCard = React.memo(function ProgramProgressCard({
   node,
   deckEntity,
-  onOpenModalOrDeck,
+  onPrimaryAction,
   onOpenDeck,
   onCategorizeDeck,
-  onTogglePin,
+  onPinAction,
   canPin,
 }: ProgramProgressCardProps) {
   const hasChildren = node.childCount > 0;
@@ -226,10 +226,10 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          {canPin && onTogglePin && (
+          {canPin && onPinAction && (
             <button
               type="button"
-              onClick={onTogglePin}
+              onClick={() => onPinAction(node, deckEntity)}
               aria-label={node.isPinned ? `Unpin ${node.label}` : `Pin ${node.label}`}
               title={node.isPinned ? 'Unpin' : 'Pin'}
               className="w-6.5 h-6.5 rounded-md inline-flex items-center justify-center hover:opacity-80"
@@ -270,7 +270,7 @@ const ProgramProgressCard = React.memo(function ProgramProgressCard({
       {/* Primary Clickable Body: Zero-reflow Title + Stats + Progress Bar */}
       <button
         type="button"
-        onClick={onOpenModalOrDeck}
+        onClick={() => onPrimaryAction(node, deckEntity)}
         data-testid={`hierarchy-open-${slugTestId(node.label)}`}
         className="w-full min-h-0 flex flex-col gap-2 text-left focus:outline-none group"
       >
@@ -674,6 +674,28 @@ export function StatisticsView({
     [handleNavigateToPath, onOpenDeck, report.hierarchyIndex],
   );
 
+  const handleProgramPrimaryAction = useCallback(
+    (node: HierarchyAnalyticsNode, deckEntity: DeckEntity | null) => {
+      if (node.childCount > 0) {
+        handlePushModalNode(node);
+      } else if (deckEntity) {
+        onOpenDeck(deckEntity.id);
+      }
+    },
+    [handlePushModalNode, onOpenDeck],
+  );
+
+  const handleProgramPinAction = useCallback(
+    (node: HierarchyAnalyticsNode, deckEntity: DeckEntity | null) => {
+      if (deckEntity && onTogglePinDeck) {
+        onTogglePinDeck(deckEntity.id);
+      } else if (node.categoryId && onTogglePinCategory) {
+        onTogglePinCategory(node.categoryId);
+      }
+    },
+    [onTogglePinDeck, onTogglePinCategory],
+  );
+
   // Pre-sorted top-level Programs from the analytics engine (zero render-time sorting)
   const sortedRoots =
     sortOrder === 'highest' ? report.programRootsHighest : report.programRootsLowest;
@@ -745,13 +767,14 @@ export function StatisticsView({
       <StudyHeatmap
         reviewHistory={collection.reviewHistory}
         totalCardsInCollection={activeCardsCount}
+        className="rush-stats-section"
       />
 
       {/* Recommended to Review — Exact Subtopic Titles, Daily Recalculated & Persisted */}
       <section
         aria-label="Recommended to Review"
         data-testid="recommended-to-review-section"
-        className="rounded-2xl p-4 sm:p-5 rush-card space-y-3"
+        className="rounded-2xl p-4 sm:p-5 rush-card rush-stats-section space-y-3"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -785,7 +808,7 @@ export function StatisticsView({
       <section
         aria-label="Categorical Learning Progress"
         data-testid="categorical-learning-progress-section"
-        className="rounded-2xl rush-card overflow-hidden"
+        className="rounded-2xl rush-card rush-stats-section overflow-hidden"
       >
         {/* Unified Header Band */}
         <div className="px-4 sm:px-5 py-4 flex flex-wrap items-start justify-between gap-3">
@@ -853,30 +876,16 @@ export function StatisticsView({
               const canPinDeck = Boolean(deckEntity && onTogglePinDeck);
               const canPinCategory = Boolean(!canPinDeck && node.categoryId && onTogglePinCategory);
               const canPin = canPinDeck || canPinCategory;
-              const handleTogglePin = () => {
-                if (deckEntity && onTogglePinDeck) {
-                  onTogglePinDeck(deckEntity.id);
-                } else if (node.categoryId && onTogglePinCategory) {
-                  onTogglePinCategory(node.categoryId);
-                }
-              };
-              const handlePrimaryClick = () => {
-                if (node.childCount > 0) {
-                  handlePushModalNode(node);
-                } else if (deckEntity) {
-                  onOpenDeck(deckEntity.id);
-                }
-              };
 
               return (
                 <ProgramProgressCard
                   key={node.id}
                   node={node}
                   deckEntity={deckEntity}
-                  onOpenModalOrDeck={handlePrimaryClick}
+                  onPrimaryAction={handleProgramPrimaryAction}
                   onOpenDeck={onOpenDeck}
                   onCategorizeDeck={onCategorizeDeck}
-                  onTogglePin={canPin ? handleTogglePin : undefined}
+                  onPinAction={canPin ? handleProgramPinAction : undefined}
                   canPin={canPin}
                 />
               );
@@ -906,7 +915,7 @@ export function StatisticsView({
       <section
         aria-label="Study Improvement and Performance"
         data-testid="study-improvement-section"
-        className="rounded-2xl p-4 sm:p-5 rush-card space-y-4"
+        className="rounded-2xl p-4 sm:p-5 rush-card rush-stats-section space-y-4"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">

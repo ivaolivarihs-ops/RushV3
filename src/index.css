@@ -71,7 +71,7 @@
   box-shadow: var(--rush-shadow);
 }
 
-/* Matches Android RushModernCard glossy specular rim + top glass sheen */
+/* Matches Android RushModernCard glossy specular rim + top glass sheen without per-frame scroll blur jank */
 .rush-glossy .rush-card {
   background:
     linear-gradient(180deg, var(--rush-sheen) 0%, transparent 45%),
@@ -81,8 +81,6 @@
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.16),
     var(--rush-shadow);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
 }
 
 /* Matches Android glossy inner pill/action buttons (Flashcards, MCQ, RECALL, CRAM, Category) */
@@ -144,9 +142,14 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
+.rush-stats-section {
+  contain: layout style paint;
+}
+
 .rush-program-item {
   transition: background-color 140ms ease;
   border-top: 1px solid var(--rush-border);
+  contain: layout style;
 }
 
 .rush-program-item:hover {

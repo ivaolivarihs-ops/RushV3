@@ -43,7 +43,7 @@ function getCellBackground(level: HeatmapCellData['level']): string {
   }
 }
 
-export function StudyHeatmap({
+export const StudyHeatmap = React.memo(function StudyHeatmap({
   reviewHistory,
   totalCardsInCollection,
   onTitleClick,
@@ -252,7 +252,7 @@ export function StudyHeatmap({
             {/* Weeks x 7 days grid */}
             <div
               className="flex"
-              style={{ gap: `${CELL_GAP_PX}px` }}
+              style={{ gap: `${CELL_GAP_PX}px`, contain: 'layout style paint' }}
               role="grid"
               aria-label={`Study activity heatmap for ${selectedYear}`}
             >
@@ -283,7 +283,7 @@ export function StudyHeatmap({
                           }}
                           title={title}
                           aria-label={title}
-                          className="block p-0 border-0 rounded-[3px] transition-transform focus:outline-none"
+                          className="block p-0 border-0 rounded-[3px] focus:outline-none"
                           style={{
                             width: `${CELL_SIZE_PX}px`,
                             height: `${CELL_SIZE_PX}px`,
@@ -329,7 +329,7 @@ export function StudyHeatmap({
       </div>
     </section>
   );
-}
+});
 
 function HeatmapStatTile({ label, value }: { label: string; value: string }) {
   return (

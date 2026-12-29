@@ -68,6 +68,55 @@ private class HeatmapGridData(
     val indexByEpochDay: Map<Long, Pair<Int, Int>>
 )
 
+private data class HeatmapGridCacheKey(
+    val dailyCountsHash: Int,
+    val dailyCountsSize: Int,
+    val selectedYear: Int,
+    val todayEpochDay: Long
+)
+
+private data class HeatmapBitmapCacheKey(
+    val gridKey: HeatmapGridCacheKey,
+    val density: Float,
+    val widthPx: Int,
+    val heightPx: Int,
+    val colorSig: Int
+)
+
+private object HeatmapRenderCache {
+    private val lock = Any()
+    private val gridCache = object : LinkedHashMap<HeatmapGridCacheKey, HeatmapGridData>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<HeatmapGridCacheKey, HeatmapGridData>?): Boolean =
+            size > 3
+    }
+    private val statsCache = object : LinkedHashMap<Pair<HeatmapGridCacheKey, Int>, com.rush.flashcards.domain.YearlyHeatmapStats>(4, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<Pair<HeatmapGridCacheKey, Int>, com.rush.flashcards.domain.YearlyHeatmapStats>?
+        ): Boolean = size > 3
+    }
+    private val bitmapCache = object : LinkedHashMap<HeatmapBitmapCacheKey, ImageBitmap>(3, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<HeatmapBitmapCacheKey, ImageBitmap>?): Boolean =
+            size > 2
+    }
+
+    fun getOrPutGrid(key: HeatmapGridCacheKey, build: () -> HeatmapGridData): HeatmapGridData =
+        synchronized(lock) { gridCache.getOrPut(key, build) }
+
+    fun getOrPutStats(
+        key: Pair<HeatmapGridCacheKey, Int>,
+        build: () -> com.rush.flashcards.domain.YearlyHeatmapStats
+    ): com.rush.flashcards.domain.YearlyHeatmapStats =
+        synchronized(lock) { statsCache.getOrPut(key, build) }
+
+    fun getOrPutBitmap(key: HeatmapBitmapCacheKey, build: () -> ImageBitmap?): ImageBitmap? =
+        synchronized(lock) {
+            bitmapCache[key]?.let { return it }
+            val created = build() ?: return null
+            bitmapCache[key] = created
+            created
+        }
+}
+
 @Composable
 fun StudyHeatmap(
     dailyCounts: Map<LocalDate, Int>,
@@ -85,79 +134,92 @@ fun StudyHeatmap(
         (dailyCounts.keys.minOfOrNull { it.year } ?: today.year).coerceAtMost(today.year)
     }
 
-    val yearStats = remember(dailyCounts, selectedYear, totalCardsInCollection, today) {
-        DeckOrganizer.computeYearlyHeatmapStats(
-            dailyCounts = dailyCounts,
+    val gridCacheKey = remember(dailyCounts, selectedYear, today) {
+        HeatmapGridCacheKey(
+            dailyCountsHash = dailyCounts.hashCode(),
+            dailyCountsSize = dailyCounts.size,
             selectedYear = selectedYear,
-            totalCardsInCollection = totalCardsInCollection,
-            today = today
+            todayEpochDay = today.toEpochDay()
         )
     }
 
-    val gridData = remember(dailyCounts, selectedYear, today) {
-        val jan1 = LocalDate.of(selectedYear, 1, 1)
-        val dec31 = LocalDate.of(selectedYear, 12, 31)
-        val gridStartMonday = jan1.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-        val gridEndSunday = dec31.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY))
-        val locale = Locale.getDefault()
-
-        val cells = ArrayList<HeatmapCellData>(54 * 7)
-        val monthLabels = ArrayList<Pair<Int, String>>(12)
-        val indexByEpochDay = HashMap<Long, Pair<Int, Int>>(370)
-        var lastMonth = -1
-        var weekIndex = 0
-        var weekMonday = gridStartMonday
-
-        while (!weekMonday.isAfter(gridEndSunday)) {
-            val labelDate = if (weekMonday.year == selectedYear) {
-                weekMonday
-            } else {
-                val weekSunday = weekMonday.plusDays(6)
-                if (weekSunday.year == selectedYear) weekSunday else null
-            }
-            if (labelDate != null && labelDate.monthValue != lastMonth) {
-                lastMonth = labelDate.monthValue
-                monthLabels.add(weekIndex to labelDate.month.getDisplayName(TextStyle.SHORT, locale))
-            }
-
-            for (d in 0 until 7) {
-                val cellDate = weekMonday.plusDays(d.toLong())
-                val epochDay = cellDate.toEpochDay()
-                val inSelectedYear = cellDate.year == selectedYear
-                val isFuture = cellDate.isAfter(today)
-                val count = if (!inSelectedYear || isFuture) 0 else (dailyCounts[cellDate] ?: 0)
-                val level = when {
-                    !inSelectedYear -> -2
-                    isFuture -> -1
-                    count == 0 -> 0
-                    count <= 4 -> 1
-                    count <= 14 -> 2
-                    count <= 29 -> 3
-                    else -> 4
-                }
-                cells.add(
-                    HeatmapCellData(
-                        epochDay = epochDay,
-                        inSelectedYear = inSelectedYear,
-                        isFuture = isFuture,
-                        level = level
-                    )
-                )
-                if (inSelectedYear) {
-                    indexByEpochDay[epochDay] = weekIndex to d
-                }
-            }
-
-            weekMonday = weekMonday.plusWeeks(1)
-            weekIndex += 1
+    val yearStats = remember(gridCacheKey, totalCardsInCollection) {
+        HeatmapRenderCache.getOrPutStats(gridCacheKey to totalCardsInCollection) {
+            DeckOrganizer.computeYearlyHeatmapStats(
+                dailyCounts = dailyCounts,
+                selectedYear = selectedYear,
+                totalCardsInCollection = totalCardsInCollection,
+                today = today
+            )
         }
+    }
 
-        HeatmapGridData(
-            weekCount = weekIndex,
-            cells = cells,
-            monthLabels = monthLabels,
-            indexByEpochDay = indexByEpochDay
-        )
+    val gridData = remember(gridCacheKey) {
+        HeatmapRenderCache.getOrPutGrid(gridCacheKey) {
+            val jan1 = LocalDate.of(selectedYear, 1, 1)
+            val dec31 = LocalDate.of(selectedYear, 12, 31)
+            val gridStartMonday = jan1.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            val gridEndSunday = dec31.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY))
+            val locale = Locale.getDefault()
+
+            val cells = ArrayList<HeatmapCellData>(54 * 7)
+            val monthLabels = ArrayList<Pair<Int, String>>(12)
+            val indexByEpochDay = HashMap<Long, Pair<Int, Int>>(370)
+            var lastMonth = -1
+            var weekIndex = 0
+            var weekMonday = gridStartMonday
+
+            while (!weekMonday.isAfter(gridEndSunday)) {
+                val labelDate = if (weekMonday.year == selectedYear) {
+                    weekMonday
+                } else {
+                    val weekSunday = weekMonday.plusDays(6)
+                    if (weekSunday.year == selectedYear) weekSunday else null
+                }
+                if (labelDate != null && labelDate.monthValue != lastMonth) {
+                    lastMonth = labelDate.monthValue
+                    monthLabels.add(weekIndex to labelDate.month.getDisplayName(TextStyle.SHORT, locale))
+                }
+
+                for (d in 0 until 7) {
+                    val cellDate = weekMonday.plusDays(d.toLong())
+                    val epochDay = cellDate.toEpochDay()
+                    val inSelectedYear = cellDate.year == selectedYear
+                    val isFuture = cellDate.isAfter(today)
+                    val count = if (!inSelectedYear || isFuture) 0 else (dailyCounts[cellDate] ?: 0)
+                    val level = when {
+                        !inSelectedYear -> -2
+                        isFuture -> -1
+                        count == 0 -> 0
+                        count <= 4 -> 1
+                        count <= 14 -> 2
+                        count <= 29 -> 3
+                        else -> 4
+                    }
+                    cells.add(
+                        HeatmapCellData(
+                            epochDay = epochDay,
+                            inSelectedYear = inSelectedYear,
+                            isFuture = isFuture,
+                            level = level
+                        )
+                    )
+                    if (inSelectedYear) {
+                        indexByEpochDay[epochDay] = weekIndex to d
+                    }
+                }
+
+                weekMonday = weekMonday.plusWeeks(1)
+                weekIndex += 1
+            }
+
+            HeatmapGridData(
+                weekCount = weekIndex,
+                cells = cells,
+                monthLabels = monthLabels,
+                indexByEpochDay = indexByEpochDay
+            )
+        }
     }
 
     val scrollState = rememberScrollState()
@@ -199,11 +261,9 @@ fun StudyHeatmap(
         else HEATMAP_CELL_SIZE * gridData.weekCount + HEATMAP_CELL_GAP * (gridData.weekCount - 1)
     }
 
-    // Rasterize all ~371 rounded-rect cells once into a GPU-friendly ImageBitmap so
-    // vertical/horizontal scrolling performs a single texture blit instead of 371 path draws.
-    val cachedGridBitmap = remember(
-        gridData,
-        density,
+    // Rasterize all ~371 rounded-rect cells once into a process-cached ImageBitmap so
+    // LazyColumn scroll-back hits cache in 0ms instead of re-rasterizing 371 paths on the UI thread.
+    val colorSignature = remember(
         outOfYearColor,
         futureCellColor,
         emptyCellColor,
@@ -212,6 +272,16 @@ fun StudyHeatmap(
         level3Color,
         level4Color
     ) {
+        var h = outOfYearColor.hashCode()
+        h = 31 * h + futureCellColor.hashCode()
+        h = 31 * h + emptyCellColor.hashCode()
+        h = 31 * h + level1Color.hashCode()
+        h = 31 * h + level2Color.hashCode()
+        h = 31 * h + level3Color.hashCode()
+        h = 31 * h + level4Color.hashCode()
+        h
+    }
+    val cachedGridBitmap = remember(gridCacheKey, density, colorSignature) {
         with(density) {
             val cellPx = HEATMAP_CELL_SIZE.toPx()
             val stepPx = HEATMAP_CELL_STEP.toPx()
@@ -221,43 +291,52 @@ fun StudyHeatmap(
             if (widthPx !in 1..MAX_CACHED_BITMAP_DIM || heightPx !in 1..MAX_CACHED_BITMAP_DIM) {
                 return@with null
             }
-            val bitmap = ImageBitmap(widthPx, heightPx)
-            val canvas = UiCanvas(bitmap)
-            val drawScope = CanvasDrawScope()
-            val cellDrawSize = Size(cellPx, cellPx)
-            val cellCorner = CornerRadius(cornerPx, cornerPx)
-            val cells = gridData.cells
-            drawScope.draw(
-                density = density,
-                layoutDirection = LayoutDirection.Ltr,
-                canvas = canvas,
-                size = Size(widthPx.toFloat(), heightPx.toFloat())
-            ) {
-                for (col in 0 until gridData.weekCount) {
-                    val x = col * stepPx
-                    val colBase = col * 7
-                    for (row in 0 until 7) {
-                        val y = row * stepPx
-                        val cell = cells[colBase + row]
-                        val bgColor = when (cell.level) {
-                            -2 -> outOfYearColor
-                            -1 -> futureCellColor
-                            0 -> emptyCellColor
-                            1 -> level1Color
-                            2 -> level2Color
-                            3 -> level3Color
-                            else -> level4Color
+            val cacheKey = HeatmapBitmapCacheKey(
+                gridKey = gridCacheKey,
+                density = density.density,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                colorSig = colorSignature
+            )
+            HeatmapRenderCache.getOrPutBitmap(cacheKey) {
+                val bitmap = ImageBitmap(widthPx, heightPx)
+                val canvas = UiCanvas(bitmap)
+                val drawScope = CanvasDrawScope()
+                val cellDrawSize = Size(cellPx, cellPx)
+                val cellCorner = CornerRadius(cornerPx, cornerPx)
+                val cells = gridData.cells
+                drawScope.draw(
+                    density = density,
+                    layoutDirection = LayoutDirection.Ltr,
+                    canvas = canvas,
+                    size = Size(widthPx.toFloat(), heightPx.toFloat())
+                ) {
+                    for (col in 0 until gridData.weekCount) {
+                        val x = col * stepPx
+                        val colBase = col * 7
+                        for (row in 0 until 7) {
+                            val y = row * stepPx
+                            val cell = cells[colBase + row]
+                            val bgColor = when (cell.level) {
+                                -2 -> outOfYearColor
+                                -1 -> futureCellColor
+                                0 -> emptyCellColor
+                                1 -> level1Color
+                                2 -> level2Color
+                                3 -> level3Color
+                                else -> level4Color
+                            }
+                            drawRoundRect(
+                                color = bgColor,
+                                topLeft = Offset(x, y),
+                                size = cellDrawSize,
+                                cornerRadius = cellCorner
+                            )
                         }
-                        drawRoundRect(
-                            color = bgColor,
-                            topLeft = Offset(x, y),
-                            size = cellDrawSize,
-                            cornerRadius = cellCorner
-                        )
                     }
                 }
+                bitmap
             }
-            bitmap
         }
     }
 
@@ -550,23 +629,29 @@ private fun HeatmapStatTile(
                 .fillMaxSize()
                 .padding(horizontal = 4.dp, vertical = 5.dp)
         ) {
-            AdaptiveFitText(
+            Text(
                 text = value,
-                style = MaterialTheme.typography.titleSmall,
-                maxFontSize = 14.sp,
-                minFontSize = 9.5.sp,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = if (value.length > 5) 11.5.sp else 13.5.sp,
+                    lineHeight = 16.sp
+                ),
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
-            AdaptiveFitText(
+            Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
-                maxFontSize = 10.5.sp,
-                minFontSize = 8.sp,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp
+                ),
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()

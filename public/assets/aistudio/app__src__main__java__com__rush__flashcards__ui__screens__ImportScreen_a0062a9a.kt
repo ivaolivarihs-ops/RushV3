@@ -209,15 +209,157 @@ fun ImportScreen(
                         }
 
                         if (quizletMode == QuizletMode.SINGLE) {
+                            val singleDetection = remember(quizletUrl) {
+                                if (quizletUrl.isBlank()) null else QuizletImporter.detectStudySetLink(quizletUrl)
+                            }
                             Text("Quizlet Link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                             OutlinedTextField(
                                 value = quizletUrl,
                                 onValueChange = { quizletUrl = it },
-                                label = { Text("Quizlet URL") },
-                                placeholder = { Text("https://quizlet.com/...") },
-                                singleLine = true,
+                                label = { Text("Quizlet Link or Share Message") },
+                                placeholder = { Text("Paste a Quizlet URL or full share message...") },
+                                minLines = 1,
+                                maxLines = 4,
+                                isError = singleDetection is QuizletLinkDetectionResult.InvalidUrl ||
+                                    singleDetection is QuizletLinkDetectionResult.NoLinkFound,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            when (singleDetection) {
+                                is QuizletLinkDetectionResult.SingleMatch -> {
+                                    val detected = singleDetection.link
+                                    val wasExtractedFromMessage = quizletUrl.trim() != detected.cleanedUrl
+                                    RushGlassSubSurface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (wasExtractedFromMessage) {
+                                                        "Detected Quizlet link • Set #${detected.setId}"
+                                                    } else {
+                                                        "Valid Quizlet set • Set #${detected.setId}"
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                if (wasExtractedFromMessage) {
+                                                    Text(
+                                                        text = detected.cleanedUrl,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                is QuizletLinkDetectionResult.MultipleMatches -> {
+                                    RushGlassSubSurface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(10.dp)
+                                        ) {
+                                            Text(
+                                                text = singleDetection.message,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.tertiary
+                                            )
+                                            singleDetection.links.forEach { link ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = link.fallbackTitle,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "Set #${link.setId}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    TextButton(
+                                                        onClick = { quizletUrl = link.cleanedUrl },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text("Select")
+                                                    }
+                                                }
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    quizletBulkText = singleDetection.links.joinToString("\n") { it.cleanedUrl }
+                                                    quizletMode = QuizletMode.BULK
+                                                    onValidateQuizletLinks(quizletBulkText)
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text("Import All in Multiple Links Mode")
+                                            }
+                                        }
+                                    }
+                                }
+                                is QuizletLinkDetectionResult.FolderUrlFound -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = singleDetection.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                quizletFolderUrl = singleDetection.cleanedUrl
+                                                quizletMode = QuizletMode.FOLDER
+                                            }
+                                        ) {
+                                            Text("Use Folder")
+                                        }
+                                    }
+                                }
+                                is QuizletLinkDetectionResult.InvalidUrl -> {
+                                    Text(
+                                        text = singleDetection.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                is QuizletLinkDetectionResult.NoLinkFound -> {
+                                    Text(
+                                        text = singleDetection.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                null -> Unit
+                            }
                             OutlinedTextField(
                                 value = customDeckTitle,
                                 onValueChange = { customDeckTitle = it },
@@ -226,8 +368,13 @@ fun ImportScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Button(
-                                onClick = { onImportQuizletUrl(quizletUrl, customDeckTitle.ifBlank { null }) },
-                                enabled = !isImporting && quizletUrl.isNotBlank(),
+                                onClick = {
+                                    val targetUrl = (singleDetection as? QuizletLinkDetectionResult.SingleMatch)
+                                        ?.link?.cleanedUrl ?: quizletUrl
+                                    onImportQuizletUrl(targetUrl, customDeckTitle.ifBlank { null })
+                                },
+                                enabled = !isImporting && quizletUrl.isNotBlank() &&
+                                    singleDetection !is QuizletLinkDetectionResult.MultipleMatches,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 if (isImporting) {
@@ -240,18 +387,62 @@ fun ImportScreen(
                                 Text(if (isImporting) "Importing..." else "Import")
                             }
                         } else if (quizletMode == QuizletMode.FOLDER) {
+                            val folderDetection = remember(quizletFolderUrl) {
+                                if (quizletFolderUrl.isBlank()) null else QuizletImporter.detectFolderLink(quizletFolderUrl)
+                            }
                             Text("Quizlet Folder", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             OutlinedTextField(
                                 value = quizletFolderUrl,
                                 onValueChange = { quizletFolderUrl = it },
-                                label = { Text("Quizlet Folder URL") },
-                                placeholder = { Text("https://quizlet.com/user/.../folders/...") },
-                                singleLine = true,
+                                label = { Text("Quizlet Folder Link or Share Message") },
+                                placeholder = { Text("Paste a Quizlet folder URL or share message...") },
+                                minLines = 1,
+                                maxLines = 3,
+                                isError = folderDetection is QuizletFolderLinkDetectionResult.InvalidUrl ||
+                                    folderDetection is QuizletFolderLinkDetectionResult.NoLinkFound ||
+                                    folderDetection is QuizletFolderLinkDetectionResult.MultipleMatches,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            when (folderDetection) {
+                                is QuizletFolderLinkDetectionResult.SingleMatch -> {
+                                    if (quizletFolderUrl.trim() != folderDetection.cleanedUrl) {
+                                        Text(
+                                            text = "Detected folder link: ${folderDetection.fallbackTitle}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                is QuizletFolderLinkDetectionResult.InvalidUrl -> {
+                                    Text(
+                                        text = folderDetection.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                is QuizletFolderLinkDetectionResult.NoLinkFound -> {
+                                    Text(
+                                        text = folderDetection.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                is QuizletFolderLinkDetectionResult.MultipleMatches -> {
+                                    Text(
+                                        text = folderDetection.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.tertiary
+                                    )
+                                }
+                                null -> Unit
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 Button(
-                                    onClick = { onLoadQuizletFolder(quizletFolderUrl) },
+                                    onClick = {
+                                        val targetFolderUrl = (folderDetection as? QuizletFolderLinkDetectionResult.SingleMatch)
+                                            ?.cleanedUrl ?: quizletFolderUrl
+                                        onLoadQuizletFolder(targetFolderUrl)
+                                    },
                                     enabled = quizletFolderUrl.isNotBlank() && !quizletFolderState.isLoading && !quizletFolderState.isImporting,
                                     modifier = Modifier.weight(1f)
                                 ) {
@@ -281,8 +472,8 @@ fun ImportScreen(
                             OutlinedTextField(
                                 value = quizletBulkText,
                                 onValueChange = { quizletBulkText = it },
-                                label = { Text("Quizlet URLs (one per line)") },
-                                placeholder = { Text("https://quizlet.com/123456/...\nhttps://quizlet.com/789012/...") },
+                                label = { Text("Quizlet URLs or Share Messages") },
+                                placeholder = { Text("Paste Quizlet URLs or share messages (one or more)...") },
                                 minLines = 4,
                                 maxLines = 10,
                                 modifier = Modifier.fillMaxWidth()

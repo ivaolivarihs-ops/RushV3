@@ -5,6 +5,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.URI
+import java.net.URLDecoder
 import java.util.concurrent.TimeUnit
 import com.rush.flashcards.domain.util.RushJson
 
@@ -50,6 +52,42 @@ sealed class QuizletFolderResult {
     data class Error(val message: String, val isAccessRestricted: Boolean = false) : QuizletFolderResult()
 }
 
+data class QuizletExtractedLink(
+    val originalUrl: String,
+    val cleanedUrl: String,
+    val setId: String,
+    val fallbackTitle: String
+)
+
+sealed class QuizletLinkDetectionResult {
+    data class SingleMatch(val link: QuizletExtractedLink) : QuizletLinkDetectionResult()
+    data class MultipleMatches(
+        val links: List<QuizletExtractedLink>,
+        val message: String
+    ) : QuizletLinkDetectionResult()
+    data class FolderUrlFound(
+        val cleanedUrl: String,
+        val fallbackTitle: String,
+        val message: String
+    ) : QuizletLinkDetectionResult()
+    data class InvalidUrl(val message: String) : QuizletLinkDetectionResult()
+    data class NoLinkFound(val message: String) : QuizletLinkDetectionResult()
+}
+
+sealed class QuizletFolderLinkDetectionResult {
+    data class SingleMatch(
+        val originalUrl: String,
+        val cleanedUrl: String,
+        val fallbackTitle: String
+    ) : QuizletFolderLinkDetectionResult()
+    data class MultipleMatches(
+        val urls: List<String>,
+        val message: String
+    ) : QuizletFolderLinkDetectionResult()
+    data class InvalidUrl(val message: String) : QuizletFolderLinkDetectionResult()
+    data class NoLinkFound(val message: String) : QuizletFolderLinkDetectionResult()
+}
+
 class QuizletImporter(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -60,38 +98,35 @@ class QuizletImporter(
     private val json = RushJson.ignoreUnknown
 
     fun isValidQuizletUrl(url: String): Boolean {
-        val trimmed = url.trim().lowercase()
-        return (trimmed.startsWith("https://") || trimmed.startsWith("http://")) &&
-            trimmed.contains("quizlet.com/") &&
-            extractSetId(url) != null
+        return detectStudySetLink(url) is QuizletLinkDetectionResult.SingleMatch
     }
 
     fun isQuizletFolderUrl(url: String): Boolean {
-        val trimmed = url.trim().lowercase()
-        return (trimmed.startsWith("https://") || trimmed.startsWith("http://")) &&
-            trimmed.contains("quizlet.com/") &&
-            trimmed.contains("/folders/")
+        return detectFolderLink(url) is QuizletFolderLinkDetectionResult.SingleMatch
     }
 
-    fun extractFolderFallbackTitle(url: String): String {
-        val match = Regex(
-            """quizlet\.com/.*/folders/([^/?#]+)""",
-            RegexOption.IGNORE_CASE
-        ).find(url.trim())
-        val rawSlug = match?.groupValues?.getOrNull(1) ?: return "Quizlet Folder"
-        val cleaned = rawSlug.replace("-", " ").trim()
-        if (cleaned.isBlank()) return "Quizlet Folder"
-        return cleaned.split(Regex("\\s+")).joinToString(" ") { word ->
-            word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-        }
-    }
+    fun detectStudySetLink(rawInput: String): QuizletLinkDetectionResult =
+        Companion.detectStudySetLink(rawInput)
+
+    fun extractAllStudySetLinks(rawInput: String): List<QuizletExtractedLink> =
+        Companion.extractAllStudySetLinks(rawInput)
+
+    fun detectFolderLink(rawInput: String): QuizletFolderLinkDetectionResult =
+        Companion.detectFolderLink(rawInput)
+
+    fun extractFolderFallbackTitle(url: String): String =
+        Companion.extractFolderFallbackTitle(url)
 
     suspend fun fetchFolderSets(rawUrl: String): QuizletFolderResult = withContext(Dispatchers.IO) {
-        val url = rawUrl.trim()
-        if (!isQuizletFolderUrl(url)) {
-            return@withContext QuizletFolderResult.Error(
-                "Please enter a valid Quizlet folder URL (for example: https://quizlet.com/user/username/folders/folder-name)."
-            )
+        val detection = detectFolderLink(rawUrl)
+        val url = when (detection) {
+            is QuizletFolderLinkDetectionResult.SingleMatch -> detection.cleanedUrl
+            is QuizletFolderLinkDetectionResult.MultipleMatches ->
+                return@withContext QuizletFolderResult.Error(detection.message)
+            is QuizletFolderLinkDetectionResult.InvalidUrl ->
+                return@withContext QuizletFolderResult.Error(detection.message)
+            is QuizletFolderLinkDetectionResult.NoLinkFound ->
+                return@withContext QuizletFolderResult.Error(detection.message)
         }
         val fallbackTitle = extractFolderFallbackTitle(url)
         try {
@@ -286,41 +321,27 @@ class QuizletImporter(
         }
     }
 
-    fun extractSetId(url: String): String? {
-        val match = Regex(
-            """quizlet\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?(\d+)(?:/|\?|$)""",
-            RegexOption.IGNORE_CASE
-        ).find(url.trim())
-        return match?.groupValues?.getOrNull(1)
-    }
+    fun extractSetId(url: String): String? = Companion.extractSetId(url)
 
-    fun extractFallbackTitle(url: String): String {
-        val slugMatch = Regex(
-            """quizlet\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?\d+/([^/?#]+)""",
-            RegexOption.IGNORE_CASE
-        ).find(url.trim())
-        val rawSlug = slugMatch?.groupValues?.getOrNull(1) ?: return "Imported Quizlet Set"
-        val cleaned = rawSlug
-            .removeSuffix("-flash-cards")
-            .removeSuffix("-flashcards")
-            .replace("-", " ")
-            .trim()
-        if (cleaned.isBlank()) return "Imported Quizlet Set"
-        return cleaned.split(Regex("\\s+")).joinToString(" ") { word ->
-            word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-        }
-    }
+    fun extractFallbackTitle(url: String): String = Companion.extractFallbackTitle(url)
 
     suspend fun importFromUrl(rawUrl: String): ImportResult = withContext(Dispatchers.IO) {
-        val url = rawUrl.trim()
-        val setId = extractSetId(url)
-        if (!url.lowercase().startsWith("http") || !url.lowercase().contains("quizlet.com/") || setId == null) {
-            return@withContext ImportResult.Error(
-                "Please enter a valid Quizlet study set URL (for example: https://quizlet.com/ph/1242110989/familiarize-all-flash-cards/)."
-            )
+        val detection = detectStudySetLink(rawUrl)
+        val extracted = when (detection) {
+            is QuizletLinkDetectionResult.SingleMatch -> detection.link
+            is QuizletLinkDetectionResult.MultipleMatches ->
+                return@withContext ImportResult.Error(detection.message)
+            is QuizletLinkDetectionResult.FolderUrlFound ->
+                return@withContext ImportResult.Error(detection.message)
+            is QuizletLinkDetectionResult.InvalidUrl ->
+                return@withContext ImportResult.Error(detection.message)
+            is QuizletLinkDetectionResult.NoLinkFound ->
+                return@withContext ImportResult.Error(detection.message)
         }
 
-        val fallbackTitle = extractFallbackTitle(url)
+        val url = extracted.cleanedUrl
+        val setId = extracted.setId
+        val fallbackTitle = extracted.fallbackTitle
         var hitBotProtection = false
 
         // 1. Try Quizlet's paginated WebAPI 3.4 directly
@@ -713,6 +734,299 @@ class QuizletImporter(
     companion object {
         const val MOBILE_CHROME_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        private val CANDIDATE_URL_REGEX = Regex(
+            """(?:https?://[^\s<>"'`]+|(?<![@\w./-])(?:www\.|m\.)?quizlet\.com/[^\s<>"'`]+)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val SET_ID_PATH_REGEX = Regex(
+            """^/(?:[a-z]{2}(?:-[a-z]{2})?/)?(\d+)(?:/|$)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val SET_SLUG_PATH_REGEX = Regex(
+            """^/(?:[a-z]{2}(?:-[a-z]{2})?/)?\d+/([^/?#]+)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val FOLDER_PATH_REGEX = Regex(
+            """^/(?:[a-z]{2}(?:-[a-z]{2})?/)?user/[^/?#]+/folders/([^/?#]+)|^/(?:[a-z]{2}(?:-[a-z]{2})?/)?folders/([^/?#]+)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val TRACKING_QUERY_PARAMS = setOf(
+            "x", "i", "fbclid", "gclid", "funneluuid", "source", "ref",
+            "share", "share_source", "shared", "mc_cid", "mc_eid"
+        )
+
+        private fun isQuizletHost(host: String?): Boolean {
+            val normalized = host?.trim()?.lowercase()?.trimEnd('.') ?: return false
+            return normalized == "quizlet.com" || normalized.endsWith(".quizlet.com")
+        }
+
+        private fun stripTrailingPunctuation(raw: String): String {
+            var s = raw.trim()
+            while (s.isNotEmpty()) {
+                val last = s.last()
+                val shouldStrip = when (last) {
+                    '.', ',', ';', ':', '!', '?', '"', '\'', '’', '”', '›', '»', '…' -> true
+                    ')' -> s.count { it == ')' } > s.count { it == '(' }
+                    ']' -> s.count { it == ']' } > s.count { it == '[' }
+                    '}' -> s.count { it == '}' } > s.count { it == '{' }
+                    '>' -> s.count { it == '>' } > s.count { it == '<' }
+                    else -> false
+                }
+                if (shouldStrip) {
+                    s = s.dropLast(1)
+                } else {
+                    break
+                }
+            }
+            return s
+        }
+
+        private fun parseCandidateUri(rawCandidate: String): URI? {
+            val trimmed = stripTrailingPunctuation(rawCandidate)
+            if (trimmed.isBlank()) return null
+            val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+            ) {
+                trimmed
+            } else {
+                "https://$trimmed"
+            }
+            val parsed = runCatching { URI(withScheme) }.getOrNull()
+                ?: runCatching {
+                    // Encode stray spaces or unsafe characters if present
+                    URI(withScheme.replace(" ", "%20"))
+                }.getOrNull()
+            return parsed?.takeIf { !it.host.isNullOrBlank() }
+        }
+
+        private fun isTrackingQueryParam(key: String): Boolean {
+            val lower = key.trim().lowercase()
+            return lower in TRACKING_QUERY_PARAMS || lower.startsWith("utm_")
+        }
+
+        private fun buildCleanQuizletUrl(uri: URI): String {
+            val scheme = "https"
+            val host = (uri.host ?: "quizlet.com").lowercase()
+            val rawPath = uri.rawPath?.takeIf { it.isNotBlank() } ?: "/"
+            val cleanedQuery = uri.rawQuery
+                ?.split("&")
+                ?.filter { pair ->
+                    if (pair.isBlank()) return@filter false
+                    val key = pair.substringBefore("=")
+                    !isTrackingQueryParam(key)
+                }
+                ?.joinToString("&")
+                ?.takeIf { it.isNotBlank() }
+            return buildString {
+                append(scheme).append("://").append(host).append(rawPath)
+                if (cleanedQuery != null) {
+                    append("?").append(cleanedQuery)
+                }
+            }
+        }
+
+        private fun safeUrlDecode(value: String): String {
+            return runCatching {
+                URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
+            }.getOrDefault(value)
+        }
+
+        fun extractSetId(url: String): String? {
+            val directUri = parseCandidateUri(url.trim())
+            if (directUri != null && isQuizletHost(directUri.host)) {
+                val path = directUri.rawPath.orEmpty()
+                val match = SET_ID_PATH_REGEX.find(path)
+                if (match != null) return match.groupValues.getOrNull(1)
+            }
+            // Fallback when a full share string is passed directly to extractSetId
+            val detected = extractAllStudySetLinks(url)
+            return detected.singleOrNull()?.setId
+        }
+
+        fun extractFallbackTitle(url: String): String {
+            val uri = parseCandidateUri(url.trim())
+                ?: extractAllStudySetLinks(url).firstOrNull()?.cleanedUrl?.let { parseCandidateUri(it) }
+                ?: return "Imported Quizlet Set"
+            if (!isQuizletHost(uri.host)) return "Imported Quizlet Set"
+            val rawSlug = SET_SLUG_PATH_REGEX.find(uri.rawPath.orEmpty())?.groupValues?.getOrNull(1)
+                ?: return "Imported Quizlet Set"
+            val decoded = safeUrlDecode(rawSlug)
+            val cleaned = decoded
+                .removeSuffix("-flash-cards")
+                .removeSuffix("-flashcards")
+                .replace("-", " ")
+                .replace("_", " ")
+                .trim()
+            if (cleaned.isBlank()) return "Imported Quizlet Set"
+            return cleaned.split(Regex("\\s+")).joinToString(" ") { word ->
+                word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            }
+        }
+
+        fun extractFolderFallbackTitle(url: String): String {
+            val uri = parseCandidateUri(url.trim())
+                ?: (detectFolderLink(url) as? QuizletFolderLinkDetectionResult.SingleMatch)
+                    ?.cleanedUrl?.let { parseCandidateUri(it) }
+                ?: return "Quizlet Folder"
+            if (!isQuizletHost(uri.host)) return "Quizlet Folder"
+            val match = FOLDER_PATH_REGEX.find(uri.rawPath.orEmpty()) ?: return "Quizlet Folder"
+            val rawSlug = match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() }
+                ?: match.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }
+                ?: return "Quizlet Folder"
+            val cleaned = safeUrlDecode(rawSlug).replace("-", " ").replace("_", " ").trim()
+            if (cleaned.isBlank()) return "Quizlet Folder"
+            return cleaned.split(Regex("\\s+")).joinToString(" ") { word ->
+                word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            }
+        }
+
+        fun extractAllStudySetLinks(rawInput: String): List<QuizletExtractedLink> {
+            if (rawInput.isBlank()) return emptyList()
+            val matchesBySetId = linkedMapOf<String, QuizletExtractedLink>()
+            CANDIDATE_URL_REGEX.findAll(rawInput).forEach { match ->
+                val original = stripTrailingPunctuation(match.value)
+                val uri = parseCandidateUri(original) ?: return@forEach
+                if (!isQuizletHost(uri.host)) return@forEach
+                val setId = SET_ID_PATH_REGEX.find(uri.rawPath.orEmpty())?.groupValues?.getOrNull(1)
+                    ?: return@forEach
+                if (!matchesBySetId.containsKey(setId)) {
+                    val cleanedUrl = buildCleanQuizletUrl(uri)
+                    matchesBySetId[setId] = QuizletExtractedLink(
+                        originalUrl = original,
+                        cleanedUrl = cleanedUrl,
+                        setId = setId,
+                        fallbackTitle = extractFallbackTitle(cleanedUrl)
+                    )
+                }
+            }
+            return matchesBySetId.values.toList()
+        }
+
+        fun detectStudySetLink(rawInput: String): QuizletLinkDetectionResult {
+            val trimmed = rawInput.trim()
+            if (trimmed.isBlank()) {
+                return QuizletLinkDetectionResult.NoLinkFound(
+                    "Paste a Quizlet link or sharing message to import flashcards."
+                )
+            }
+
+            val studySets = linkedMapOf<String, QuizletExtractedLink>()
+            val folderLinks = linkedMapOf<String, String>()
+            var foundAnyUrl = false
+            var foundQuizletUrl = false
+
+            CANDIDATE_URL_REGEX.findAll(trimmed).forEach { match ->
+                val original = stripTrailingPunctuation(match.value)
+                val uri = parseCandidateUri(original) ?: return@forEach
+                foundAnyUrl = true
+                if (!isQuizletHost(uri.host)) return@forEach
+                foundQuizletUrl = true
+                val rawPath = uri.rawPath.orEmpty()
+                val setId = SET_ID_PATH_REGEX.find(rawPath)?.groupValues?.getOrNull(1)
+                if (setId != null) {
+                    if (!studySets.containsKey(setId)) {
+                        val cleanedUrl = buildCleanQuizletUrl(uri)
+                        studySets[setId] = QuizletExtractedLink(
+                            originalUrl = original,
+                            cleanedUrl = cleanedUrl,
+                            setId = setId,
+                            fallbackTitle = extractFallbackTitle(cleanedUrl)
+                        )
+                    }
+                } else if (FOLDER_PATH_REGEX.containsMatchIn(rawPath)) {
+                    val cleanedFolder = buildCleanQuizletUrl(uri)
+                    folderLinks.putIfAbsent(cleanedFolder.lowercase(), cleanedFolder)
+                }
+            }
+
+            if (studySets.size == 1) {
+                return QuizletLinkDetectionResult.SingleMatch(studySets.values.first())
+            }
+            if (studySets.size > 1) {
+                val list = studySets.values.toList()
+                return QuizletLinkDetectionResult.MultipleMatches(
+                    links = list,
+                    message = "Multiple Quizlet links were detected (${list.size} sets). Choose the set you want to import or use Multiple Links mode."
+                )
+            }
+            if (folderLinks.isNotEmpty()) {
+                val folderUrl = folderLinks.values.first()
+                return QuizletLinkDetectionResult.FolderUrlFound(
+                    cleanedUrl = folderUrl,
+                    fallbackTitle = extractFolderFallbackTitle(folderUrl),
+                    message = "This looks like a Quizlet folder link. Switch to Quizlet Folder mode to import sets from this folder."
+                )
+            }
+            if (foundQuizletUrl) {
+                return QuizletLinkDetectionResult.InvalidUrl(
+                    "This Quizlet link does not point to a valid study set (missing set ID)."
+                )
+            }
+            if (foundAnyUrl) {
+                return QuizletLinkDetectionResult.InvalidUrl(
+                    "No Quizlet link found. The pasted URL belongs to another website — please paste a valid Quizlet link or sharing message."
+                )
+            }
+            return QuizletLinkDetectionResult.NoLinkFound(
+                "No Quizlet link was found in the pasted text. Paste a Quizlet study set URL or sharing message."
+            )
+        }
+
+        fun detectFolderLink(rawInput: String): QuizletFolderLinkDetectionResult {
+            val trimmed = rawInput.trim()
+            if (trimmed.isBlank()) {
+                return QuizletFolderLinkDetectionResult.NoLinkFound(
+                    "Paste a Quizlet folder URL or sharing message."
+                )
+            }
+            val folders = linkedMapOf<String, Pair<String, String>>()
+            var foundAnyUrl = false
+            var foundQuizletUrl = false
+            CANDIDATE_URL_REGEX.findAll(trimmed).forEach { match ->
+                val original = stripTrailingPunctuation(match.value)
+                val uri = parseCandidateUri(original) ?: return@forEach
+                foundAnyUrl = true
+                if (!isQuizletHost(uri.host)) return@forEach
+                foundQuizletUrl = true
+                if (FOLDER_PATH_REGEX.containsMatchIn(uri.rawPath.orEmpty())) {
+                    val cleaned = buildCleanQuizletUrl(uri)
+                    folders.putIfAbsent(cleaned.lowercase(), original to cleaned)
+                }
+            }
+            if (folders.size == 1) {
+                val (orig, clean) = folders.values.first()
+                return QuizletFolderLinkDetectionResult.SingleMatch(
+                    originalUrl = orig,
+                    cleanedUrl = clean,
+                    fallbackTitle = extractFolderFallbackTitle(clean)
+                )
+            }
+            if (folders.size > 1) {
+                val urls = folders.values.map { it.second }
+                return QuizletFolderLinkDetectionResult.MultipleMatches(
+                    urls = urls,
+                    message = "Multiple Quizlet folder links were detected (${urls.size}). Paste a single folder link to continue."
+                )
+            }
+            if (foundQuizletUrl) {
+                return QuizletFolderLinkDetectionResult.InvalidUrl(
+                    "This Quizlet link is not a folder URL. Use Single Link mode for individual study sets."
+                )
+            }
+            if (foundAnyUrl) {
+                return QuizletFolderLinkDetectionResult.InvalidUrl(
+                    "The pasted URL is not a Quizlet folder link (for example: https://quizlet.com/user/username/folders/folder-name)."
+                )
+            }
+            return QuizletFolderLinkDetectionResult.NoLinkFound(
+                "No Quizlet folder link was found in the pasted text."
+            )
+        }
 
         fun buildWebViewFolderExtractionJs(): String {
             return """

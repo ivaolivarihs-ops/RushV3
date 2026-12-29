@@ -69,17 +69,28 @@ private object RushApkgIconBitmapCache {
     }
 }
 
+private object DevicePerfCache {
+    @Volatile
+    private var cachedLowRam: Boolean? = null
+
+    fun isLowRam(context: Context): Boolean {
+        cachedLowRam?.let { return it }
+        val resolved = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            true
+        } else {
+            val activityManager =
+                context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            activityManager?.isLowRamDevice == true
+        }
+        cachedLowRam = resolved
+        return resolved
+    }
+}
+
 @Composable
 fun rememberIsLowRamDevice(): Boolean {
     val context = LocalContext.current
-    return remember(context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            true
-        } else {
-            val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            activityManager?.isLowRamDevice == true
-        }
-    }
+    return remember { DevicePerfCache.isLowRam(context) }
 }
 
 /**
@@ -417,15 +428,16 @@ fun Modifier.rushGlassSurface(
                 colors = listOf(tokens.surfaceTop, tokens.surfaceBottom)
             )
         )
-        .drawWithContent {
-            drawContent()
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(tokens.sheenColor, Color.Transparent),
-                    startY = 0f,
-                    endY = size.height * 0.45f
-                )
+        .drawWithCache {
+            val sheenBrush = Brush.verticalGradient(
+                colors = listOf(tokens.sheenColor, Color.Transparent),
+                startY = 0f,
+                endY = size.height * 0.45f
             )
+            onDrawWithContent {
+                drawContent()
+                drawRect(brush = sheenBrush)
+            }
         }
         .border(
             width = 1.dp,

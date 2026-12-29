@@ -1997,16 +1997,37 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     // --- Quizlet Import ---
     fun importQuizletUrl(url: String, customTitle: String?, onSuccess: (String) -> Unit) {
         viewModelScope.launch {
+            val detection = quizletImporter.detectStudySetLink(url)
+            val resolvedLink = when (detection) {
+                is QuizletLinkDetectionResult.SingleMatch -> detection.link
+                is QuizletLinkDetectionResult.MultipleMatches -> {
+                    _statusMessage.value = detection.message
+                    return@launch
+                }
+                is QuizletLinkDetectionResult.FolderUrlFound -> {
+                    _statusMessage.value = detection.message
+                    return@launch
+                }
+                is QuizletLinkDetectionResult.InvalidUrl -> {
+                    _statusMessage.value = detection.message
+                    return@launch
+                }
+                is QuizletLinkDetectionResult.NoLinkFound -> {
+                    _statusMessage.value = detection.message
+                    return@launch
+                }
+            }
+            val cleanedUrl = resolvedLink.cleanedUrl
             _isImporting.value = true
-            when (val res = quizletImporter.importFromUrl(url)) {
+            when (val res = quizletImporter.importFromUrl(cleanedUrl)) {
                 is ImportResult.Success -> {
                     stageQuizletImports(
                         imports = listOf(PendingQuizletSetImport(
                             studySet = res.studySet,
                             title = customTitle,
                             parentDeckId = quizletWebViewParentDeckId,
-                            url = url,
-                            setId = quizletImporter.extractSetId(url)
+                            url = cleanedUrl,
+                            setId = resolvedLink.setId
                         )),
                         context = QuizletReviewContext.SINGLE,
                         onSingleSuccess = onSuccess
@@ -2232,22 +2253,51 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             .toMap()
 
         val seenSetIds = HashSet<String>()
-        val drafts = lines.mapIndexed { idx, line ->
-            val valid = quizletImporter.isValidQuizletUrl(line)
-            val setId = if (valid) quizletImporter.extractSetId(line) else null
-            val isDupInBatch = setId != null && !seenSetIds.add(setId)
-            val existingTitle = setId?.let { existingBySetId[it] }
-            val fallbackTitle = if (valid) quizletImporter.extractFallbackTitle(line) else "Invalid Link"
-            QuizletBatchDraftItem(
-                id = "${idx}_${setId ?: line.hashCode()}",
-                url = line,
-                setId = setId,
-                subdeckTitle = fallbackTitle,
-                isValid = valid,
-                isDuplicateInBatch = isDupInBatch,
-                existingDeckTitle = existingTitle,
-                selected = valid && !isDupInBatch && existingTitle == null
-            )
+        val drafts = mutableListOf<QuizletBatchDraftItem>()
+        var itemIndex = 0
+        lines.forEach { line ->
+            val extractedLinks = quizletImporter.extractAllStudySetLinks(line)
+            if (extractedLinks.isNotEmpty()) {
+                extractedLinks.forEach { link ->
+                    val isDupInBatch = !seenSetIds.add(link.setId)
+                    val existingTitle = existingBySetId[link.setId]
+                    drafts.add(
+                        QuizletBatchDraftItem(
+                            id = "${itemIndex++}_${link.setId}",
+                            url = link.cleanedUrl,
+                            setId = link.setId,
+                            subdeckTitle = link.fallbackTitle,
+                            isValid = true,
+                            isDuplicateInBatch = isDupInBatch,
+                            existingDeckTitle = existingTitle,
+                            selected = !isDupInBatch && existingTitle == null
+                        )
+                    )
+                }
+            } else {
+                // Only flag lines that look like a URL or when no valid links exist anywhere in the paste
+                val looksLikeUrl = line.contains("http://", ignoreCase = true) ||
+                    line.contains("https://", ignoreCase = true) ||
+                    line.contains(".com/", ignoreCase = true) ||
+                    line.contains("quizlet", ignoreCase = true)
+                if (looksLikeUrl) {
+                    drafts.add(
+                        QuizletBatchDraftItem(
+                            id = "${itemIndex++}_${line.hashCode()}",
+                            url = line,
+                            setId = null,
+                            subdeckTitle = "Invalid Link",
+                            isValid = false,
+                            isDuplicateInBatch = false,
+                            existingDeckTitle = null,
+                            selected = false
+                        )
+                    )
+                }
+            }
+        }
+        if (drafts.isEmpty() && lines.isNotEmpty()) {
+            _statusMessage.value = "No valid Quizlet study set links found in the pasted text."
         }
         _quizletBulkState.update {
             it.copy(drafts = drafts, results = emptyList())
@@ -2392,11 +2442,26 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Quizlet Folder Import ---
     fun loadQuizletFolder(rawUrl: String) {
-        val url = rawUrl.trim()
-        if (url.isBlank()) return
+        if (rawUrl.isBlank()) return
+        val detection = quizletImporter.detectFolderLink(rawUrl)
+        val cleanedUrl = when (detection) {
+            is QuizletFolderLinkDetectionResult.SingleMatch -> detection.cleanedUrl
+            is QuizletFolderLinkDetectionResult.MultipleMatches -> {
+                _statusMessage.value = detection.message
+                return
+            }
+            is QuizletFolderLinkDetectionResult.InvalidUrl -> {
+                _statusMessage.value = detection.message
+                return
+            }
+            is QuizletFolderLinkDetectionResult.NoLinkFound -> {
+                _statusMessage.value = detection.message
+                return
+            }
+        }
         viewModelScope.launch {
-            _quizletFolderState.update { it.copy(folderUrl = url, isLoading = true, results = emptyList()) }
-            when (val res = quizletImporter.fetchFolderSets(url)) {
+            _quizletFolderState.update { it.copy(folderUrl = cleanedUrl, isLoading = true, results = emptyList()) }
+            when (val res = quizletImporter.fetchFolderSets(cleanedUrl)) {
                 is QuizletFolderResult.Success -> applyFolderResult(res)
                 is QuizletFolderResult.RequiresWebView -> {
                     _quizletFolderState.update { it.copy(isLoading = false) }

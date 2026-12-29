@@ -59,6 +59,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -182,12 +183,6 @@ fun LearningHistoryScreen(
         }
     }
 
-    val allDeckSummaries = remember(dashboard) {
-        (dashboard.majorDecks + dashboard.subdecks).distinctBy { it.deck.id }
-    }
-    val allDeckEntities = remember(allDeckSummaries) {
-        allDeckSummaries.map { it.deck }
-    }
     // Pre-sorted off the UI thread inside AnalyticsEngine.buildDashboard to avoid composition-time sorting jank.
     val filteredProgramRoots = remember(
         dashboard.programRootsHighest,
@@ -339,15 +334,26 @@ fun LearningHistoryScreen(
             }
         }
 
-        // Personalized Daily Subtopic Review Recommendations (exact subtopic titles only)
-        item(key = "stats_recommendations", contentType = "stats_recommendations") {
-            RushModernCard(
-                shape = RoundedCornerShape(18.dp),
+        // Personalized Daily Subtopic Review Recommendations (lazy-sliced so each row measures only as scrolled in)
+        val hasRecommendations = dashboard.recommendations.isNotEmpty()
+        item(key = "stats_recommendations_header", contentType = "stats_rec_header") {
+            UnifiedCategoricalSlice(
+                isTop = true,
+                isBottom = !hasRecommendations,
+                showTopDivider = false,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 14.dp)
+                    .padding(bottom = if (hasRecommendations) 0.dp else 14.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 16.dp,
+                        bottom = if (hasRecommendations) 10.dp else 16.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -374,61 +380,83 @@ fun LearningHistoryScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (dashboard.recommendations.isEmpty()) {
+                    if (!hasRecommendations) {
                         Text(
                             "You're caught up — no subtopics need urgent review today.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    } else {
-                        dashboard.recommendations.forEach { rec ->
-                            val displayTitle = rec.subtopicTitle.ifBlank { rec.deck.title.trim() }
-                            val rowShape = RoundedCornerShape(12.dp)
-                            RushGlassSubSurface(
-                                shape = rowShape,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(rowShape)
-                                    .clickable { onOpenDeck(rec.deck.id) }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.padding(10.dp)
-                                ) {
-                                    DualConcentricProgressRing(
-                                        learnedPercent = rec.learnedPercent,
-                                        difficultPercent = rec.difficultPercent,
-                                        modifier = Modifier.size(52.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text(
-                                            text = displayTitle,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            LegendDotLabel(color = CramColors.Easy, text = "Learned ${rec.learnedPercent}%")
-                                            LegendDotLabel(color = CramColors.Difficult, text = "Difficult ${rec.difficultPercent}%")
-                                        }
-                                        Text(
-                                            text = rec.reason,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    FilledTonalButton(
-                                        onClick = { onOpenDeck(rec.deck.id) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Text("Review", style = MaterialTheme.typography.labelMedium)
-                                    }
+                    }
+                }
+            }
+        }
+        if (hasRecommendations) {
+            val lastRecIdx = dashboard.recommendations.lastIndex
+            itemsIndexed(
+                items = dashboard.recommendations,
+                key = { _, rec -> "stats_rec_${rec.deck.id}" },
+                contentType = { _, _ -> "stats_rec_row" }
+            ) { idx, rec ->
+                val isBottom = idx == lastRecIdx
+                val displayTitle = rec.subtopicTitle.ifBlank { rec.deck.title.trim() }
+                val rowShape = RoundedCornerShape(12.dp)
+                UnifiedCategoricalSlice(
+                    isTop = false,
+                    isBottom = isBottom,
+                    showTopDivider = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = if (isBottom) 14.dp else 0.dp)
+                ) {
+                    RushGlassSubSurface(
+                        shape = rowShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 0.dp,
+                                bottom = if (isBottom) 16.dp else 10.dp
+                            )
+                            .clip(rowShape)
+                            .clickable { onOpenDeck(rec.deck.id) }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            DualConcentricProgressRing(
+                                learnedPercent = rec.learnedPercent,
+                                difficultPercent = rec.difficultPercent,
+                                modifier = Modifier.size(52.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = displayTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    LegendDotLabel(color = CramColors.Easy, text = "Learned ${rec.learnedPercent}%")
+                                    LegendDotLabel(color = CramColors.Difficult, text = "Difficult ${rec.difficultPercent}%")
                                 }
+                                Text(
+                                    text = rec.reason,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = { onOpenDeck(rec.deck.id) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("Review", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -543,11 +571,22 @@ fun LearningHistoryScreen(
             }
         }
 
-        // Study Improvement & Performance — Course & Major Topic Attention Insights
-        item(key = "stats_study_improvement", contentType = "stats_study_improvement") {
-            val trend = dashboard.performanceTrend
-            RushModernCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Study Improvement & Performance — lazy-sliced so scrolling into view never drops frames
+        val trend = dashboard.performanceTrend
+        val hasCoursesAttention = dashboard.coursesNeedingAttention.isNotEmpty()
+        val hasTopicsAttention = dashboard.majorTopicsNeedingAttention.isNotEmpty()
+
+        item(key = "stats_study_improvement_header", contentType = "stats_improvement_header") {
+            UnifiedCategoricalSlice(
+                isTop = true,
+                isBottom = false,
+                showTopDivider = false,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Insights, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text(
@@ -594,97 +633,168 @@ fun LearningHistoryScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     DailyTrendBarChart(trends = dashboard.dailyTrends)
+                }
+            }
+        }
 
-                    HorizontalDivider()
-
-                    // A. Courses That Need More Attention
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+        // A. Courses That Need More Attention (header + lazy rows)
+        item(key = "stats_courses_attention_header", contentType = "stats_attention_header") {
+            UnifiedCategoricalSlice(
+                isTop = false,
+                isBottom = false,
+                showTopDivider = true,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 12.dp,
+                        bottom = if (hasCoursesAttention) 8.dp else 12.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Courses That Need More Attention",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = CramColors.Difficult
+                        )
+                        if (hasCoursesAttention) {
                             Text(
-                                text = "Courses That Need More Attention",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = CramColors.Difficult
-                            )
-                            if (dashboard.coursesNeedingAttention.isNotEmpty()) {
-                                Text(
-                                    text = "${dashboard.coursesNeedingAttention.size} course${if (dashboard.coursesNeedingAttention.size == 1) "" else "s"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        if (dashboard.coursesNeedingAttention.isEmpty()) {
-                            Text(
-                                text = if (trend.totalReviews < AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE) {
-                                    "Complete at least ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews in a course to identify courses needing attention."
-                                } else {
-                                    "No reviewed courses are currently struggling — keep up the steady pace."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "${dashboard.coursesNeedingAttention.size} course${if (dashboard.coursesNeedingAttention.size == 1) "" else "s"}",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        } else {
-                            dashboard.coursesNeedingAttention.forEach { course ->
-                                CourseAttentionRow(
-                                    item = course,
-                                    onClick = { openHierarchyNodeOrDeck(course.nodeId, course.deckId) }
-                                )
-                            }
                         }
                     }
-
-                    HorizontalDivider(
-                        color = if (tokens.isGlossy && tokens.isDark) {
-                            Color.White.copy(alpha = 0.08f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                        }
-                    )
-
-                    // B. Major Topics That Need More Attention
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Major Topics That Need More Attention",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = CramColors.Moderate
+                    if (!hasCoursesAttention) {
+                        Text(
+                            text = if (trend.totalReviews < AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE) {
+                                "Complete at least ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews in a course to identify courses needing attention."
+                            } else {
+                                "No reviewed courses are currently struggling — keep up the steady pace."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+        if (hasCoursesAttention) {
+            val lastCourseIdx = dashboard.coursesNeedingAttention.lastIndex
+            itemsIndexed(
+                items = dashboard.coursesNeedingAttention,
+                key = { _, course -> "stats_course_attn_${course.id}" },
+                contentType = { _, _ -> "stats_course_attn_row" }
+            ) { idx, course ->
+                UnifiedCategoricalSlice(
+                    isTop = false,
+                    isBottom = false,
+                    showTopDivider = false,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = 16.dp,
+                                end = 16.dp,
+                                bottom = if (idx == lastCourseIdx) 12.dp else 8.dp
                             )
-                            if (dashboard.majorTopicsNeedingAttention.isNotEmpty()) {
-                                Text(
-                                    text = "${dashboard.majorTopicsNeedingAttention.size} topic${if (dashboard.majorTopicsNeedingAttention.size == 1) "" else "s"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        if (dashboard.majorTopicsNeedingAttention.isEmpty()) {
+                    ) {
+                        CourseAttentionRow(
+                            item = course,
+                            onClick = { openHierarchyNodeOrDeck(course.nodeId, course.deckId) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // B. Major Topics That Need More Attention (header + lazy rows)
+        item(key = "stats_topics_attention_header", contentType = "stats_attention_header") {
+            UnifiedCategoricalSlice(
+                isTop = false,
+                isBottom = !hasTopicsAttention,
+                showTopDivider = true,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 12.dp,
+                        bottom = if (hasTopicsAttention) 8.dp else 16.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Major Topics That Need More Attention",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = CramColors.Moderate
+                        )
+                        if (hasTopicsAttention) {
                             Text(
-                                text = if (trend.totalReviews < AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE) {
-                                    "Complete at least ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews in a major topic to surface weak areas."
-                                } else {
-                                    "No reviewed major topics currently show low accuracy or recurring mistakes."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "${dashboard.majorTopicsNeedingAttention.size} topic${if (dashboard.majorTopicsNeedingAttention.size == 1) "" else "s"}",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        } else {
-                            dashboard.majorTopicsNeedingAttention.forEach { topic ->
-                                MajorTopicAttentionRow(
-                                    item = topic,
-                                    onClick = { openHierarchyNodeOrDeck(topic.nodeId, topic.deckId) }
-                                )
-                            }
                         }
+                    }
+                    if (!hasTopicsAttention) {
+                        Text(
+                            text = if (trend.totalReviews < AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE) {
+                                "Complete at least ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews in a major topic to surface weak areas."
+                            } else {
+                                "No reviewed major topics currently show low accuracy or recurring mistakes."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+        if (hasTopicsAttention) {
+            val lastTopicIdx = dashboard.majorTopicsNeedingAttention.lastIndex
+            itemsIndexed(
+                items = dashboard.majorTopicsNeedingAttention,
+                key = { _, topic -> "stats_topic_attn_${topic.id}" },
+                contentType = { _, _ -> "stats_topic_attn_row" }
+            ) { idx, topic ->
+                val isBottom = idx == lastTopicIdx
+                UnifiedCategoricalSlice(
+                    isTop = false,
+                    isBottom = isBottom,
+                    showTopDivider = false,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = 16.dp,
+                                end = 16.dp,
+                                bottom = if (isBottom) 16.dp else 8.dp
+                            )
+                    ) {
+                        MajorTopicAttentionRow(
+                            item = topic,
+                            onClick = { openHierarchyNodeOrDeck(topic.nodeId, topic.deckId) }
+                        )
                     }
                 }
             }
@@ -800,6 +910,12 @@ fun LearningHistoryScreen(
     }
 
     editingHierarchyDeckId?.let { targetId ->
+        val allDeckSummaries = remember(dashboard) {
+            (dashboard.majorDecks + dashboard.subdecks).distinctBy { it.deck.id }
+        }
+        val allDeckEntities = remember(allDeckSummaries) {
+            allDeckSummaries.map { it.deck }
+        }
         val deckSummary = allDeckSummaries.firstOrNull { it.deck.id == targetId }
         val record = dashboard.categorizationMetadata.records[targetId]
         if (deckSummary != null) {
@@ -1318,88 +1434,98 @@ private fun UnifiedCategoricalSlice(
         modifier = modifier
             .clip(sliceShape)
             .background(containerFill)
-            .drawWithContent {
-                drawContent()
+            .drawWithCache {
                 val strokePx = 1.dp.toPx()
+                val dividerPx = 0.75.dp.toPx()
                 val half = strokePx / 2f
                 val radiusPx = cornerDp.toPx()
                 val w = size.width
                 val h = size.height
-
-                if (showTopDivider) {
-                    drawLine(
-                        color = dividerColor,
-                        start = Offset(strokePx, 0.5f),
-                        end = Offset(w - strokePx, 0.5f),
-                        strokeWidth = 0.75.dp.toPx()
-                    )
+                val strokeStyle = Stroke(width = strokePx)
+                val cachedPath = when {
+                    isTop && isBottom -> null
+                    isTop -> Path().apply {
+                        moveTo(half, h)
+                        lineTo(half, radiusPx)
+                        arcTo(
+                            rect = Rect(half, half, radiusPx * 2f - half, radiusPx * 2f - half),
+                            startAngleDegrees = 180f,
+                            sweepAngleDegrees = 90f,
+                            forceMoveTo = false
+                        )
+                        lineTo(w - radiusPx, half)
+                        arcTo(
+                            rect = Rect(w - radiusPx * 2f + half, half, w - half, radiusPx * 2f - half),
+                            startAngleDegrees = 270f,
+                            sweepAngleDegrees = 90f,
+                            forceMoveTo = false
+                        )
+                        lineTo(w - half, h)
+                    }
+                    isBottom -> Path().apply {
+                        moveTo(half, 0f)
+                        lineTo(half, h - radiusPx)
+                        arcTo(
+                            rect = Rect(half, h - radiusPx * 2f + half, radiusPx * 2f - half, h - half),
+                            startAngleDegrees = 180f,
+                            sweepAngleDegrees = -90f,
+                            forceMoveTo = false
+                        )
+                        lineTo(w - radiusPx, h - half)
+                        arcTo(
+                            rect = Rect(w - radiusPx * 2f + half, h - radiusPx * 2f + half, w - half, h - half),
+                            startAngleDegrees = 90f,
+                            sweepAngleDegrees = -90f,
+                            forceMoveTo = false
+                        )
+                        lineTo(w - half, 0f)
+                    }
+                    else -> null
                 }
+                val topLeft = Offset(half, half)
+                val roundRectSize = Size((w - strokePx).coerceAtLeast(0f), (h - strokePx).coerceAtLeast(0f))
+                val cornerRadius = CornerRadius(radiusPx, radiusPx)
 
-                when {
-                    isTop && isBottom -> {
-                        drawRoundRect(
-                            color = outerBorderColor,
-                            topLeft = Offset(half, half),
-                            size = Size(w - strokePx, h - strokePx),
-                            cornerRadius = CornerRadius(radiusPx, radiusPx),
-                            style = Stroke(width = strokePx)
-                        )
-                    }
-                    isTop -> {
-                        val path = Path().apply {
-                            moveTo(half, h)
-                            lineTo(half, radiusPx)
-                            arcTo(
-                                rect = Rect(half, half, radiusPx * 2f - half, radiusPx * 2f - half),
-                                startAngleDegrees = 180f,
-                                sweepAngleDegrees = 90f,
-                                forceMoveTo = false
-                            )
-                            lineTo(w - radiusPx, half)
-                            arcTo(
-                                rect = Rect(w - radiusPx * 2f + half, half, w - half, radiusPx * 2f - half),
-                                startAngleDegrees = 270f,
-                                sweepAngleDegrees = 90f,
-                                forceMoveTo = false
-                            )
-                            lineTo(w - half, h)
-                        }
-                        drawPath(path = path, color = topHighlightColor, style = Stroke(width = strokePx))
-                    }
-                    isBottom -> {
-                        val path = Path().apply {
-                            moveTo(half, 0f)
-                            lineTo(half, h - radiusPx)
-                            arcTo(
-                                rect = Rect(half, h - radiusPx * 2f + half, radiusPx * 2f - half, h - half),
-                                startAngleDegrees = 180f,
-                                sweepAngleDegrees = -90f,
-                                forceMoveTo = false
-                            )
-                            lineTo(w - radiusPx, h - half)
-                            arcTo(
-                                rect = Rect(w - radiusPx * 2f + half, h - radiusPx * 2f + half, w - half, h - half),
-                                startAngleDegrees = 90f,
-                                sweepAngleDegrees = -90f,
-                                forceMoveTo = false
-                            )
-                            lineTo(w - half, 0f)
-                        }
-                        drawPath(path = path, color = outerBorderColor, style = Stroke(width = strokePx))
-                    }
-                    else -> {
+                onDrawWithContent {
+                    drawContent()
+                    if (showTopDivider) {
                         drawLine(
-                            color = outerBorderColor,
-                            start = Offset(half, 0f),
-                            end = Offset(half, h),
-                            strokeWidth = strokePx
+                            color = dividerColor,
+                            start = Offset(strokePx, 0.5f),
+                            end = Offset(w - strokePx, 0.5f),
+                            strokeWidth = dividerPx
                         )
-                        drawLine(
-                            color = outerBorderColor,
-                            start = Offset(w - half, 0f),
-                            end = Offset(w - half, h),
-                            strokeWidth = strokePx
-                        )
+                    }
+                    when {
+                        isTop && isBottom -> {
+                            drawRoundRect(
+                                color = outerBorderColor,
+                                topLeft = topLeft,
+                                size = roundRectSize,
+                                cornerRadius = cornerRadius,
+                                style = strokeStyle
+                            )
+                        }
+                        isTop && cachedPath != null -> {
+                            drawPath(path = cachedPath, color = topHighlightColor, style = strokeStyle)
+                        }
+                        isBottom && cachedPath != null -> {
+                            drawPath(path = cachedPath, color = outerBorderColor, style = strokeStyle)
+                        }
+                        else -> {
+                            drawLine(
+                                color = outerBorderColor,
+                                start = Offset(half, 0f),
+                                end = Offset(half, h),
+                                strokeWidth = strokePx
+                            )
+                            drawLine(
+                                color = outerBorderColor,
+                                start = Offset(w - half, 0f),
+                                end = Offset(w - half, h),
+                                strokeWidth = strokePx
+                            )
+                        }
                     }
                 }
             }
@@ -1412,7 +1538,7 @@ private fun UnifiedCategoricalSlice(
 
 @Composable
 private fun DailyTrendBarChart(trends: List<DailyReviewTrend>) {
-    val maxDay = (trends.maxOfOrNull { it.totalCount } ?: 1).coerceAtLeast(1)
+    val maxDay = remember(trends) { (trends.maxOfOrNull { it.totalCount } ?: 1).coerceAtLeast(1) }
     val tokens = LocalRushThemeTokens.current
     val emptyBarColor = if (tokens.isGlossy && tokens.isDark) {
         Color.White.copy(alpha = 0.14f)
@@ -1420,51 +1546,57 @@ private fun DailyTrendBarChart(trends: List<DailyReviewTrend>) {
         MaterialTheme.colorScheme.surfaceVariant
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.Bottom,
-            modifier = Modifier.fillMaxWidth().height(76.dp)
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(76.dp)
         ) {
-            trends.forEach { day ->
-                val totalFrac = day.totalCount.toFloat() / maxDay.toFloat()
-                val correctFrac = if (day.totalCount > 0) day.correctCount.toFloat() / day.totalCount.toFloat() else 1f
-                Column(
-                    verticalArrangement = Arrangement.Bottom,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                ) {
-                    if (day.totalCount == 0) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(emptyBarColor)
+            val count = trends.size
+            if (count == 0) return@Canvas
+            val gapPx = 4.dp.toPx()
+            val barWidth = ((size.width - gapPx * (count - 1)) / count).coerceAtLeast(1f)
+            val emptyHeight = 4.dp.toPx()
+            val cornerSmall = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+            val cornerBar = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+
+            trends.forEachIndexed { idx, day ->
+                val x = idx * (barWidth + gapPx)
+                if (day.totalCount == 0) {
+                    drawRoundRect(
+                        color = emptyBarColor,
+                        topLeft = Offset(x, size.height - emptyHeight),
+                        size = Size(barWidth, emptyHeight),
+                        cornerRadius = cornerSmall
+                    )
+                } else {
+                    val totalFrac = (day.totalCount.toFloat() / maxDay.toFloat()).coerceIn(0.10f, 1f)
+                    val barHeight = size.height * totalFrac
+                    val barTop = size.height - barHeight
+                    val correctFrac = (day.correctCount.toFloat() / day.totalCount.toFloat()).coerceIn(0f, 1f)
+                    val againFrac = 1f - correctFrac
+
+                    if (day.againCount > 0 && day.correctCount > 0) {
+                        val againHeight = (barHeight * againFrac.coerceAtLeast(0.08f)).coerceAtMost(barHeight)
+                        val correctHeight = (barHeight - againHeight).coerceAtLeast(0f)
+                        drawRoundRect(
+                            color = CramColors.Difficult,
+                            topLeft = Offset(x, barTop),
+                            size = Size(barWidth, barHeight),
+                            cornerRadius = cornerBar
+                        )
+                        drawRoundRect(
+                            color = CramColors.Easy,
+                            topLeft = Offset(x, barTop + againHeight),
+                            size = Size(barWidth, correctHeight),
+                            cornerRadius = cornerBar
                         )
                     } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .fillMaxHeight(totalFrac.coerceIn(0.10f, 1f))
-                                .clip(RoundedCornerShape(3.dp))
-                        ) {
-                            if (day.againCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight((1f - correctFrac).coerceAtLeast(0.08f))
-                                        .background(CramColors.Difficult)
-                                )
-                            }
-                            if (day.correctCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(correctFrac.coerceAtLeast(0.08f))
-                                        .background(CramColors.Easy)
-                                )
-                            }
-                        }
+                        drawRoundRect(
+                            color = if (day.againCount > 0) CramColors.Difficult else CramColors.Easy,
+                            topLeft = Offset(x, barTop),
+                            size = Size(barWidth, barHeight),
+                            cornerRadius = cornerBar
+                        )
                     }
                 }
             }
