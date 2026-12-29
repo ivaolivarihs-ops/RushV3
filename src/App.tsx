@@ -154,6 +154,27 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    const shouldLockBody = !phonePreviewMode;
+    const prevOverflow = document.body.style.overflow;
+    if (shouldLockBody) {
+      document.body.style.overflow = 'hidden';
+    }
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      if (shouldLockBody) {
+        document.body.style.overflow = prevOverflow;
+      }
+    };
+  }, [drawerOpen, phonePreviewMode]);
+
   const collectionRef = useRef<RushCollection | null>(collection);
   collectionRef.current = collection;
 
@@ -1277,18 +1298,22 @@ export default function App() {
     <div className="min-h-screen flex rush-backdrop">
       {/* Desktop sidebar */}
       <aside
-        className="hidden md:flex flex-col w-60 shrink-0 border-r p-4 gap-5 sticky top-0 h-screen rush-sidebar"
+        className="hidden md:flex flex-col w-60 shrink-0 border-r p-4 gap-4 sticky top-0 h-[100dvh] overflow-hidden rush-sidebar"
       >
         <button
           type="button"
           onClick={() => handleNavigateRoute({ name: 'home' })}
-          className="flex items-center gap-3 px-2 py-1 text-left"
+          className="flex items-center gap-3 px-2 py-1 text-left shrink-0"
         >
           <RushBrandIcon themeKey={collection.settings.themeKey} size={36} />
           <span className="text-lg font-bold tracking-tight whitespace-nowrap">RUSH</span>
         </button>
 
-        <nav className="flex flex-col gap-1 flex-1" aria-label="Primary navigation">
+        <nav
+          data-testid="desktop-sidebar-nav"
+          className="flex flex-col gap-1 flex-1 min-h-0 overflow-y-auto overscroll-contain pr-0.5"
+          aria-label="Primary navigation"
+        >
           {navItems.map((item) => {
             const active = isNavActive(item.id);
             return (
@@ -1296,20 +1321,20 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => handleNavigateRoute({ name: item.id } as Route)}
-                className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap"
+                className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap shrink-0 text-left"
                 style={{
                   backgroundColor: active ? 'var(--rush-primary-container)' : 'transparent',
                   color: active ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
                 }}
               >
-                {item.icon}
-                <span>{item.label}</span>
+                <span className="shrink-0">{item.icon}</span>
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="pt-3 border-t" style={{ borderColor: 'var(--rush-border)' }}>
+        <div className="pt-3 border-t shrink-0" style={{ borderColor: 'var(--rush-border)' }}>
           <button
             type="button"
             data-testid="toggle-phone-preview"
@@ -1406,8 +1431,8 @@ export default function App() {
           <main
             className={
               phonePreviewMode
-                ? 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden'
-                : 'flex-1 min-w-0'
+                ? 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain'
+                : 'flex-1 min-w-0 overflow-x-hidden'
             }
           >
             {renderMain()}
@@ -1430,60 +1455,70 @@ export default function App() {
               <Plus className="w-6 h-6 stroke-[2.5]" />
             </button>
           )}
+
+          {/* Android-style Slide-Out ModalNavigationDrawer */}
+          {drawerOpen && (
+            <div
+              data-testid="mobile-drawer-overlay"
+              className={`${
+                phonePreviewMode ? 'absolute' : 'fixed'
+              } inset-0 z-50 flex bg-black/60 backdrop-blur-[2px]`}
+              onClick={() => setDrawerOpen(false)}
+            >
+              <aside
+                aria-label="Navigation drawer"
+                data-testid="mobile-drawer-sheet"
+                className="w-[min(280px,84vw)] h-full max-h-[100dvh] border-r pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-4 flex flex-col gap-2 overflow-hidden rush-sidebar shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between gap-2 px-1.5 py-2 shrink-0">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <RushBrandIcon themeKey={collection.settings.themeKey} size={38} />
+                    <span className="text-xl font-bold tracking-tight truncate">RUSH</span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="mobile-drawer-close"
+                    onClick={() => setDrawerOpen(false)}
+                    aria-label="Close navigation menu"
+                    className="w-9 h-9 rounded-xl flex items-center justify-center hover:opacity-80 shrink-0"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="h-px my-1 shrink-0" style={{ backgroundColor: 'var(--rush-border)' }} />
+
+                <nav
+                  data-testid="mobile-drawer-nav"
+                  aria-label="Mobile navigation"
+                  className="flex flex-col gap-1 flex-1 min-h-0 overflow-y-auto overscroll-contain pr-0.5 pb-4"
+                >
+                  {navItems.map((item) => {
+                    const active = isNavActive(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`mobile-nav-${item.id}`}
+                        onClick={() => handleNavigateRoute({ name: item.id } as Route)}
+                        className="flex items-center gap-3.5 px-3.5 py-3 rounded-[14px] text-sm font-medium transition-colors shrink-0 text-left"
+                        style={{
+                          backgroundColor: active ? 'var(--rush-primary-container)' : 'transparent',
+                          color: active ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
+                        }}
+                      >
+                        <span className="shrink-0">{item.icon}</span>
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+              </aside>
+            </div>
+          )}
         </div>
       </div>
-
-      {/* Android-style Slide-Out ModalNavigationDrawer */}
-      {drawerOpen && (
-        <div
-          className="fixed inset-0 z-50 flex bg-black/60 backdrop-blur-[2px]"
-          onClick={() => setDrawerOpen(false)}
-        >
-          <aside
-            aria-label="Navigation drawer"
-            className="w-[276px] max-w-[82vw] h-full border-r p-4 flex flex-col gap-2 rush-sidebar shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between px-1.5 py-2">
-              <div className="flex items-center gap-3">
-                <RushBrandIcon themeKey={collection.settings.themeKey} size={40} />
-                <span className="text-xl font-bold tracking-tight">RUSH</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDrawerOpen(false)}
-                aria-label="Close navigation menu"
-                className="w-9 h-9 rounded-xl flex items-center justify-center hover:opacity-80"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="h-px my-1" style={{ backgroundColor: 'var(--rush-border)' }} />
-
-            <nav className="flex flex-col gap-1 flex-1 overflow-y-auto">
-              {navItems.map((item) => {
-                const active = isNavActive(item.id);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleNavigateRoute({ name: item.id } as Route)}
-                    className="flex items-center gap-3.5 px-3.5 py-3 rounded-[14px] text-sm font-medium transition-colors whitespace-nowrap"
-                    style={{
-                      backgroundColor: active ? 'var(--rush-primary-container)' : 'transparent',
-                      color: active ? 'var(--rush-on-primary-container)' : 'var(--rush-on-surface)',
-                    }}
-                  >
-                    {item.icon}
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
-          </aside>
-        </div>
-      )}
 
       {/* Create Deck modal */}
       {showCreateDeck && (

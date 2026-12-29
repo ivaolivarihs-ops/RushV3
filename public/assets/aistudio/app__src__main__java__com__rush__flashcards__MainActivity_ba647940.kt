@@ -14,8 +14,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
@@ -28,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -314,6 +317,10 @@ fun RushAppShell(vm: RushViewModel) {
         vm.updateMoveBrowsingLocation(browsingDeckId)
     }
 
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+
     BackHandler(enabled = isMoveModeActive && navController.previousBackStackEntry == null) {
         vm.cancelMoveSession()
     }
@@ -334,72 +341,110 @@ fun RushAppShell(vm: RushViewModel) {
         guideController.onRouteChanged(currentRoute)
     }
 
+    val drawerScrollState = rememberScrollState()
+
     CompositionLocalProvider(LocalGuideController provides guideController) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val isCompactHeight = maxHeight < 520.dp
+    val isNarrowScreen = maxWidth < 360.dp
+    val drawerWidth = (maxWidth * 0.84f)
+        .coerceIn(248.dp, 320.dp)
+        .coerceAtMost(maxWidth)
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = !guideController.isActive,
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = themeTokens.drawerContainer,
-                drawerContentColor = MaterialTheme.colorScheme.onSurface
+                drawerContentColor = MaterialTheme.colorScheme.onSurface,
+                windowInsets = WindowInsets.safeDrawing.only(
+                    WindowInsetsSides.Vertical + WindowInsetsSides.Start
+                ),
+                modifier = Modifier
+                    .width(drawerWidth)
+                    .fillMaxHeight()
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = if (isNarrowScreen) 14.dp else 18.dp,
+                            vertical = if (isCompactHeight) 10.dp else 16.dp
+                        )
                 ) {
-                    RushBrandIcon(size = 44.dp)
+                    RushBrandIcon(size = if (isCompactHeight) 36.dp else 44.dp)
                     Spacer(Modifier.width(12.dp))
                     Text(
                         "RUSH",
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                Spacer(Modifier.height(8.dp))
-                drawerItems.forEach { (route, label, icon) ->
-                    val drawerGuideTarget = GuideTargets.drawerTargetFor(route)
-                    val showSettingsUpdateBadge = route == RushRoutes.SETTINGS && appUpdateState.hasAvailableUpdateNotification
-                    NavigationDrawerItem(
-                        icon = { Icon(icon, contentDescription = null) },
-                        label = { Text(label) },
-                        badge = if (showSettingsUpdateBadge) {
-                            {
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .background(Color(0xFFD32F2F), CircleShape)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 2.dp else 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(drawerScrollState)
+                        .padding(
+                            top = if (isCompactHeight) 4.dp else 8.dp,
+                            bottom = 16.dp
+                        )
+                ) {
+                    drawerItems.forEach { (route, label, icon) ->
+                        val drawerGuideTarget = GuideTargets.drawerTargetFor(route)
+                        val showSettingsUpdateBadge = route == RushRoutes.SETTINGS && appUpdateState.hasAvailableUpdateNotification
+                        NavigationDrawerItem(
+                            icon = { Icon(icon, contentDescription = null) },
+                            label = {
+                                Text(
+                                    text = label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                            }
-                        } else {
-                            null
-                        },
-                        selected = currentRoute == route,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = NavigationDrawerItemDefaults.colors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(
-                                alpha = if (themeTokens.isGlossy) 0.72f else 0.90f
-                            ),
-                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            navController.navigate(route) { launchSingleTop = true }
-                        },
-                        modifier = Modifier
-                            .padding(NavigationDrawerItemDefaults.ItemPadding)
-                            .then(
-                                if (drawerGuideTarget != null) {
-                                    Modifier.guideTarget(drawerGuideTarget)
-                                } else {
-                                    Modifier
+                            },
+                            badge = if (showSettingsUpdateBadge) {
+                                {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .background(Color(0xFFD32F2F), CircleShape)
+                                    )
                                 }
-                            )
-                    )
+                            } else {
+                                null
+                            },
+                            selected = currentRoute == route,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = NavigationDrawerItemDefaults.colors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(
+                                    alpha = if (themeTokens.isGlossy) 0.72f else 0.90f
+                                ),
+                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navController.navigate(route) { launchSingleTop = true }
+                            },
+                            modifier = Modifier
+                                .padding(NavigationDrawerItemDefaults.ItemPadding)
+                                .then(
+                                    if (drawerGuideTarget != null) {
+                                        Modifier.guideTarget(drawerGuideTarget)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        )
+                    }
                 }
             }
         }
@@ -534,6 +579,7 @@ fun RushAppShell(vm: RushViewModel) {
                 popEnterTransition = { fadeIn(animationSpec = tween(110)) },
                 popExitTransition = { fadeOut(animationSpec = tween(110)) },
                 modifier = Modifier
+                    .fillMaxSize()
                     .padding(innerPadding)
                     .consumeWindowInsets(innerPadding)
             ) {

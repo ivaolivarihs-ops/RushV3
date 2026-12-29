@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.drive.DriveBackupFile
 import com.rush.flashcards.data.drive.DriveBackupFileType
@@ -109,13 +110,30 @@ fun SettingsScreen(
         mutableStateOf(driveStatus.folderUrl.orEmpty())
     }
 
-    Column(
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
-    ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val horizontalPadding = if (maxWidth < 360.dp) 12.dp else 16.dp
+        val scrollState = rememberScrollState()
+
+        Box(
+            contentAlignment = Alignment.TopCenter,
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .navigationBarsPadding()
+                .verticalScroll(scrollState)
+                .padding(
+                    start = horizontalPadding,
+                    end = horizontalPadding,
+                    top = 16.dp,
+                    bottom = 32.dp
+                )
+        ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 760.dp)
+        ) {
         val systemDark = isSystemInDarkTheme()
         val activeTheme = remember(themeMode, systemDark) { RushAppTheme.fromKey(themeMode, systemDark) }
         var previewThemeKey by rememberSaveable(activeTheme.key) { mutableStateOf(activeTheme.key) }
@@ -128,7 +146,7 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -137,17 +155,21 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f)
                     ) {
                         RushBrandIcon(themeOverride = activeTheme, size = 34.dp)
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
                             Text(
                                 "Theme Customization",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 "Active: ${activeTheme.displayName}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -364,7 +386,7 @@ fun SettingsScreen(
                     steps = 9,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(32.dp)
+                        .heightIn(min = 36.dp)
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -413,7 +435,7 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -432,11 +454,15 @@ fun SettingsScreen(
                                 "Google Drive Backup & Sync",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = driveStatus.statusText,
                                 style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 color = if (driveStatus.lastSyncError != null) {
                                     MaterialTheme.colorScheme.error
                                 } else {
@@ -493,11 +519,15 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Button(
                                 onClick = { onConnectDriveFolder(folderLinkInput) },
                                 enabled = folderLinkInput.isNotBlank() && !driveStatus.isConnecting,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.defaultMinSize(minWidth = 148.dp)
                             ) {
                                 if (driveStatus.isConnecting) {
                                     CircularProgressIndicator(
@@ -507,7 +537,11 @@ fun SettingsScreen(
                                     )
                                     Spacer(Modifier.width(8.dp))
                                 }
-                                Text(if (driveStatus.isConnected) "Reconnect Folder" else "Connect Folder")
+                                Text(
+                                    text = if (driveStatus.isConnected) "Reconnect Folder" else "Connect Folder",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
 
                             if (driveStatus.isConnected) {
@@ -515,7 +549,7 @@ fun SettingsScreen(
                                     onClick = onDisconnectDriveFolder,
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
                                 ) {
-                                    Text("Disconnect")
+                                    Text("Disconnect", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -770,17 +804,9 @@ fun SettingsScreen(
                                             }
                                         }
 
-                                        val listModifier = if (driveStatus.availableBackups.size > 4) {
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(max = 320.dp)
-                                                .verticalScroll(rememberScrollState())
-                                        } else {
-                                            Modifier.fillMaxWidth()
-                                        }
                                         Column(
                                             verticalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = listModifier
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
                                             driveStatus.availableBackups.forEach { file ->
                                                 val isChecked = file.id in selectedIds
@@ -875,6 +901,8 @@ fun SettingsScreen(
             onStartGuide = onStartGuide,
             onResetGuideProgress = onResetGuideProgress
         )
+        }
+        }
     }
 
     val conflict = driveStatus.pendingRestoreConflict
@@ -1330,6 +1358,7 @@ private fun InteractiveGuideRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AppUpdatesSectionCard(
     state: AppUpdateUiState,
@@ -1368,7 +1397,7 @@ private fun AppUpdatesSectionCard(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1798,8 +1827,9 @@ private fun AppUpdatesSectionCard(
                         }
                     }
 
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         OutlinedButton(
@@ -1807,7 +1837,7 @@ private fun AppUpdatesSectionCard(
                             enabled = state.status != AppUpdateStatus.CHECKING &&
                                 state.status != AppUpdateStatus.DOWNLOADING &&
                                 state.status != AppUpdateStatus.VERIFYING,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.defaultMinSize(minWidth = 140.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
@@ -1815,7 +1845,11 @@ private fun AppUpdatesSectionCard(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text(if (state.status == AppUpdateStatus.CHECKING) "Checking..." else "Check Updates")
+                            Text(
+                                text = if (state.status == AppUpdateStatus.CHECKING) "Checking..." else "Check Updates",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
                         when {
@@ -1823,7 +1857,7 @@ private fun AppUpdatesSectionCard(
                                 state.status == AppUpdateStatus.INSTALL_INITIATED -> {
                                 Button(
                                     onClick = onInstallUpdate,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.defaultMinSize(minWidth = 140.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.VerifiedUser,
@@ -1832,11 +1866,13 @@ private fun AppUpdatesSectionCard(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        if (state.status == AppUpdateStatus.INSTALL_INITIATED) {
+                                        text = if (state.status == AppUpdateStatus.INSTALL_INITIATED) {
                                             "Reopen Installer"
                                         } else {
                                             "Install Update"
-                                        }
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -1846,7 +1882,7 @@ private fun AppUpdatesSectionCard(
                                 state.status != AppUpdateStatus.VERIFYING -> {
                                 Button(
                                     onClick = onDownloadUpdate,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.defaultMinSize(minWidth = 140.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Download,
@@ -1855,11 +1891,13 @@ private fun AppUpdatesSectionCard(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        if (state.status == AppUpdateStatus.FAILED) {
+                                        text = if (state.status == AppUpdateStatus.FAILED) {
                                             "Retry Download"
                                         } else {
                                             "Download Update"
-                                        }
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -1881,12 +1919,14 @@ private fun SettingsExpandToggleButton(
     FilledTonalButton(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
     ) {
         Text(
             text = if (expanded) expandedLabel else collapsedLabel,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.width(4.dp))
         Icon(

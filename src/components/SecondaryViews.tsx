@@ -98,16 +98,16 @@ function ChangesZipDownloadBanner() {
           {message || 'Changes Only ZIP (47 added/modified files + manifest listing 9 deleted legacy files, ~349 KB) includes Phases 1–5, Compose 1.7 FlowRow fix, scroll/frame-rate optimizations, nested Scaffold inset fix, and independent Study Timers (Flashcards 15s / MCQ 40s) with bundled pop sound & red expiration border.'}
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2 shrink-0">
+      <div className="flex flex-wrap items-center gap-2 w-full md:w-auto md:shrink-0">
         <button
           type="button"
           onClick={() => handleDownload('changes')}
           disabled={activeDownload !== null}
           data-testid="download-changes-zip-button"
-          className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 rounded-xl text-sm font-semibold whitespace-nowrap transition-opacity hover:opacity-90 disabled:opacity-60"
+          className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold text-center whitespace-normal sm:whitespace-nowrap transition-opacity hover:opacity-90 disabled:opacity-60"
           style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
         >
-          {lastDone === 'changes' ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+          {lastDone === 'changes' ? <Check className="w-4 h-4 shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
           <span>{activeDownload === 'changes' ? 'Preparing...' : 'Changes Only (47 files)'}</span>
         </button>
         <button
@@ -115,14 +115,14 @@ function ChangesZipDownloadBanner() {
           onClick={() => handleDownload('patch')}
           disabled={activeDownload !== null}
           data-testid="download-connected-patch-zip-button"
-          className="min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 rounded-xl text-sm font-medium whitespace-nowrap transition-opacity hover:opacity-85 disabled:opacity-60 border"
+          className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium text-center whitespace-normal sm:whitespace-nowrap transition-opacity hover:opacity-85 disabled:opacity-60 border"
           style={{
             backgroundColor: 'var(--rush-surface)',
             borderColor: 'var(--rush-border)',
             color: 'var(--rush-on-surface)',
           }}
         >
-          {lastDone === 'patch' ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+          {lastDone === 'patch' ? <Check className="w-4 h-4 shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
           <span>{activeDownload === 'patch' ? 'Preparing...' : 'Connected Patch (74 files)'}</span>
         </button>
         <button
@@ -130,14 +130,14 @@ function ChangesZipDownloadBanner() {
           onClick={() => handleDownload('android')}
           disabled={activeDownload !== null}
           data-testid="download-android-project-zip-button"
-          className="min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 rounded-xl text-sm font-medium whitespace-nowrap transition-opacity hover:opacity-85 disabled:opacity-60 border"
+          className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium text-center whitespace-normal sm:whitespace-nowrap transition-opacity hover:opacity-85 disabled:opacity-60 border"
           style={{
             backgroundColor: 'var(--rush-surface)',
             borderColor: 'var(--rush-border)',
             color: 'var(--rush-on-surface)',
           }}
         >
-          {lastDone === 'android' ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+          {lastDone === 'android' ? <Check className="w-4 h-4 shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
           <span>{activeDownload === 'android' ? 'Preparing...' : 'Android + Workflow ZIP'}</span>
         </button>
         <button
@@ -145,14 +145,14 @@ function ChangesZipDownloadBanner() {
           onClick={() => handleDownload('full')}
           disabled={activeDownload !== null}
           data-testid="download-full-repo-zip-button"
-          className="min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 rounded-xl text-sm font-medium whitespace-nowrap transition-opacity hover:opacity-85 disabled:opacity-60 border"
+          className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl text-sm font-medium text-center whitespace-normal sm:whitespace-nowrap transition-opacity hover:opacity-85 disabled:opacity-60 border"
           style={{
             backgroundColor: 'var(--rush-surface)',
             borderColor: 'var(--rush-border)',
             color: 'var(--rush-on-surface)',
           }}
         >
-          {lastDone === 'full' ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+          {lastDone === 'full' ? <Check className="w-4 h-4 shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
           <span>{activeDownload === 'full' ? 'Preparing...' : 'Full Repo + Workflow ZIP'}</span>
         </button>
       </div>
@@ -1502,7 +1502,10 @@ export function SettingsView({
   onSelectTheme: (key: RushThemeKey) => void;
 }) {
   return (
-    <div className="px-4 sm:px-6 py-6 max-w-4xl mx-auto space-y-5 pb-24">
+    <div
+      data-testid="settings-view"
+      className="px-4 sm:px-6 py-5 sm:py-6 max-w-4xl mx-auto space-y-5 pb-[max(6rem,calc(env(safe-area-inset-bottom)+2.5rem))]"
+    >
       <div className="space-y-1">
         <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
         <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }}>
