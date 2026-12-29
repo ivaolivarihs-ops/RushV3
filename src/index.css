@@ -245,7 +245,7 @@
 }
 
 .rush-word-wrap {
-  overflow-wrap: break-word;
+  overflow-wrap: normal;
   word-break: normal;
   hyphens: none;
   text-wrap: balance;

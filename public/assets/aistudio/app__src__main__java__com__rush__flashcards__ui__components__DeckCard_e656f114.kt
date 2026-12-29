@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -49,13 +50,118 @@ import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 
 /**
+ * Detects whether a Compose [TextLayoutResult] broke any individual word mid-word across
+ * consecutive lines (e.g., "Active Day\ns" or "Flashcard\ns"), while allowing clean whole-word
+ * wraps ("Multiple\nChoice") and hyphen/slash boundaries ("Medical-\nSurgical").
+ */
+internal fun hasMidWordSplit(text: String, layoutResult: TextLayoutResult): Boolean {
+    if (layoutResult.lineCount <= 1 || text.isEmpty()) return false
+    for (line in 0 until layoutResult.lineCount - 1) {
+        val endOffset = layoutResult.getLineEnd(line, visibleEnd = true)
+        if (endOffset <= 0 || endOffset >= text.length) continue
+        val prev = text[endOffset - 1]
+        val next = text[endOffset]
+        if (prev.isWhitespace() || next.isWhitespace()) continue
+        if (prev == '-' || prev == '/' || prev == '·' || prev == '—' || prev == '–') continue
+        if (next == '-' || next == '/' || next == '·' || next == '—' || next == '–') continue
+        return true
+    }
+    return false
+}
+
+/**
+ * Shared text composable that honors the global Text Size setting (`LocalDensity.fontScale`),
+ * wraps complete words naturally using [LineBreak.Heading] + [Hyphens.None], and stays 100% safe
+ * inside [IntrinsicSize.Max] equal-height rows (zero SubcomposeLayout / BoxWithConstraints).
+ *
+ * Priority rule:
+ * - Complete, readable words always take priority over forcing oversized scaling.
+ * - If a word would split mid-letter or overflow [maxLines] at elevated Text Size, the font size
+ *   steps smoothly back toward the original unscaled size (`baseSp / fontScale`, down to
+ *   `minUnscaledSp / fontScale`) instead of cutting off words or inserting `...` ellipses.
+ */
+@Composable
+fun RushSafeScaledText(
+    text: String,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+    fontWeight: FontWeight? = null,
+    textAlign: TextAlign? = null,
+    maxLines: Int = 2,
+    minUnscaledSp: Float? = null,
+    allowEllipsis: Boolean = false,
+    maxAllowedSp: Float? = null,
+    onNaturalSpResolved: ((Float) -> Unit)? = null
+) {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(0.85f)
+    val baseSp = if (style.fontSize != TextUnit.Unspecified) style.fontSize.value else 14f
+    val lineRatio = if (
+        style.fontSize != TextUnit.Unspecified &&
+        style.lineHeight != TextUnit.Unspecified &&
+        style.fontSize.value > 0f
+    ) {
+        (style.lineHeight.value / style.fontSize.value).coerceIn(1.14f, 1.45f)
+    } else {
+        1.24f
+    }
+    val unscaledFloorTarget = (minUnscaledSp ?: (baseSp * 0.88f)).coerceAtMost(baseSp)
+    // Dividing by fontScale (>= 1f) lets constrained labels return to their original 1.0x
+    // readable size (or slightly below on ultra-narrow devices) rather than clipping/breaking words.
+    val safeFloorSp = if (fontScale > 1f) {
+        (unscaledFloorTarget / fontScale).coerceAtLeast(8.5f)
+    } else {
+        unscaledFloorTarget.coerceAtLeast(8.5f)
+    }
+
+    var activeSp by remember(text, baseSp, maxLines, fontScale) {
+        mutableFloatStateOf(baseSp)
+    }
+    val displayedSp = if (maxAllowedSp != null) {
+        minOf(activeSp, maxAllowedSp).coerceAtLeast(safeFloorSp)
+    } else {
+        activeSp
+    }
+
+    val resolvedStyle = remember(style, displayedSp, lineRatio, fontWeight, textAlign) {
+        style.copy(
+            fontSize = displayedSp.sp,
+            lineHeight = (displayedSp * lineRatio).sp,
+            fontWeight = fontWeight ?: style.fontWeight,
+            textAlign = textAlign ?: style.textAlign,
+            lineBreak = LineBreak.Heading,
+            hyphens = Hyphens.None
+        )
+    }
+
+    Text(
+        text = text,
+        style = resolvedStyle,
+        color = color,
+        maxLines = maxLines,
+        softWrap = maxLines > 1,
+        overflow = if (allowEllipsis) TextOverflow.Ellipsis else TextOverflow.Clip,
+        onTextLayout = { layoutResult ->
+            val clippedOrSplit = layoutResult.didOverflowWidth ||
+                layoutResult.didOverflowHeight ||
+                hasMidWordSplit(text, layoutResult)
+            if (clippedOrSplit && activeSp > safeFloorSp + 0.15f) {
+                activeSp = (activeSp - 0.5f).coerceAtLeast(safeFloorSp)
+            } else {
+                onNaturalSpResolved?.invoke(activeSp)
+            }
+        },
+        modifier = modifier
+    )
+}
+
+/**
  * Responsive text composable that honors the global Text Size setting (`LocalDensity.fontScale`),
  * wraps complete words naturally using [LineBreak.Heading] + [Hyphens.None], and stays 100% safe
  * inside [IntrinsicSize.Max] equal-height rows (no SubcomposeLayout / BoxWithConstraints).
  *
- * Only gently steps down font size when text still overflows its line budget (e.g., an extra-long
- * unbroken single word on a narrow tile), preserving readability instead of clipping early or
- * defeating the user's chosen Text Size.
+ * Detects both line-budget overflow and mid-word splits (`"Active Day\ns"`), stepping smoothly back
+ * toward the original unscaled readable size rather than cutting off words or inserting ellipses.
  */
 @Composable
 fun AdaptiveFitText(
@@ -68,12 +174,17 @@ fun AdaptiveFitText(
     fontWeight: FontWeight? = null,
     color: Color = Color.Unspecified,
     textAlign: TextAlign? = null,
+    allowEllipsis: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val safeMinSp = minFontSize.value
-        .coerceAtLeast(maxFontSize.value * 0.78f)
-        .coerceAtMost(maxFontSize.value)
-    var activeSp by remember(text, maxFontSize.value, maxLines) {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(0.85f)
+    val baseMinSp = minFontSize.value.coerceAtMost(maxFontSize.value)
+    val safeFloorSp = if (fontScale > 1f) {
+        (baseMinSp / fontScale).coerceAtLeast(8.5f)
+    } else {
+        baseMinSp.coerceAtLeast(8.5f)
+    }
+    var activeSp by remember(text, maxFontSize.value, maxLines, fontScale) {
         mutableFloatStateOf(maxFontSize.value)
     }
 
@@ -94,14 +205,153 @@ fun AdaptiveFitText(
         color = color,
         maxLines = maxLines,
         softWrap = maxLines > 1,
-        overflow = TextOverflow.Ellipsis,
+        overflow = if (allowEllipsis) TextOverflow.Ellipsis else TextOverflow.Clip,
         onTextLayout = { layoutResult ->
-            if ((layoutResult.didOverflowHeight || layoutResult.didOverflowWidth) && activeSp > safeMinSp + 0.25f) {
-                activeSp = (activeSp - 0.75f).coerceAtLeast(safeMinSp)
+            val clippedOrSplit = layoutResult.didOverflowHeight ||
+                layoutResult.didOverflowWidth ||
+                hasMidWordSplit(text, layoutResult)
+            if (clippedOrSplit && activeSp > safeFloorSp + 0.15f) {
+                activeSp = (activeSp - 0.5f).coerceAtLeast(safeFloorSp)
             }
         },
         modifier = modifier
     )
+}
+
+/**
+ * Shared reusable selectable option card (used by Flashcards & Multiple Choice and other paired
+ * deck options) so neighboring cards inherit identical padding, corner radius, icon alignment,
+ * typography scaling, and matched height inside `Row(Modifier.height(IntrinsicSize.Max))`.
+ */
+@Composable
+fun RushSelectableOptionCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    syncedTitleMaxSp: Float? = null,
+    onTitleSpResolved: ((Float) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalRushThemeTokens.current
+    val shape = RoundedCornerShape(12.dp)
+    val accentTint = when {
+        selected && tokens.isDark -> Color.White
+        selected -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val titleColor = when {
+        selected && tokens.isDark -> Color.White
+        selected -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val syncedSubtitleCapSp = syncedTitleMaxSp?.let { (it - 2f).coerceAtLeast(8.5f) }
+
+    RushGlassSubSurface(
+        highlighted = selected,
+        shape = shape,
+        modifier = modifier
+            .heightIn(min = 60.dp)
+            .clip(shape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accentTint,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+            ) {
+                RushSafeScaledText(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = titleColor,
+                    maxLines = 2,
+                    minUnscaledSp = 11.5f,
+                    maxAllowedSp = syncedTitleMaxSp,
+                    onNaturalSpResolved = onTitleSpResolved
+                )
+                RushSafeScaledText(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    minUnscaledSp = 9.5f,
+                    maxAllowedSp = syncedSubtitleCapSp
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Shared reusable study-mode option card (used by RECALL & CRAM) ensuring identical dimensions,
+ * padding, icon alignment, and typography scaling inside equal-height rows.
+ */
+@Composable
+fun RushStudyModeOptionCard(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    enabled: Boolean,
+    selectedContainerColor: Color,
+    unselectedContainerColor: Color,
+    selectedContentColor: Color,
+    unselectedContentColor: Color,
+    borderColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val contentTint = if (selected) selectedContentColor else unselectedContentColor
+
+    Surface(
+        shape = shape,
+        color = if (selected) selectedContainerColor else unselectedContainerColor,
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = borderColor
+        ),
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .clip(shape)
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentTint,
+                modifier = Modifier.size(20.dp)
+            )
+            RushSafeScaledText(
+                text = label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = contentTint,
+                maxLines = 1,
+                minUnscaledSp = 11.5f
+            )
+        }
+    }
 }
 
 @Composable
@@ -644,11 +894,12 @@ fun MainDeckGridTile(
                                     shape = RoundedCornerShape(6.dp),
                                     border = if (tokens.isGlossy) BorderStroke(0.75.dp, tokens.borderTop.copy(alpha = 0.55f)) else null
                                 ) {
-                                    Text(
+                                    RushSafeScaledText(
                                         text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (tokens.isGlossy && tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer,
-                                        maxLines = 2,
+                                        maxLines = 1,
+                                        minUnscaledSp = 8.5f,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
@@ -747,11 +998,12 @@ fun MainDeckGridTile(
                         verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(
+                        RushSafeScaledText(
                             text = "${item.totalCards} Card${if (item.totalCards == 1) "" else "s"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
+                            maxLines = 1,
+                            minUnscaledSp = 9.5f,
                             modifier = Modifier.fillMaxWidth()
                         )
                         CompactDeckCounters(

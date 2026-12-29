@@ -9,6 +9,7 @@ import {
   formatLocalDateKey,
   type HeatmapCellData,
 } from '../utils/deckOrganizer';
+import { AdaptiveFitText } from './AdaptiveFitText';
 
 interface StudyHeatmapProps {
   reviewHistory: readonly ReviewHistoryEntity[];
@@ -345,18 +346,24 @@ function HeatmapStatTile({
       data-testid={`heatmap-stat-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
       className={`rounded-[10px] px-2 py-2 min-h-[3.5rem] h-full w-full flex flex-col items-center justify-center text-center rush-subsurface min-w-0 ${className}`}
     >
-      <div
-        className="text-xs sm:text-sm font-bold tabular-nums leading-tight w-full"
+      <AdaptiveFitText
+        text={value}
+        maxFontSize={14}
+        minFontSize={10.5}
+        maxLines={1}
+        allowEllipsis={false}
+        className="font-bold tabular-nums text-center"
         style={{ color: 'var(--rush-primary)' }}
-      >
-        {value}
-      </div>
-      <div
-        className="text-[0.6875rem] leading-snug rush-word-wrap w-full mt-0.5 tracking-tight"
+      />
+      <AdaptiveFitText
+        text={label}
+        maxFontSize={11}
+        minFontSize={9.5}
+        maxLines={2}
+        allowEllipsis={false}
+        className="text-center tracking-tight mt-0.5"
         style={{ color: 'var(--rush-on-muted)' }}
-      >
-        {label}
-      </div>
+      />
     </div>
   );
 }

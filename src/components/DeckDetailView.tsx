@@ -464,74 +464,38 @@ export function DeckDetailView({
           </p>
         )}
 
-        {/* Choose Study Format */}
+        {/* Choose Study Format — shared equal-sized option cards */}
         <div className="space-y-2.5 pt-0.5">
           <div className="text-xs sm:text-sm font-semibold" style={{ color: 'var(--rush-on-surface)' }}>
             Choose Study Format
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => setFormat('FLASHCARDS')}
-              className={`px-3.5 py-3 rounded-[16px] text-left transition-all flex items-center gap-2.5 min-w-0 ${
-                format === 'FLASHCARDS' ? 'rush-gloss-btn-active' : 'rush-gloss-btn'
-              }`}
-            >
-              <Layers className="w-4 h-4 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <AdaptiveFitText text="Flashcards" maxFontSize={14} minFontSize={10} maxLines={1} className="font-bold" />
-                <AdaptiveFitText
-                  text={`${stats.flashcardCount} cards`}
-                  maxFontSize={12}
-                  minFontSize={9.5}
-                  maxLines={1}
-                  className="tabular-nums opacity-75"
-                />
-              </div>
-            </button>
+          <StudyFormatSelectorGroup
+            flashcardCount={stats.flashcardCount}
+            mcqCount={stats.mcqCount}
+            selectedFormat={format}
+            onSelectFormat={setFormat}
+          />
 
-            <button
-              type="button"
-              onClick={() => setFormat('MCQ')}
-              className={`px-3.5 py-3 rounded-[16px] text-left transition-all flex items-center gap-2.5 min-w-0 ${
-                format === 'MCQ' ? 'rush-gloss-btn-active' : 'rush-gloss-btn'
-              }`}
-            >
-              <ListChecks className="w-4 h-4 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <AdaptiveFitText text="Multiple Choice" maxFontSize={14} minFontSize={10} maxLines={1} className="font-bold" />
-                <AdaptiveFitText
-                  text={`${stats.mcqCount} cards`}
-                  maxFontSize={12}
-                  minFontSize={9.5}
-                  maxLines={1}
-                  className="tabular-nums opacity-75"
-                />
-              </div>
-            </button>
-          </div>
-
-          {/* RECALL & CRAM buttons */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
+          {/* RECALL & CRAM buttons — shared equal-sized mode buttons */}
+          <div
+            data-testid="study-mode-grid"
+            className="grid grid-cols-2 gap-2.5 items-stretch"
+          >
+            <StudyModeOptionButton
+              testId="study-mode-recall"
+              label="RECALL"
+              icon={<RotateCcw className="w-4 h-4 shrink-0" />}
               disabled={activeCount === 0}
               onClick={() => onStartStudy('RECALL', format)}
-              className="min-h-[48px] inline-flex items-center justify-center gap-2 px-4 rounded-[16px] text-sm font-bold tracking-wide disabled:opacity-40 transition-opacity hover:opacity-90 rush-gloss-btn"
-            >
-              <RotateCcw className="w-4 h-4 shrink-0" />
-              <span>RECALL</span>
-            </button>
-            <button
-              type="button"
+            />
+            <StudyModeOptionButton
+              testId="study-mode-cram"
+              label="CRAM"
+              icon={<Zap className="w-4 h-4 shrink-0" />}
               disabled={activeCount === 0}
               onClick={() => onStartStudy('CRAM', format)}
-              className="min-h-[48px] inline-flex items-center justify-center gap-2 px-4 rounded-[16px] text-sm font-bold tracking-wide disabled:opacity-40 transition-opacity hover:opacity-90 rush-gloss-btn"
-            >
-              <Zap className="w-4 h-4 shrink-0" />
-              <span>CRAM</span>
-            </button>
+            />
           </div>
         </div>
 
@@ -1126,3 +1090,173 @@ export function CardEditorModal({
     </div>
   );
 }
+
+/**
+ * Paired selector for Flashcards and Multiple Choice that guarantees both boxes
+ * share identical dimensions AND synchronized title/subtitle typography scaling
+ * (and keeps subtitles strictly smaller than titles) at every Text Size setting.
+ */
+function StudyFormatSelectorGroup({
+  flashcardCount,
+  mcqCount,
+  selectedFormat,
+  onSelectFormat,
+}: {
+  flashcardCount: number;
+  mcqCount: number;
+  selectedFormat: StudyCardFilter;
+  onSelectFormat: (format: StudyCardFilter) => void;
+}) {
+  const [naturalSizes, setNaturalSizes] = useState<{ fc: number | null; mcq: number | null }>({
+    fc: null,
+    mcq: null,
+  });
+
+  const syncedTitleSize =
+    naturalSizes.fc != null && naturalSizes.mcq != null
+      ? Math.min(naturalSizes.fc, naturalSizes.mcq)
+      : undefined;
+  const syncedSubtitleCap =
+    syncedTitleSize != null ? Math.max(9.5, syncedTitleSize - 2) : undefined;
+
+  return (
+    <div
+      data-testid="study-format-grid"
+      className="grid grid-cols-2 gap-2.5 items-stretch"
+    >
+      <StudyFormatOptionCard
+        testId="study-format-flashcards"
+        title="Flashcards"
+        subtitle={`${flashcardCount} cards`}
+        icon={<Layers className="w-4 h-4 shrink-0" />}
+        selected={selectedFormat === 'FLASHCARDS'}
+        onClick={() => onSelectFormat('FLASHCARDS')}
+        syncedTitleMaxSize={syncedTitleSize}
+        syncedSubtitleMaxSize={syncedSubtitleCap}
+        onTitleFitted={(size) =>
+          setNaturalSizes((prev) =>
+            prev.fc != null && Math.abs(prev.fc - size) < 0.2 ? prev : { ...prev, fc: size },
+          )
+        }
+      />
+      <StudyFormatOptionCard
+        testId="study-format-mcq"
+        title="Multiple Choice"
+        subtitle={`${mcqCount} cards`}
+        icon={<ListChecks className="w-4 h-4 shrink-0" />}
+        selected={selectedFormat === 'MCQ'}
+        onClick={() => onSelectFormat('MCQ')}
+        syncedTitleMaxSize={syncedTitleSize}
+        syncedSubtitleMaxSize={syncedSubtitleCap}
+        onTitleFitted={(size) =>
+          setNaturalSizes((prev) =>
+            prev.mcq != null && Math.abs(prev.mcq - size) < 0.2 ? prev : { ...prev, mcq: size },
+          )
+        }
+      />
+    </div>
+  );
+}
+
+/**
+ * Shared selectable option card used by both Flashcards and Multiple Choice so
+ * neighboring cards always have identical width, height, padding, corner radius,
+ * icon alignment, and safe whole-word text scaling across every Text Size setting.
+ */
+function StudyFormatOptionCard({
+  testId,
+  title,
+  subtitle,
+  icon,
+  selected,
+  onClick,
+  syncedTitleMaxSize,
+  syncedSubtitleMaxSize,
+  onTitleFitted,
+}: {
+  testId: string;
+  title: string;
+  subtitle: string;
+  icon: React.ReactNode;
+  selected: boolean;
+  onClick: () => void;
+  syncedTitleMaxSize?: number;
+  syncedSubtitleMaxSize?: number;
+  onTitleFitted?: (size: number) => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-pressed={selected}
+      onClick={onClick}
+      className={`h-full min-h-[4.25rem] w-full px-2.5 sm:px-3.5 py-2.5 sm:py-3 rounded-[16px] text-left transition-all flex items-center gap-2 sm:gap-2.5 min-w-0 ${
+        selected ? 'rush-gloss-btn-active' : 'rush-gloss-btn'
+      }`}
+    >
+      {icon}
+      <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
+        <AdaptiveFitText
+          text={title}
+          maxFontSize={14}
+          minFontSize={11}
+          maxLines={2}
+          allowEllipsis={false}
+          maxAllowedFontSize={syncedTitleMaxSize}
+          onFittedFontSize={onTitleFitted}
+          className="font-bold"
+        />
+        <AdaptiveFitText
+          text={subtitle}
+          maxFontSize={12}
+          minFontSize={9.5}
+          maxLines={1}
+          allowEllipsis={false}
+          maxAllowedFontSize={syncedSubtitleMaxSize}
+          className="tabular-nums opacity-75"
+        />
+      </div>
+    </button>
+  );
+}
+
+/**
+ * Shared study-mode action button used by both RECALL and CRAM to guarantee
+ * equal dimensions, alignment, and non-clipping text scaling.
+ */
+function StudyModeOptionButton({
+  testId,
+  label,
+  icon,
+  disabled,
+  onClick,
+}: {
+  testId: string;
+  label: string;
+  icon: React.ReactNode;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      disabled={disabled}
+      onClick={onClick}
+      className="h-full min-h-[3rem] w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-[16px] font-bold tracking-wide disabled:opacity-40 transition-opacity hover:opacity-90 rush-gloss-btn min-w-0"
+    >
+      {icon}
+      <div className="min-w-0">
+        <AdaptiveFitText
+          text={label}
+          maxFontSize={14}
+          minFontSize={11}
+          maxLines={1}
+          allowEllipsis={false}
+          className="font-bold text-center"
+        />
+      </div>
+    </button>
+  );
+}
+

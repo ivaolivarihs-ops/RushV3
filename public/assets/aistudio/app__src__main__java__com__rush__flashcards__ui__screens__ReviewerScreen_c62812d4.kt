@@ -61,6 +61,7 @@ import com.rush.flashcards.ui.components.RecallColorIndicatorBox
 import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushIcons
 import com.rush.flashcards.ui.components.RushModernCard
+import com.rush.flashcards.ui.components.RushSafeScaledText
 import com.rush.flashcards.ui.components.StudyTimerBar
 import com.rush.flashcards.domain.GuideTargets
 import com.rush.flashcards.ui.components.timerExpirationBorder
@@ -995,36 +996,42 @@ fun ReviewerScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.guideTarget(GuideTargets.REVIEWER_CONTROLS)
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                    ) {
                         RatingTile(
                             label = "Again",
                             interval = previews[ReviewRating.AGAIN]?.previewLabel ?: "1m",
                             isSelected = recordedRating == ReviewRating.AGAIN,
                             onClick = { submitRecallRating(ReviewRating.AGAIN) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                         RatingTile(
                             label = "Hard",
                             interval = previews[ReviewRating.HARD]?.previewLabel ?: "2m",
                             isSelected = recordedRating == ReviewRating.HARD,
                             onClick = { submitRecallRating(ReviewRating.HARD) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                    ) {
                         RatingTile(
                             label = "Good",
                             interval = previews[ReviewRating.GOOD]?.previewLabel ?: "10m",
                             isSelected = recordedRating == ReviewRating.GOOD,
                             onClick = { submitRecallRating(ReviewRating.GOOD) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                         RatingTile(
                             label = "Easy",
                             interval = previews[ReviewRating.EASY]?.previewLabel ?: "8d",
                             isSelected = recordedRating == ReviewRating.EASY,
                             onClick = { submitRecallRating(ReviewRating.EASY) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     }
                     if (recordedRating != null) {
@@ -1704,7 +1711,7 @@ private fun ManualEvaluationButtonRow(
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
     ) {
         Button(
             onClick = onSelectWrong,
@@ -1714,11 +1721,16 @@ private fun ManualEvaluationButtonRow(
                 contentColor = Color.White
             ),
             border = if (isWrongSelected) BorderStroke(2.dp, Color.White) else null,
-            modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+            modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 46.dp)
         ) {
             Icon(Icons.Rounded.Cancel, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("WRONG", fontWeight = FontWeight.Bold)
+            RushSafeScaledText(
+                text = "WRONG",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
         }
 
         Button(
@@ -1729,11 +1741,16 @@ private fun ManualEvaluationButtonRow(
                 contentColor = Color.White
             ),
             border = if (isRightSelected) BorderStroke(2.dp, Color.White) else null,
-            modifier = Modifier.weight(1f).heightIn(min = 46.dp)
+            modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 46.dp)
         ) {
             Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("RIGHT", fontWeight = FontWeight.Bold)
+            RushSafeScaledText(
+                text = "RIGHT",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
         }
     }
 }
@@ -1816,32 +1833,38 @@ private fun CramResultsScreen(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                    ) {
                         CramStatTile(
                             label = "Total Questions",
                             value = "${summary.totalQuestions}",
                             valueColor = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                         CramStatTile(
                             label = "Correct",
                             value = "${summary.correctCount}",
                             valueColor = easyInk,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                    ) {
                         CramStatTile(
                             label = "Wrong",
                             value = "${summary.wrongCount}",
                             valueColor = diffInk,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                         CramStatTile(
                             label = "Skipped / Unanswered",
                             value = "${summary.unevaluatedCount}",
                             valueColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     }
                 }
@@ -2020,21 +2043,24 @@ private fun CramStatTile(
     RushGlassSubSurface(shape = RoundedCornerShape(14.dp), modifier = modifier) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 12.dp)
         ) {
-            Text(
+            RushSafeScaledText(
                 text = value,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = valueColor,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                maxLines = 1
             )
-            Text(
+            RushSafeScaledText(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                minUnscaledSp = 10f
             )
         }
     }
@@ -2059,17 +2085,24 @@ private fun RatingTile(
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
         modifier = modifier.heightIn(min = 48.dp)
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                label,
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            RushSafeScaledText(
+                text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                minUnscaledSp = 10.5f
             )
-            Text(
-                interval,
+            RushSafeScaledText(
+                text = interval,
                 style = MaterialTheme.typography.labelSmall,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                minUnscaledSp = 9.5f
             )
         }
     }

@@ -61,6 +61,9 @@ import com.rush.flashcards.ui.components.CardEditorDialog
 import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.DeckCard
 import com.rush.flashcards.ui.components.MainDeckGridTile
+import com.rush.flashcards.ui.components.RushSafeScaledText
+import com.rush.flashcards.ui.components.RushSelectableOptionCard
+import com.rush.flashcards.ui.components.RushStudyModeOptionCard
 import com.rush.flashcards.ui.components.DifficultyIndicatorBar
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
@@ -560,6 +563,7 @@ fun DeckDetailScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .height(IntrinsicSize.Max)
                                     .padding(vertical = 2.dp)
                                     .guideTarget(GuideTargets.DECK_STUDY_MODE),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -567,85 +571,57 @@ fun DeckDetailScreen(
                                 val recallSelected = selectedStudyMode == StudyMode.RECALL
                                 val cramSelected = selectedStudyMode == StudyMode.CRAM
 
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = when {
-                                        recallSelected -> MaterialTheme.colorScheme.primary
+                                RushStudyModeOptionCard(
+                                    label = "RECALL",
+                                    icon = RushIcons.Recall,
+                                    selected = recallSelected,
+                                    enabled = filteredTotal > 0,
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    unselectedContainerColor = when {
                                         tokens.isGlossy && tokens.isDark -> Color(0x26FFFFFF)
                                         tokens.isGlossy -> Color(0xD9FFFFFF)
                                         else -> MaterialTheme.colorScheme.primaryContainer
                                     },
-                                    border = BorderStroke(
-                                        width = if (recallSelected) 2.dp else 1.dp,
-                                        color = when {
-                                            recallSelected -> MaterialTheme.colorScheme.primary
-                                            tokens.isGlossy -> tokens.borderTop.copy(alpha = 0.7f)
-                                            else -> MaterialTheme.colorScheme.outlineVariant
-                                        }
-                                    ),
+                                    selectedContentColor = MaterialTheme.colorScheme.onPrimary,
+                                    unselectedContentColor = if (tokens.isGlossy && tokens.isDark) Color.White else MaterialTheme.colorScheme.onPrimaryContainer,
+                                    borderColor = when {
+                                        recallSelected -> MaterialTheme.colorScheme.primary
+                                        tokens.isGlossy -> tokens.borderTop.copy(alpha = 0.7f)
+                                        else -> MaterialTheme.colorScheme.outlineVariant
+                                    },
+                                    onClick = {
+                                        selectedStudyMode = if (recallSelected) null else StudyMode.RECALL
+                                    },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 52.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable(enabled = filteredTotal > 0) {
-                                            selectedStudyMode = if (recallSelected) null else StudyMode.RECALL
-                                        }
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp)
-                                    ) {
-                                        val tint = when {
-                                            recallSelected -> MaterialTheme.colorScheme.onPrimary
-                                            tokens.isGlossy && tokens.isDark -> Color.White
-                                            else -> MaterialTheme.colorScheme.onPrimaryContainer
-                                        }
-                                        Icon(RushIcons.Recall, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("RECALL", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tint)
-                                    }
-                                }
+                                        .fillMaxHeight()
+                                )
 
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = when {
-                                        cramSelected -> MaterialTheme.colorScheme.secondary
+                                RushStudyModeOptionCard(
+                                    label = "CRAM",
+                                    icon = RushIcons.Cram,
+                                    selected = cramSelected,
+                                    enabled = filteredTotal > 0,
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondary,
+                                    unselectedContainerColor = when {
                                         tokens.isGlossy && tokens.isDark -> Color(0x1CFFFFFF)
                                         tokens.isGlossy -> Color(0xB8FFF1EC)
                                         else -> MaterialTheme.colorScheme.secondaryContainer
                                     },
-                                    border = BorderStroke(
-                                        width = if (cramSelected) 2.dp else 1.dp,
-                                        color = when {
-                                            cramSelected -> MaterialTheme.colorScheme.secondary
-                                            tokens.isGlossy -> tokens.borderTop.copy(alpha = 0.55f)
-                                            else -> MaterialTheme.colorScheme.outlineVariant
-                                        }
-                                    ),
+                                    selectedContentColor = MaterialTheme.colorScheme.onSecondary,
+                                    unselectedContentColor = if (tokens.isGlossy && tokens.isDark) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
+                                    borderColor = when {
+                                        cramSelected -> MaterialTheme.colorScheme.secondary
+                                        tokens.isGlossy -> tokens.borderTop.copy(alpha = 0.55f)
+                                        else -> MaterialTheme.colorScheme.outlineVariant
+                                    },
+                                    onClick = {
+                                        selectedStudyMode = if (cramSelected) null else StudyMode.CRAM
+                                    },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 52.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable(enabled = filteredTotal > 0) {
-                                            selectedStudyMode = if (cramSelected) null else StudyMode.CRAM
-                                        }
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp)
-                                    ) {
-                                        val tint = when {
-                                            cramSelected -> MaterialTheme.colorScheme.onSecondary
-                                            tokens.isGlossy && tokens.isDark -> Color.White
-                                            else -> MaterialTheme.colorScheme.onSecondaryContainer
-                                        }
-                                        Icon(RushIcons.Cram, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("CRAM", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tint)
-                                    }
-                                }
+                                        .fillMaxHeight()
+                                )
                             }
 
                             if (filteredTotal == 0) {
@@ -669,13 +645,19 @@ fun DeckDetailScreen(
                                     Color(0xFF2B6CB0)
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        StudyCategoryPill(label = "New ($filteredNew)", color = newPillColor, modifier = Modifier.weight(1f))
-                                        StudyCategoryPill(label = "Learning ($filteredLearning)", color = CramColors.Moderate, modifier = Modifier.weight(1f))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                                    ) {
+                                        StudyCategoryPill(label = "New ($filteredNew)", color = newPillColor, modifier = Modifier.weight(1f).fillMaxHeight())
+                                        StudyCategoryPill(label = "Learning ($filteredLearning)", color = CramColors.Moderate, modifier = Modifier.weight(1f).fillMaxHeight())
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        StudyCategoryPill(label = "Review ($filteredReview)", color = CramColors.Easy, modifier = Modifier.weight(1f))
-                                        StudyCategoryPill(label = "Due ($filteredDue)", color = CramColors.Difficult, modifier = Modifier.weight(1f))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                                    ) {
+                                        StudyCategoryPill(label = "Review ($filteredReview)", color = CramColors.Easy, modifier = Modifier.weight(1f).fillMaxHeight())
+                                        StudyCategoryPill(label = "Due ($filteredDue)", color = CramColors.Difficult, modifier = Modifier.weight(1f).fillMaxHeight())
                                     }
                                     Button(
                                         onClick = { onStudyRecall(effectiveCardFilter) },
@@ -687,7 +669,13 @@ fun DeckDetailScreen(
                                             StudyCardFilter.FLASHCARDS -> "START FLASHCARDS RECALL"
                                             StudyCardFilter.MCQ -> "START MULTIPLE CHOICE RECALL"
                                         }
-                                        Text(startLabel, fontWeight = FontWeight.Bold)
+                                        RushSafeScaledText(
+                                            text = startLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2
+                                        )
                                     }
                                 }
                             }
@@ -720,7 +708,10 @@ fun DeckDetailScreen(
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                                    ) {
                                         CramSelectableOption(
                                             label = "Easy ($filteredEasy)",
                                             color = CramColors.Easy,
@@ -733,7 +724,7 @@ fun DeckDetailScreen(
                                                     selectedCramDifficulties + CramDifficulty.EASY
                                                 }
                                             },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f).fillMaxHeight()
                                         )
                                         CramSelectableOption(
                                             label = "Moderate ($filteredModerate)",
@@ -747,10 +738,13 @@ fun DeckDetailScreen(
                                                     selectedCramDifficulties + CramDifficulty.MODERATE
                                                 }
                                             },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f).fillMaxHeight()
                                         )
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                                    ) {
                                         CramSelectableOption(
                                             label = "Difficult ($filteredDifficult)",
                                             color = CramColors.Difficult,
@@ -763,7 +757,7 @@ fun DeckDetailScreen(
                                                     selectedCramDifficulties + CramDifficulty.DIFFICULT
                                                 }
                                             },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f).fillMaxHeight()
                                         )
                                         CramSelectableOption(
                                             label = "ALL ($filteredTotal)",
@@ -771,7 +765,7 @@ fun DeckDetailScreen(
                                             selected = isAllSelected,
                                             enabled = filteredTotal > 0,
                                             onClick = { selectedCramDifficulties = emptySet() },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f).fillMaxHeight()
                                         )
                                     }
                                     Button(
@@ -1918,7 +1912,12 @@ private fun StudyFormatSelector(
     selectedFormat: StudyCardFilter,
     onSelectFormat: (StudyCardFilter) -> Unit
 ) {
-    val tokens = LocalRushThemeTokens.current
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val baseTitleSp = MaterialTheme.typography.labelLarge.fontSize.value.takeIf { it > 0f } ?: 14f
+    var flashcardsTitleSp by remember(fontScale) { mutableFloatStateOf(baseTitleSp) }
+    var mcqTitleSp by remember(fontScale) { mutableFloatStateOf(baseTitleSp) }
+    val syncedTitleSp = minOf(flashcardsTitleSp, mcqTitleSp)
+
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             "Choose Study Format",
@@ -1927,97 +1926,40 @@ private fun StudyFormatSelector(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            val flashcardsSelected = selectedFormat == StudyCardFilter.FLASHCARDS
-            val mcqSelected = selectedFormat == StudyCardFilter.MCQ
-
-            RushGlassSubSurface(
-                highlighted = flashcardsSelected,
-                shape = RoundedCornerShape(12.dp),
+            RushSelectableOptionCard(
+                title = "Flashcards",
+                subtitle = "${modeStats.flashcardCount} cards",
+                icon = RushIcons.Flashcards,
+                selected = selectedFormat == StudyCardFilter.FLASHCARDS,
+                onClick = { onSelectFormat(StudyCardFilter.FLASHCARDS) },
+                syncedTitleMaxSp = syncedTitleSp,
+                onTitleSpResolved = { sp ->
+                    if (kotlin.math.abs(flashcardsTitleSp - sp) >= 0.25f) flashcardsTitleSp = sp
+                },
                 modifier = Modifier
                     .weight(1f)
-                    .clickable { onSelectFormat(StudyCardFilter.FLASHCARDS) }
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    val tint = when {
-                        flashcardsSelected && tokens.isDark -> Color.White
-                        flashcardsSelected -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Icon(
-                        imageVector = RushIcons.Flashcards,
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Flashcards",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = when {
-                                flashcardsSelected && tokens.isDark -> Color.White
-                                flashcardsSelected -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.onSurface
-                            }
-                        )
-                        Text(
-                            text = "${modeStats.flashcardCount} cards",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+                    .fillMaxHeight()
+            )
 
-            RushGlassSubSurface(
-                highlighted = mcqSelected,
-                shape = RoundedCornerShape(12.dp),
+            RushSelectableOptionCard(
+                title = "Multiple Choice",
+                subtitle = "${modeStats.mcqCount} cards",
+                icon = RushIcons.MultipleChoice,
+                selected = selectedFormat == StudyCardFilter.MCQ,
+                onClick = { onSelectFormat(StudyCardFilter.MCQ) },
+                syncedTitleMaxSp = syncedTitleSp,
+                onTitleSpResolved = { sp ->
+                    if (kotlin.math.abs(mcqTitleSp - sp) >= 0.25f) mcqTitleSp = sp
+                },
                 modifier = Modifier
                     .weight(1f)
-                    .clickable { onSelectFormat(StudyCardFilter.MCQ) }
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    val tint = when {
-                        mcqSelected && tokens.isDark -> Color.White
-                        mcqSelected -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Icon(
-                        imageVector = RushIcons.MultipleChoice,
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Multiple Choice",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = when {
-                                mcqSelected && tokens.isDark -> Color.White
-                                mcqSelected -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.onSurface
-                            }
-                        )
-                        Text(
-                            text = "${modeStats.mcqCount} cards",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+                    .fillMaxHeight()
+            )
         }
     }
 }
@@ -2028,17 +1970,20 @@ private fun StudyCategoryPill(label: String, color: Color, modifier: Modifier = 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
+            .heightIn(min = 38.dp)
             .clip(shape)
             .background(color)
             .border(BorderStroke(0.75.dp, Color.White.copy(alpha = 0.25f)), shape)
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
-        Text(
-            label,
+        RushSafeScaledText(
+            text = label,
             color = Color.White,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            minUnscaledSp = 10.5f
         )
     }
 }
@@ -2058,11 +2003,13 @@ private fun CramCategoryButton(
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
         modifier = modifier.heightIn(min = 42.dp)
     ) {
-        Text(
-            label,
+        RushSafeScaledText(
+            text = label,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            minUnscaledSp = 10.5f
         )
     }
 }
@@ -2111,14 +2058,16 @@ private fun CramSelectableOption(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp)
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 10.dp)
         ) {
-            Text(
+            RushSafeScaledText(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = if (enabled) resolvedAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                minUnscaledSp = 10.5f
             )
         }
     }

@@ -15,6 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { AdaptiveFitText } from './components/AdaptiveFitText';
 import { createSeedData } from './data/seedData';
 import {
   applyTextScaleToDocument,
@@ -1393,7 +1394,7 @@ export default function App() {
               phonePreviewMode ? 'flex' : 'flex md:hidden'
             } sticky top-0 z-30 h-14 px-2.5 items-center justify-between gap-2 border-b rush-topbar shrink-0`}
           >
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <button
                 type="button"
                 data-testid="mobile-drawer-toggle"
@@ -1406,14 +1407,20 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleNavigateRoute({ name: 'home' })}
-                className="flex items-center gap-2.5 min-w-0 text-left"
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
               >
                 {route.name === 'home' && (
                   <RushBrandIcon themeKey={collection.settings.themeKey} size={28} />
                 )}
-                <span className="text-[1.125rem] font-bold tracking-tight truncate">
-                  {topBarTitle}
-                </span>
+                <AdaptiveFitText
+                  as="span"
+                  text={topBarTitle}
+                  maxFontSize={18}
+                  minFontSize={12.5}
+                  maxLines={1}
+                  allowEllipsis={true}
+                  className="font-bold tracking-tight"
+                />
               </button>
             </div>
 

@@ -51,8 +51,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.rush.flashcards.ui.components.RushSafeScaledText
 import com.rush.flashcards.data.drive.DriveBackupFile
 import com.rush.flashcards.data.drive.DriveBackupFileType
 import com.rush.flashcards.data.drive.DriveFolderRole
@@ -388,36 +390,46 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .heightIn(min = 36.dp)
                 )
-                FlowRow(
+                val presets = listOf(
+                    "Smaller" to 0.85f,
+                    "Default" to 1.0f,
+                    "Larger" to 1.15f,
+                    "XL" to 1.30f
+                )
+                Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
                 ) {
-                    val presets = listOf(
-                        "Smaller" to 0.85f,
-                        "Default" to 1.0f,
-                        "Larger" to 1.15f,
-                        "XL" to 1.30f
-                    )
                     presets.forEach { (label, value) ->
                         val selected = kotlin.math.abs(textScale - value) < 0.03f
-                        FilterChip(
-                            selected = selected,
+                        Surface(
                             onClick = { onSetTextScale(value) },
-                            label = {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            },
                             shape = RoundedCornerShape(10.dp),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                labelColor = MaterialTheme.colorScheme.onSurface
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                             ),
-                            modifier = Modifier.heightIn(min = 30.dp)
-                        )
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .heightIn(min = 34.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp)
+                            ) {
+                                RushSafeScaledText(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    minUnscaledSp = 10f
+                                )
+                            }
+                        }
                     }
                 }
             }

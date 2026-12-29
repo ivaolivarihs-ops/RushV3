@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { clampTextScale } from '../data/themes';
+import { resolveSafeFontSizeBounds } from '../utils/textFit';
 
 export interface AdaptiveFitTextProps {
   text: string;
@@ -9,6 +10,22 @@ export interface AdaptiveFitTextProps {
   maxLines?: number;
   /** Optional height cap (px at 100% text scale); scales proportionally with global Text Size. */
   maxHeight?: number;
+  /**
+   * Only show `...` truncation when explicitly opted in (e.g. long multi-paragraph notes).
+   * UI labels, cards, buttons, and option titles default to `false` so words are never hidden
+   * simply because the user selected a larger Text Size.
+   */
+  allowEllipsis?: boolean;
+  /**
+   * Optional upper cap (in rendered px) for synchronizing a sibling group of cards
+   * (e.g. Flashcards + Multiple Choice) so neighboring labels render at identical size.
+   */
+  maxAllowedFontSize?: number;
+  /**
+   * Reports this element's natural fitted font size (before applying `maxAllowedFontSize`)
+   * so parent layouts can synchronize sibling cards without oscillation.
+   */
+  onFittedFontSize?: (size: number) => void;
   as?: 'div' | 'span' | 'h1' | 'h2' | 'h3' | 'p';
   className?: string;
   style?: React.CSSProperties;
@@ -25,7 +42,7 @@ function readDocumentTextScale(): number {
   return fromVar ? clampTextScale(Number(fromVar)) : 1;
 }
 
-function useDocumentTextScale(): number {
+export function useDocumentTextScale(): number {
   const [scale, setScale] = useState<number>(() => readDocumentTextScale());
 
   useEffect(() => {
@@ -67,9 +84,13 @@ function estimateInitialFontSize(
 }
 
 /**
- * Scales smoothly with the global RUSH Text Size setting while gently fitting
- * unusually long titles/words inside cards without splitting words mid-letter
- * or overriding the user's chosen text scale.
+ * Scales smoothly with the global RUSH Text Size setting while guaranteeing
+ * complete, readable words:
+ * 1. Wraps naturally at whole-word boundaries (`overflow-wrap: normal`).
+ * 2. Allows containers to expand when `maxLines > 1`.
+ * 3. If a single word or label would clip or split mid-word at a larger Text Size,
+ *    gracefully steps back toward the original readable size (`minFontSize`) instead
+ *    of cutting off letters or inserting ellipses (`...`).
  */
 export function AdaptiveFitText({
   text,
@@ -78,6 +99,9 @@ export function AdaptiveFitText({
   lineHeight = 1.24,
   maxLines = 3,
   maxHeight,
+  allowEllipsis = false,
+  maxAllowedFontSize,
+  onFittedFontSize,
   as = 'div',
   className = '',
   style,
@@ -86,20 +110,26 @@ export function AdaptiveFitText({
   const textScale = useDocumentTextScale();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLElement | null>(null);
+  const onFittedRef = useRef(onFittedFontSize);
+  onFittedRef.current = onFittedFontSize;
 
-  const scaledMax = Math.round(maxFontSize * textScale * 4) / 4;
-  // Never shrink below 74% of the scaled target so user Text Size increases remain clearly visible
-  const scaledMin = Math.min(
-    scaledMax,
-    Math.max(Math.round(minFontSize * textScale * 4) / 4, Math.round(scaledMax * 0.74 * 4) / 4),
-  );
+  const { scaledMax, safeFloor } = resolveSafeFontSizeBounds({
+    maxFontSize,
+    minFontSize,
+    textScale,
+  });
   const scaledMaxHeight =
     maxHeight && maxHeight > 0 ? Math.ceil(maxHeight * Math.max(1, textScale)) : undefined;
 
-  const [fontSize, setFontSize] = useState<number>(() =>
-    estimateInitialFontSize(text, scaledMax, scaledMin, maxLines),
+  const [naturalFontSize, setNaturalFontSize] = useState<number>(() =>
+    estimateInitialFontSize(text, scaledMax, safeFloor, maxLines),
   );
   const [needsHardBreak, setNeedsHardBreak] = useState<boolean>(false);
+
+  const effectiveFontSize =
+    maxAllowedFontSize != null && Number.isFinite(maxAllowedFontSize)
+      ? Math.max(safeFloor, Math.min(naturalFontSize, maxAllowedFontSize))
+      : naturalFontSize;
 
   useLayoutEffect(() => {
     const container = containerRef.current;
@@ -112,8 +142,6 @@ export function AdaptiveFitText({
 
     const fit = () => {
       if (disposed) return;
-      const availWidth = container.clientWidth;
-      if (availWidth <= 0) return;
 
       const prevDisplay = el.style.display;
       const prevClamp = el.style.webkitLineClamp;
@@ -128,6 +156,21 @@ export function AdaptiveFitText({
       el.style.overflowWrap = 'normal';
       el.style.wordBreak = 'normal';
       el.style.whiteSpace = maxLines === 1 ? 'nowrap' : 'normal';
+      el.style.lineHeight = String(lineHeight);
+      // Probe at scaledMax first so shrink-to-fit badges (inline-flex + max-w-full)
+      // expand to their true available width ceiling before measuring.
+      el.style.fontSize = `${scaledMax}px`;
+
+      const availWidth = container.clientWidth;
+      if (availWidth <= 0) {
+        el.style.display = prevDisplay;
+        el.style.webkitLineClamp = prevClamp;
+        el.style.overflow = prevOverflow;
+        el.style.overflowWrap = prevOverflowWrap;
+        el.style.wordBreak = prevWordBreak;
+        el.style.whiteSpace = prevWhiteSpace;
+        return;
+      }
 
       const fitsAt = (size: number): boolean => {
         el.style.fontSize = `${size}px`;
@@ -137,21 +180,22 @@ export function AdaptiveFitText({
           scaledMaxHeight && scaledMaxHeight > 0
             ? Math.min(scaledMaxHeight + 1, lineBudgetHeight)
             : lineBudgetHeight;
+        // With overflow-wrap: normal, ANY unbroken word wider than availWidth increases scrollWidth!
         const widthOk = el.scrollWidth <= availWidth + 0.5;
         const heightOk = el.scrollHeight <= allowedHeight;
         return widthOk && heightOk;
       };
 
-      let best = scaledMin;
-      let stillOverflowsAtMin = false;
+      let best = safeFloor;
+      let stillOverflowsAtFloor = false;
 
       if (fitsAt(scaledMax)) {
         best = scaledMax;
-      } else if (!fitsAt(scaledMin)) {
-        best = scaledMin;
-        stillOverflowsAtMin = true;
+      } else if (!fitsAt(safeFloor)) {
+        best = safeFloor;
+        stillOverflowsAtFloor = true;
       } else {
-        let low = Math.round(scaledMin * 4);
+        let low = Math.round(safeFloor * 4);
         let high = Math.round(scaledMax * 4);
         while (low <= high) {
           const mid = Math.floor((low + high) / 2);
@@ -165,18 +209,24 @@ export function AdaptiveFitText({
         }
       }
 
-      el.style.fontSize = `${best}px`;
+      const appliedSize =
+        maxAllowedFontSize != null && Number.isFinite(maxAllowedFontSize)
+          ? Math.max(safeFloor, Math.min(best, maxAllowedFontSize))
+          : best;
+
+      el.style.fontSize = `${appliedSize}px`;
       el.style.lineHeight = String(lineHeight);
       el.style.display = prevDisplay;
       el.style.webkitLineClamp = prevClamp;
       el.style.overflow = prevOverflow;
-      el.style.overflowWrap = stillOverflowsAtMin ? 'break-word' : prevOverflowWrap;
+      el.style.overflowWrap = stillOverflowsAtFloor ? 'break-word' : 'normal';
       el.style.wordBreak = prevWordBreak;
       el.style.whiteSpace = prevWhiteSpace;
 
       lastWidth = container.clientWidth;
-      setFontSize((prev) => (Math.abs(prev - best) >= 0.2 ? best : prev));
-      setNeedsHardBreak((prev) => (prev !== stillOverflowsAtMin ? stillOverflowsAtMin : prev));
+      setNaturalFontSize((prev) => (Math.abs(prev - best) >= 0.2 ? best : prev));
+      setNeedsHardBreak((prev) => (prev !== stillOverflowsAtFloor ? stillOverflowsAtFloor : prev));
+      onFittedRef.current?.(best);
     };
 
     fit();
@@ -209,31 +259,32 @@ export function AdaptiveFitText({
       disposed = true;
       cancelAnimationFrame(rafId);
     };
-  }, [text, scaledMax, scaledMin, lineHeight, maxLines, scaledMaxHeight]);
+  }, [text, scaledMax, safeFloor, lineHeight, maxLines, scaledMaxHeight, maxAllowedFontSize]);
 
   const Tag = as;
+  const shouldClampWithEllipsis = allowEllipsis && needsHardBreak;
 
   return (
     <div
       ref={containerRef}
-      className="w-full min-w-0 overflow-hidden"
-      style={scaledMaxHeight && scaledMaxHeight > 0 ? { maxHeight: `${scaledMaxHeight}px` } : undefined}
+      className="w-full min-w-0"
+      style={scaledMaxHeight && scaledMaxHeight > 0 ? { maxHeight: `${scaledMaxHeight}px`, overflow: 'hidden' } : undefined}
     >
       <Tag
         ref={textRef as React.RefObject<never>}
         title={title ?? text}
-        data-fitted-font-size={fontSize}
+        data-fitted-font-size={effectiveFontSize}
         className={`w-full min-w-0 ${className}`}
         style={{
           ...style,
-          fontSize: `${fontSize}px`,
+          fontSize: `${effectiveFontSize}px`,
           lineHeight,
-          display: maxLines === 1 ? 'block' : '-webkit-box',
-          WebkitBoxOrient: maxLines === 1 ? undefined : 'vertical',
-          WebkitLineClamp: maxLines === 1 ? undefined : maxLines,
+          display: shouldClampWithEllipsis && maxLines > 1 ? '-webkit-box' : 'block',
+          WebkitBoxOrient: shouldClampWithEllipsis && maxLines > 1 ? 'vertical' : undefined,
+          WebkitLineClamp: shouldClampWithEllipsis && maxLines > 1 ? maxLines : undefined,
           whiteSpace: maxLines === 1 ? 'nowrap' : 'normal',
-          textOverflow: 'ellipsis',
-          overflow: 'hidden',
+          textOverflow: shouldClampWithEllipsis ? 'ellipsis' : 'clip',
+          overflow: shouldClampWithEllipsis ? 'hidden' : 'visible',
           overflowWrap: needsHardBreak ? 'break-word' : 'normal',
           wordBreak: 'normal',
           hyphens: 'none',
@@ -269,8 +320,11 @@ export function AdaptiveDeckCounters({
   const textScale = useDocumentTextScale();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLSpanElement | null>(null);
-  const scaledMax = Math.round(maxFontSize * textScale * 4) / 4;
-  const scaledMin = Math.min(scaledMax, Math.round(minFontSize * Math.min(textScale, 1.2) * 4) / 4);
+  const { scaledMax, safeFloor } = resolveSafeFontSizeBounds({
+    maxFontSize,
+    minFontSize,
+    textScale,
+  });
   const [fontSize, setFontSize] = useState<number>(scaledMax);
 
   const label = `${newCards} / ${learningCards} / ${reviewCards}`;
@@ -294,13 +348,13 @@ export function AdaptiveDeckCounters({
         return el.scrollWidth <= availWidth + 0.5;
       };
 
-      let best = scaledMin;
+      let best = safeFloor;
       if (fitsAt(scaledMax)) {
         best = scaledMax;
-      } else if (!fitsAt(scaledMin)) {
-        best = scaledMin;
+      } else if (!fitsAt(safeFloor)) {
+        best = safeFloor;
       } else {
-        let low = Math.round(scaledMin * 4);
+        let low = Math.round(safeFloor * 4);
         let high = Math.round(scaledMax * 4);
         while (low <= high) {
           const mid = Math.floor((low + high) / 2);
@@ -347,7 +401,7 @@ export function AdaptiveDeckCounters({
       disposed = true;
       cancelAnimationFrame(rafId);
     };
-  }, [label, scaledMax, scaledMin]);
+  }, [label, scaledMax, safeFloor]);
 
   return (
     <div ref={containerRef} className={`w-full min-w-0 overflow-hidden ${className}`}>

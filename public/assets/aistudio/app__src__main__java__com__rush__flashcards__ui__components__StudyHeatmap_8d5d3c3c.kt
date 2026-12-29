@@ -693,31 +693,27 @@ private fun HeatmapStatTile(
                 .fillMaxSize()
                 .padding(horizontal = 5.dp, vertical = 6.dp)
         ) {
-            Text(
+            RushSafeScaledText(
                 text = value,
                 style = MaterialTheme.typography.titleSmall.copy(
                     fontSize = if (value.length > 5) 11.5.sp else 13.5.sp,
                     lineHeight = 16.sp
                 ),
                 maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
+                minUnscaledSp = 10f,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
-            Text(
+            RushSafeScaledText(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 10.5.sp,
-                    lineHeight = 13.5.sp,
-                    lineBreak = LineBreak.Heading,
-                    hyphens = Hyphens.None
+                    lineHeight = 13.5.sp
                 ),
                 maxLines = 2,
-                softWrap = true,
-                overflow = TextOverflow.Clip,
+                minUnscaledSp = 9.5f,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()

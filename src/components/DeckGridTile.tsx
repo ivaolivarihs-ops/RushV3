@@ -116,7 +116,7 @@ export function DeckGridTile({
   return (
     <div
       data-testid={`deck-tile-${item.deck.id}`}
-      className={`relative rounded-[18px] px-3 pt-2.5 pb-3 rush-card min-h-[9rem] h-full w-full min-w-0 flex flex-col gap-1.5 select-none transition-transform hover:-translate-y-[1px] ${menuOpen ? 'z-40' : ''}`}
+      className={`relative rounded-[18px] px-[10px] sm:px-3 pt-2.5 pb-3 rush-card min-h-[9rem] h-full w-full min-w-0 flex flex-col gap-1.5 select-none transition-transform hover:-translate-y-[1px] ${menuOpen ? 'z-40' : ''}`}
       style={
         isSelected
           ? {
@@ -128,8 +128,8 @@ export function DeckGridTile({
       }
     >
       {/* Compact top row: Folder/Subdeck badge + Star & ⋮ menu */}
-      <div className="flex items-center justify-between gap-1 min-h-[1.75rem] shrink-0">
-        <div className="flex items-center gap-1 min-w-0 flex-1 overflow-hidden">
+      <div className="flex items-center justify-between gap-[4px] min-h-[26px] shrink-0">
+        <div className="flex items-center gap-[4px] min-w-0 flex-1">
           {isSelectionMode && (
             <button
               type="button"
@@ -138,20 +138,20 @@ export function DeckGridTile({
                 onToggleSelect?.();
               }}
               aria-label={isSelected ? `Deselect ${item.deck.title}` : `Select ${item.deck.title}`}
-              className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 border transition-colors"
+              className="w-[18px] h-[18px] rounded-full flex items-center justify-center shrink-0 border transition-colors"
               style={{
                 backgroundColor: isSelected ? 'var(--rush-primary)' : 'transparent',
                 borderColor: isSelected ? 'var(--rush-primary)' : 'var(--rush-border-strong)',
                 color: 'var(--rush-on-primary)',
               }}
             >
-              {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+              {isSelected && <Check className="w-[11px] h-[11px] stroke-[3]" />}
             </button>
           )}
 
           {item.deck.isPinned && (
             <Pin
-              className="w-3 h-3 shrink-0 fill-current"
+              className="w-[12px] h-[12px] shrink-0 fill-current"
               style={{ color: 'var(--rush-primary)' }}
               aria-label="Pinned deck"
             />
@@ -159,7 +159,8 @@ export function DeckGridTile({
 
           {showSubdeckCount ? (
             <div
-              className="inline-flex items-center px-1.5 py-0.5 rounded-[6px] max-w-full min-w-0 border"
+              data-testid="subdeck-count-badge"
+              className="inline-flex items-center px-[5px] py-[2px] rounded-[6px] max-w-full min-w-0 border overflow-hidden"
               style={{
                 backgroundColor: 'color-mix(in srgb, var(--rush-on-surface) 11%, transparent)',
                 borderColor: 'color-mix(in srgb, var(--rush-on-surface) 24%, transparent)',
@@ -167,20 +168,26 @@ export function DeckGridTile({
               }}
               title={topMetaText || undefined}
             >
-              <span className="text-[0.6875rem] leading-tight font-medium tabular-nums break-normal [overflow-wrap:break-word]">
-                {item.subdeckCount} Subdeck{item.subdeckCount === 1 ? '' : 's'}
-              </span>
+              <AdaptiveFitText
+                as="span"
+                text={`${item.subdeckCount} Subdeck${item.subdeckCount === 1 ? '' : 's'}`}
+                maxFontSize={11}
+                minFontSize={8.5}
+                maxLines={1}
+                allowEllipsis={false}
+                className="font-medium tabular-nums"
+              />
             </div>
           ) : !item.deck.isPinned ? (
             <Folder
-              className="w-4 h-4 shrink-0"
+              className="w-[16px] h-[16px] shrink-0"
               style={{ color: 'var(--rush-primary)' }}
               aria-hidden="true"
             />
           ) : null}
         </div>
 
-        <div className="flex items-center shrink-0 -mr-1">
+        <div className="flex items-center shrink-0 -mr-[4px]">
           <button
             type="button"
             onClick={(e) => {
@@ -188,10 +195,10 @@ export function DeckGridTile({
               onToggleFavorite();
             }}
             aria-label={item.deck.isFavorite ? `Unfavorite ${item.deck.title}` : `Favorite ${item.deck.title}`}
-            className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-80"
+            className="w-[24px] h-[24px] sm:w-[28px] sm:h-[28px] rounded-lg flex items-center justify-center hover:opacity-80"
           >
             <Star
-              className="w-[18px] h-[18px]"
+              className="w-[16px] h-[16px] sm:w-[18px] sm:h-[18px]"
               fill={item.deck.isFavorite ? 'currentColor' : 'none'}
               style={{
                 color: item.deck.isFavorite ? 'var(--rush-primary)' : 'var(--rush-on-muted)',
@@ -208,10 +215,10 @@ export function DeckGridTile({
                   setMenuOpen((prev) => !prev);
                 }}
                 aria-label={`Deck options for ${item.deck.title}`}
-                className="w-7 h-7 rounded-lg flex items-center justify-center hover:opacity-80"
+                className="w-[24px] h-[24px] sm:w-[28px] sm:h-[28px] rounded-lg flex items-center justify-center hover:opacity-80"
                 style={{ color: 'var(--rush-on-muted)' }}
               >
-                <MoreVertical className="w-[18px] h-[18px]" />
+                <MoreVertical className="w-[16px] h-[16px] sm:w-[18px] sm:h-[18px]" />
               </button>
 
               {menuOpen && (
@@ -350,12 +357,16 @@ export function DeckGridTile({
 
         <div className="w-full shrink-0 flex items-center justify-between gap-2">
           <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
-            <span
-              className="text-[0.78rem] leading-snug font-medium tabular-nums break-normal"
+            <AdaptiveFitText
+              as="span"
+              text={`${item.totalCards} Card${item.totalCards === 1 ? '' : 's'}`}
+              maxFontSize={12.5}
+              minFontSize={9.5}
+              maxLines={1}
+              allowEllipsis={false}
+              className="font-medium tabular-nums"
               style={{ color: 'var(--rush-on-muted)' }}
-            >
-              {item.totalCards} Card{item.totalCards === 1 ? '' : 's'}
-            </span>
+            />
             <AdaptiveDeckCounters
               newCards={item.newCards}
               learningCards={item.learningCards}

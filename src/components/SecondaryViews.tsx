@@ -329,31 +329,37 @@ export function HomeView({
       )}
 
       {/* 3. Android 3-Button Action Row: Import | Create | Export */}
-      <div className="grid grid-cols-3 gap-2.5">
+      <div data-testid="home-action-grid" className="grid grid-cols-3 gap-2.5 items-stretch">
         <button
           type="button"
+          data-testid="home-import-btn"
           onClick={() => onNavigate('import')}
-          className="min-h-[2.75rem] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-[14px] text-xs sm:text-sm font-semibold leading-tight text-center whitespace-normal transition-opacity hover:opacity-90"
+          className="h-full min-h-[2.75rem] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-[14px] font-semibold transition-opacity hover:opacity-90 min-w-0"
           style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
         >
           <Download className="w-4 h-4 shrink-0" />
-          <span>Import</span>
+          <div className="min-w-0">
+            <AdaptiveFitText text="Import" maxFontSize={13.5} minFontSize={10.5} maxLines={1} allowEllipsis={false} className="font-semibold text-center" />
+          </div>
         </button>
 
         <button
           type="button"
           onClick={onCreateDeck}
           data-testid="home-create-deck-btn"
-          className="min-h-[2.75rem] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-[14px] text-xs sm:text-sm font-semibold leading-tight text-center whitespace-normal transition-opacity hover:opacity-90 rush-gloss-btn"
+          className="h-full min-h-[2.75rem] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-[14px] font-semibold transition-opacity hover:opacity-90 rush-gloss-btn min-w-0"
         >
           <Plus className="w-4 h-4 shrink-0" />
-          <span>Create</span>
+          <div className="min-w-0">
+            <AdaptiveFitText text="Create" maxFontSize={13.5} minFontSize={10.5} maxLines={1} allowEllipsis={false} className="font-semibold text-center" />
+          </div>
         </button>
 
         <button
           type="button"
+          data-testid="home-export-btn"
           onClick={() => onNavigate('export')}
-          className="min-h-[2.75rem] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-[14px] text-xs sm:text-sm font-semibold leading-tight text-center whitespace-normal border transition-opacity hover:opacity-85"
+          className="h-full min-h-[2.75rem] inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-[14px] font-semibold border transition-opacity hover:opacity-85 min-w-0"
           style={{
             borderColor: 'var(--rush-border-strong)',
             color: 'var(--rush-on-bg)',
@@ -361,7 +367,9 @@ export function HomeView({
           }}
         >
           <Upload className="w-4 h-4 shrink-0" />
-          <span>Export</span>
+          <div className="min-w-0">
+            <AdaptiveFitText text="Export" maxFontSize={13.5} minFontSize={10.5} maxLines={1} allowEllipsis={false} className="font-semibold text-center" />
+          </div>
         </button>
       </div>
 
@@ -1600,7 +1608,7 @@ export function SettingsView({
               <span className="text-lg font-bold shrink-0">A</span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-stretch">
               {TEXT_SCALE_PRESETS.map((preset) => {
                 const active = Math.abs(safeScale - preset.value) < 0.025;
                 const pct = Math.round(preset.value * 100);
@@ -1610,7 +1618,7 @@ export function SettingsView({
                     type="button"
                     data-testid={`text-scale-preset-${preset.value}`}
                     onClick={() => onSetTextScale(preset.value)}
-                    className="h-full px-3 py-2 rounded-xl border text-center flex flex-col items-center justify-center gap-0.5 transition-colors hover:opacity-90"
+                    className="h-full px-3 py-2 rounded-xl border text-center flex flex-col items-center justify-center gap-0.5 transition-colors hover:opacity-90 min-w-0"
                     style={{
                       borderColor: active ? 'var(--rush-primary)' : 'var(--rush-border)',
                       backgroundColor: active
@@ -1621,9 +1629,14 @@ export function SettingsView({
                         : 'var(--rush-on-surface)',
                     }}
                   >
-                    <span className="text-xs font-semibold leading-snug rush-word-wrap">
-                      {preset.label}
-                    </span>
+                    <AdaptiveFitText
+                      text={preset.label}
+                      maxFontSize={12.5}
+                      minFontSize={10.5}
+                      maxLines={1}
+                      allowEllipsis={false}
+                      className="font-semibold text-center"
+                    />
                     <span className="text-[0.6875rem] tabular-nums opacity-75">{pct}%</span>
                   </button>
                 );

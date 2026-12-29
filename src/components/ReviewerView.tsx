@@ -15,6 +15,7 @@ import {
   remainingSecondsUntil,
 } from '../utils/deckOrganizer';
 import { parseClozeSegments, resolveEffectiveCardType, resolveMcqMetadata } from '../utils/noteCodec';
+import { AdaptiveFitText } from './AdaptiveFitText';
 
 function formatCountdown(totalSec: number): string {
   const s = Math.max(0, Math.floor(totalSec));
@@ -524,7 +525,7 @@ export function ReviewerView({
           Show Answer
         </button>
       ) : mode === 'RECALL' ? (
-        <div className="grid grid-cols-4 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-stretch">
           {(
             [
               { r: 'AGAIN', label: 'Again', sub: '10m', color: '#dc2626' },
@@ -540,20 +541,32 @@ export function ReviewerView({
                 onRateCard(card.id, btn.r);
                 advance();
               }}
-              className="min-h-[54px] rounded-2xl border flex flex-col items-center justify-center transition-opacity hover:opacity-85"
+              className="h-full min-h-[3.375rem] px-2 py-2 rounded-2xl border flex flex-col items-center justify-center transition-opacity hover:opacity-85 min-w-0"
               style={{ borderColor: btn.color, backgroundColor: 'var(--rush-surface)' }}
             >
-              <span className="text-sm font-semibold" style={{ color: btn.color }}>
-                {btn.label}
-              </span>
-              <span className="text-[0.6875rem] tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-                {btn.sub}
-              </span>
+              <AdaptiveFitText
+                text={btn.label}
+                maxFontSize={14}
+                minFontSize={11}
+                maxLines={1}
+                allowEllipsis={false}
+                className="font-semibold text-center"
+                style={{ color: btn.color }}
+              />
+              <AdaptiveFitText
+                text={btn.sub}
+                maxFontSize={11}
+                minFontSize={9.5}
+                maxLines={1}
+                allowEllipsis={false}
+                className="tabular-nums text-center"
+                style={{ color: 'var(--rush-on-muted)' }}
+              />
             </button>
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-3 gap-2 items-stretch">
           {(
             [
               { d: 'EASY', label: 'Easy' },
@@ -568,9 +581,16 @@ export function ReviewerView({
                 onTagCramDifficulty(card.id, btn.d);
                 advance();
               }}
-              className="min-h-[48px] rounded-2xl text-sm font-semibold rush-card hover:opacity-85"
+              className="h-full min-h-[3rem] px-2 py-2 rounded-2xl font-semibold rush-card hover:opacity-85 flex items-center justify-center min-w-0"
             >
-              {btn.label}
+              <AdaptiveFitText
+                text={btn.label}
+                maxFontSize={14}
+                minFontSize={10.5}
+                maxLines={1}
+                allowEllipsis={false}
+                className="font-semibold text-center"
+              />
             </button>
           ))}
         </div>

@@ -113,6 +113,7 @@ import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.RushDialog
 import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushModernCard
+import com.rush.flashcards.ui.components.RushSafeScaledText
 import com.rush.flashcards.ui.components.StudyHeatmap
 import com.rush.flashcards.domain.GuideTargets
 import com.rush.flashcards.ui.guide.guideTarget
@@ -1230,38 +1231,31 @@ private fun StatMetricBox(
             modifier = Modifier.fillMaxSize().padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
         ) {
-            Text(
+            RushSafeScaledText(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    lineBreak = LineBreak.Heading,
-                    hyphens = Hyphens.None
-                ),
+                style = MaterialTheme.typography.labelSmall,
                 maxLines = 2,
-                softWrap = true,
-                overflow = TextOverflow.Clip,
+                minUnscaledSp = 10f,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth()
             )
-            Text(
+            RushSafeScaledText(
                 text = value,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
+                minUnscaledSp = 12f,
                 fontWeight = FontWeight.Bold,
                 color = valueColor,
                 modifier = Modifier.fillMaxWidth()
             )
-            Text(
+            RushSafeScaledText(
                 text = sub,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 10.5.sp,
-                    lineHeight = 13.5.sp,
-                    lineBreak = LineBreak.Paragraph,
-                    hyphens = Hyphens.None
+                    lineHeight = 13.5.sp
                 ),
                 maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
+                minUnscaledSp = 9.5f,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth()
             )

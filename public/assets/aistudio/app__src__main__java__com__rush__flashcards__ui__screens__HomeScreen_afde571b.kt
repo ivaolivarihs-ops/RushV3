@@ -42,6 +42,7 @@ import com.rush.flashcards.ui.components.MainDeckGridTile
 import com.rush.flashcards.ui.components.RushAdaptiveButtonRow
 import com.rush.flashcards.ui.components.RushDialog
 import com.rush.flashcards.ui.components.RushModernCard
+import com.rush.flashcards.ui.components.RushSafeScaledText
 import com.rush.flashcards.ui.components.StudyHeatmap
 import com.rush.flashcards.ui.guide.guideTarget
 import com.rush.flashcards.ui.theme.LocalRushThemeTokens
@@ -185,42 +186,63 @@ fun HomeScreen(
                     Button(
                         onClick = onNavigateImport,
                         shape = actionShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .heightIn(min = 44.dp)
                             .guideTarget(GuideTargets.HOME_IMPORT_BTN)
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Import")
+                        RushSafeScaledText(
+                            text = "Import",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            minUnscaledSp = 11f
+                        )
                     }
                     FilledTonalButton(
                         onClick = onNavigateCreate,
                         shape = actionShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .heightIn(min = 44.dp)
                             .guideTarget(GuideTargets.HOME_CREATE_BTN)
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Create")
+                        RushSafeScaledText(
+                            text = "Create",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            minUnscaledSp = 11f
+                        )
                     }
                     OutlinedButton(
                         onClick = onNavigateExport,
                         shape = actionShape,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.onBackground
                         ),
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .heightIn(min = 44.dp)
                             .guideTarget(GuideTargets.HOME_EXPORT_BTN)
                     ) {
                         Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Export")
+                        RushSafeScaledText(
+                            text = "Export",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            minUnscaledSp = 11f
+                        )
                     }
                 },
                 verticalContent = {

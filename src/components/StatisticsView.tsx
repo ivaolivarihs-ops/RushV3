@@ -42,6 +42,7 @@ import {
   NestedCategoryModalStack,
   formatSubcategoryCount,
 } from './NestedCategoryModalStack';
+import { AdaptiveFitText } from './AdaptiveFitText';
 import { StudyHeatmap } from './StudyHeatmap';
 
 interface StatisticsViewProps {
@@ -151,21 +152,32 @@ function StatMetricBox({
       data-testid={`stat-metric-${slugTestId(label)}`}
       className={`rounded-2xl p-3.5 sm:p-4 rush-card min-h-[6.5rem] h-full flex flex-col justify-between gap-1.5 min-w-0 ${className}`}
     >
-      <div
-        className="text-[0.6875rem] font-semibold uppercase tracking-wide leading-snug rush-word-wrap"
+      <AdaptiveFitText
+        text={label}
+        maxFontSize={11}
+        minFontSize={9.5}
+        maxLines={2}
+        allowEllipsis={false}
+        className="font-semibold uppercase tracking-wide"
         style={{ color: 'var(--rush-on-muted)' }}
-      >
-        {label}
-      </div>
-      <div className={`text-2xl font-bold tabular-nums leading-tight tracking-tight ${accentClass}`}>
-        {value}
-      </div>
-      <div
-        className="text-[0.6875rem] tabular-nums leading-snug break-normal [overflow-wrap:break-word]"
+      />
+      <AdaptiveFitText
+        text={value}
+        maxFontSize={24}
+        minFontSize={16}
+        maxLines={1}
+        allowEllipsis={false}
+        className={`font-bold tabular-nums tracking-tight ${accentClass}`}
+      />
+      <AdaptiveFitText
+        text={detail}
+        maxFontSize={11}
+        minFontSize={9.5}
+        maxLines={3}
+        allowEllipsis={false}
+        className="tabular-nums"
         style={{ color: 'var(--rush-on-muted)' }}
-      >
-        {detail}
-      </div>
+      />
     </div>
   );
 }
