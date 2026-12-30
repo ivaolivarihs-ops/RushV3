@@ -734,7 +734,7 @@ fun ReviewerScreen(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                                 ) {
                                     Surface(
-                                        shape = RoundedCornerShape(if (isMultiSelect) 6.dp else 50),
+                                        shape = if (isMultiSelect) RoundedCornerShape(6.dp) else RoundedCornerShape(50),
                                         color = Color.White,
                                         border = BorderStroke(
                                             width = if (isSelected) 2.dp else 1.dp,
@@ -1534,7 +1534,7 @@ private fun PersistentMcqCramReviewer(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                                 ) {
                                     Surface(
-                                        shape = RoundedCornerShape(if (isMultiSelect) 6.dp else 50),
+                                        shape = if (isMultiSelect) RoundedCornerShape(6.dp) else RoundedCornerShape(50),
                                         color = Color.White,
                                         border = BorderStroke(
                                             width = if (isSelected) 2.dp else 1.dp,
