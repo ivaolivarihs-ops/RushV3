@@ -1139,29 +1139,39 @@ class QuizletImporter(
 
         val pairs = mutableListOf<ImportedCardPair>()
 
-        // 1. Check for blank-line-separated multiline blocks first
+        // 1. Split on blank lines, then classify each block independently so stacked
+        //    single-line Tab / " :: " rows are never collapsed into one giant card.
         val blocks = normalized.split(Regex("\\n[ \\t]*\\n+"))
             .map { it.trim() }
             .filter { it.isNotBlank() }
 
-        val hasStructuredMultilineBlocks = blocks.any { block ->
-            block.contains('\n') && (
-                block.contains("\t") ||
-                    block.contains(" :: ") ||
-                    ANSWER_HEADER_REGEX.containsMatchIn(block) ||
-                    QUESTION_HEADER_REGEX.containsMatchIn(block)
-                )
-        }
-
-        if (hasStructuredMultilineBlocks) {
-            for (block in blocks) {
-                parseManualBlock(block)?.let { pairs.add(it) }
+        for (block in blocks) {
+            if (!block.contains('\n')) {
+                parseSingleManualLine(block)?.let { pairs.add(it) }
+                continue
             }
-        } else {
-            // 2. Single-line backward-compatible parsing (preferring safe unambiguous delimiters first)
-            val lines = normalized.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
-            for (line in lines) {
-                parseSingleManualLine(line)?.let { pairs.add(it) }
+
+            val nonBlankLines = block.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
+            val hasHeaders = ANSWER_HEADER_REGEX.containsMatchIn(block) ||
+                QUESTION_HEADER_REGEX.containsMatchIn(block)
+            val tabLineCount = nonBlankLines.count { it.contains('\t') }
+            val colonLineCount = nonBlankLines.count { it.contains(" :: ") }
+
+            val treatAsSingleBlock = when {
+                hasHeaders -> true
+                tabLineCount >= 2 -> false
+                tabLineCount == 1 -> true
+                colonLineCount >= 2 -> false
+                colonLineCount == 1 -> true
+                else -> false
+            }
+
+            if (treatAsSingleBlock) {
+                parseManualBlock(block)?.let { pairs.add(it) }
+            } else {
+                for (line in nonBlankLines) {
+                    parseSingleManualLine(line)?.let { pairs.add(it) }
+                }
             }
         }
 
