@@ -440,3 +440,17 @@ test('applyCardRevertToQueue restores single card and removes duplicate trailing
   assert.deepEqual(cramRes.queue[1], card2);
 });
 
+test('MCQ choice selection transfer and card-level answer indicator remain independent', () => {
+  // Single-select replaces the previous selection immediately
+  let selected = toggleSelectedChoice([], 'A', false);
+  assert.deepEqual(selected, ['A']);
+  selected = toggleSelectedChoice(selected, 'C', false);
+  assert.deepEqual(selected, ['C']);
+
+  // Card-level answer indicator depends only on reveal/judgment, never on choice selection
+  assert.equal(resolveAnswerIndicatorState(false, null), 'UNREVEALED');
+  assert.equal(resolveAnswerIndicatorState(true, null), 'REVEALED_UNRATED');
+  assert.equal(resolveAnswerIndicatorState(true, 'RIGHT'), 'RIGHT');
+  assert.equal(resolveAnswerIndicatorState(true, 'WRONG'), 'WRONG');
+});
+

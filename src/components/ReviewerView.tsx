@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, CheckCircle2, Clock, RotateCcw, Undo2 } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clock, RotateCcw, Undo2 } from 'lucide-react';
 import type {
   CardEntity,
   CramDifficulty,
@@ -629,7 +629,7 @@ export function ReviewerView({
               <h2 className="text-lg sm:text-xl font-semibold leading-snug">{mcq.question}</h2>
             </div>
 
-            {/* Neutral choice indicators: NO automatic red/green coloring before or after reveal */}
+            {/* Selected choice gets a clean glowing green edge (no checkmarks or ticks); independent from card-level answer indicator */}
             <div className="space-y-2.5">
               {mcq.choices.map((ch) => {
                 const chosen = selectedChoices.includes(ch.label.toUpperCase());
@@ -643,26 +643,24 @@ export function ReviewerView({
                     onClick={() => {
                       setSelectedChoices((prev) => toggleSelectedChoice(prev, ch.label, mcq.isMultiSelect));
                     }}
-                    className="w-full text-left p-4 rounded-2xl border flex items-start gap-3 transition-colors"
-                    style={{
-                      borderColor: chosen ? 'var(--rush-on-surface)' : 'var(--rush-border)',
-                      backgroundColor: chosen ? 'var(--rush-surface-2)' : 'var(--rush-surface)',
-                      boxShadow: chosen ? 'inset 0 0 0 1px var(--rush-on-surface)' : 'none',
-                    }}
+                    className={`w-full text-left p-4 rounded-2xl border flex items-start gap-3 transition-[border-color,box-shadow,background-color] duration-150 ${
+                      chosen ? 'rush-mcq-choice-selected' : 'rush-mcq-choice'
+                    }`}
                   >
-                    {/* Crisp neutral white indicator circle (single) or square (SATA) */}
+                    {/* Clean letter badge (circle for single-select, rounded square for SATA) — never renders checkmarks */}
                     <span
-                      className={`mt-0.5 w-6 h-6 shrink-0 flex items-center justify-center border text-xs font-bold ${
+                      data-testid={`mcq-choice-badge-${ch.label}`}
+                      className={`mt-0.5 w-6 h-6 shrink-0 flex items-center justify-center border text-xs font-bold transition-[border-color,box-shadow] duration-150 ${
                         mcq.isMultiSelect ? 'rounded-md' : 'rounded-full'
                       }`}
                       style={{
                         backgroundColor: '#ffffff',
-                        borderColor: chosen ? '#0f172a' : '#cbd5e1',
+                        borderColor: chosen ? '#22c55e' : '#cbd5e1',
                         color: '#0f172a',
-                        boxShadow: chosen ? '0 0 0 2px rgba(15, 23, 42, 0.18)' : 'none',
+                        boxShadow: chosen ? '0 0 8px rgba(34, 197, 94, 0.32)' : 'none',
                       }}
                     >
-                      {chosen && mcq.isMultiSelect ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : ch.label}
+                      {ch.label}
                     </span>
                     <span className="text-sm leading-snug flex-1 pt-0.5">
                       {mcq.isMultiSelect && <span className="font-semibold mr-1.5">{ch.label}.</span>}
