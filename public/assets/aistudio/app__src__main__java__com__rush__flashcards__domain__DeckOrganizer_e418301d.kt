@@ -160,7 +160,7 @@ object DeckOrganizer {
     }
 
     fun isCardDueForRecall(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
-        return (card.status == CardStatus.NEW && card.dueAt == null) ||
+        return card.status == CardStatus.NEW ||
             (card.dueAt != null && card.dueAt <= nowMs)
     }
 

@@ -1,4 +1,4 @@
-import { computeCardRetrievability } from './analyticsEngine';
+import { computeCardRetrievability, computeScopeMetrics } from './analyticsEngine';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CardEntity, ReviewHistoryEntity } from '../types/rush';
@@ -6,6 +6,7 @@ import {
   buildRecallStudyQueue,
   collectContinuousMinuteCards,
   computeRecallSessionStatus,
+  isCardDueForRecall,
   isMinuteBasedLearningCard,
   nextDueTimestamp,
 } from './deckOrganizer';
@@ -420,4 +421,44 @@ test('buildRecallStudyQueue enforces reviewOrder, daily cap subtraction, learnAh
     mixed.map((c) => c.id),
     ['due-1', 'new-1', 'due-2', 'new-2'],
   );
+});
+
+test('fsrsEnabled: false uses SM-2 fallback intervals matching Android instead of FSRS-6', () => {
+  const rev = createCard({
+    id: 'sm2-card',
+    status: 'REVIEW',
+    difficulty: 5.0,
+    stability: 10.0,
+    intervalDays: 10.0,
+    reviewCount: 4,
+    lastReviewedAt: BASE_TIME,
+  });
+  const sm2Settings = { ...DEFAULT_RECALL_SCHEDULING_SETTINGS, fsrsEnabled: false };
+  const hard = scheduleRecallCard(rev, 'HARD', BASE_TIME + 10 * 86_400_000, sm2Settings);
+  const good = scheduleRecallCard(rev, 'GOOD', BASE_TIME + 10 * 86_400_000, sm2Settings);
+  const easy = scheduleRecallCard(rev, 'EASY', BASE_TIME + 10 * 86_400_000, sm2Settings);
+  assert.equal(hard.intervalDays, 12);
+  assert.equal(good.intervalDays, 25);
+  assert.equal(easy.intervalDays, 32);
+});
+
+test('isCardDueForRecall includes NEW cards even when dueAt is non-null', () => {
+  const importedNew = createCard({ id: 'new-due', status: 'NEW', dueAt: BASE_TIME + 86_400_000 });
+  const futureReview = createCard({ id: 'rev-future', status: 'REVIEW', dueAt: BASE_TIME + 86_400_000 });
+  assert.equal(isCardDueForRecall(importedNew, BASE_TIME), true);
+  assert.equal(isCardDueForRecall(futureReview, BASE_TIME), false);
+});
+
+test('computeScopeMetrics excludes CRAM history while preserving SCHEDULED and legacy undefined rows', () => {
+  const card = createCard({ id: 'stat-card', status: 'REVIEW', reviewCount: 2, correctCount: 2, intervalDays: 3, lastReviewedAt: BASE_TIME });
+  const legacyEntry = createHistoryEntry({ id: 'leg-1', cardId: 'stat-card', rating: 'GOOD' });
+  delete legacyEntry.reviewType;
+  const scheduledEntry = createHistoryEntry({ id: 'sch-1', cardId: 'stat-card', rating: 'GOOD', reviewType: 'SCHEDULED' });
+  const cramAgainEntry = createHistoryEntry({ id: 'cram-1', cardId: 'stat-card', rating: 'AGAIN', reviewType: 'CRAM' });
+  const metrics = computeScopeMetrics({
+    cards: [card],
+    reviewHistory: [legacyEntry, scheduledEntry, cramAgainEntry],
+    nowMs: BASE_TIME,
+  });
+  assert.equal(metrics.accuracyPercent, 100);
 });

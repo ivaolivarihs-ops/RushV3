@@ -254,6 +254,20 @@ function nextRecallStability(
   return round2(Math.max(0.1, s * factor));
 }
 
+function fallbackSm2Interval(currentDays: number, rating: ReviewRating): number {
+  const base = Math.max(1.0, currentDays);
+  switch (rating) {
+    case 'AGAIN':
+      return 1.0;
+    case 'HARD':
+      return base * 1.2;
+    case 'GOOD':
+      return base * 2.5;
+    case 'EASY':
+      return base * 3.2;
+  }
+}
+
 function nextForgetStability(d: number, s: number, r: number, w: readonly number[]): number {
   const sMin = s / Math.exp(w[17] * w[18]);
   const next =
@@ -452,62 +466,68 @@ export function scheduleRecallCard(
     );
   }
 
-  const goodS =
-    isNew || card.stability <= 0
-      ? initStability('GOOD', w)
-      : isLearningOrRelearning
-        ? nextShortTermStability(card.stability, 'GOOD', w)
-        : nextRecallStability(
+  let scheduledDays: number;
+  if (settings.fsrsEnabled) {
+    const goodS =
+      isNew || card.stability <= 0
+        ? initStability('GOOD', w)
+        : isLearningOrRelearning
+          ? nextShortTermStability(card.stability, 'GOOD', w)
+          : nextRecallStability(
+              card.difficulty,
+              card.stability,
+              forgettingCurve(elapsedDays, card.stability, w),
+              'GOOD',
+              w,
+            );
+    const isReviewCard = card.status === 'REVIEW';
+    const prevIntervalInt = Math.max(0, Math.round(card.intervalDays));
+    const fuzzFactor = settings.enableFuzz
+      ? deterministicFuzzFactor(card.id, card.reviewCount)
+      : undefined;
+    const goodBase = nextInterval(goodS, settings, w, isReviewCard, prevIntervalInt, fuzzFactor);
+    if (rating === 'HARD') {
+      scheduledDays = Math.min(
+        nextInterval(newStability, settings, w, isReviewCard, prevIntervalInt, fuzzFactor),
+        goodBase,
+      );
+    } else if (rating === 'GOOD') {
+      if (isLearningOrRelearning) {
+        scheduledDays = goodBase;
+      } else {
+        const hardRaw = nextInterval(
+          nextRecallStability(
             card.difficulty,
             card.stability,
             forgettingCurve(elapsedDays, card.stability, w),
-            'GOOD',
+            'HARD',
             w,
-          );
-  const isReviewCard = card.status === 'REVIEW';
-  const prevIntervalInt = Math.max(0, Math.round(card.intervalDays));
-  const fuzzFactor = settings.enableFuzz
-    ? deterministicFuzzFactor(card.id, card.reviewCount)
-    : undefined;
-  const goodBase = nextInterval(goodS, settings, w, isReviewCard, prevIntervalInt, fuzzFactor);
-
-  let scheduledDays: number;
-  if (rating === 'HARD') {
-    scheduledDays = Math.min(
-      nextInterval(newStability, settings, w, isReviewCard, prevIntervalInt, fuzzFactor),
-      goodBase,
-    );
-  } else if (rating === 'GOOD') {
-    if (isLearningOrRelearning) {
-      scheduledDays = goodBase;
-    } else {
-      const hardRaw = nextInterval(
-        nextRecallStability(
-          card.difficulty,
-          card.stability,
-          forgettingCurve(elapsedDays, card.stability, w),
-          'HARD',
+          ),
+          settings,
           w,
-        ),
+          isReviewCard,
+          prevIntervalInt,
+          fuzzFactor,
+        );
+        const hardClamped = Math.min(hardRaw, goodBase);
+        scheduledDays = Math.min(settings.maxIntervalDays, Math.max(goodBase, hardClamped + 1));
+      }
+    } else {
+      const easyRaw = nextInterval(
+        newStability,
         settings,
         w,
         isReviewCard,
         prevIntervalInt,
         fuzzFactor,
       );
-      const hardClamped = Math.min(hardRaw, goodBase);
-      scheduledDays = Math.min(settings.maxIntervalDays, Math.max(goodBase, hardClamped + 1));
+      scheduledDays = Math.min(settings.maxIntervalDays, Math.max(easyRaw, goodBase + 1));
     }
   } else {
-    const easyRaw = nextInterval(
-      newStability,
-      settings,
-      w,
-      isReviewCard,
-      prevIntervalInt,
-      fuzzFactor,
+    scheduledDays = Math.max(
+      1,
+      Math.min(settings.maxIntervalDays, Math.round(fallbackSm2Interval(card.intervalDays, rating))),
     );
-    scheduledDays = Math.min(settings.maxIntervalDays, Math.max(easyRaw, goodBase + 1));
   }
 
   return buildOutcome(

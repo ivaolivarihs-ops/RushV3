@@ -226,7 +226,7 @@ export function isCardDueForRecall(
   nowMs = Date.now(),
 ): boolean {
   return (
-    (card.status === 'NEW' && card.dueAt === null) ||
+    card.status === 'NEW' ||
     (card.dueAt !== null && card.dueAt <= nowMs)
   );
 }

@@ -445,7 +445,7 @@ object AnalyticsEngine {
         val mostRepeatedMajorDecks = majorSummaries.filter { it.totalActivityCount > 0 }
         val mostRepeatedSubdecks = subdeckSummaries.filter { it.totalActivityCount > 0 }
 
-        val dailyTrends = buildDailyTrends(history, days = 14, today = today, zoneId = zoneId)
+        val dailyTrends = buildDailyTrends(scheduledHistory, days = 14, today = today, zoneId = zoneId)
         val overallTrend = buildPerformanceTrend(scheduledHistory)
 
         val allDecksDistinct = (subdeckSummaries + majorSummaries).distinctBy { it.deck.id }

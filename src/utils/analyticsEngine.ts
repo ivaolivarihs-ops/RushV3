@@ -304,7 +304,7 @@ export function computeScopeMetrics(params: {
 
   // Filter and sort history for these cards chronologically
   const scopedHistory = reviewHistory
-    .filter((h) => !h.deletedAt && cardIdSet.has(h.cardId) && Number.isFinite(h.reviewedAt))
+    .filter((h) => !h.deletedAt && h.reviewType !== 'CRAM' && cardIdSet.has(h.cardId) && Number.isFinite(h.reviewedAt))
     .sort((a, b) => a.reviewedAt - b.reviewedAt);
 
   const historyCountByCard = new Map<string, number>();
@@ -599,7 +599,7 @@ export function buildCollectionAnalyticsReport(
   const activeDecks = collection.decks.filter((d) => !d.deletedAt && !d.isArchived);
   const activeDeckIds = new Set(activeDecks.map((d) => d.id));
   const activeCards = collection.cards.filter((c) => !c.deletedAt && activeDeckIds.has(c.deckId));
-  const activeHistory = collection.reviewHistory.filter((h) => !h.deletedAt);
+  const activeHistory = collection.reviewHistory.filter((h) => !h.deletedAt && h.reviewType !== 'CRAM');
 
   const cardsByDeck = new Map<string, CardEntity[]>();
   for (const c of activeCards) {
