@@ -2255,12 +2255,73 @@ class QuizletImporter(
     }
 
     private fun cleanHtmlText(raw: String): String {
-        val withBreaks = raw
-            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("""</?(?:p|div|li|tr|h[1-6]|blockquote|section|article)\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("""</?(?:td|th)\b[^>]*>""", RegexOption.IGNORE_CASE), "\t")
-            .replace(Regex("""<[^>]+>"""), "")
-        return normalizePreservingLayout(decodeHtmlEntities(withBreaks))
+        if (!raw.contains('<')) {
+            return normalizePreservingLayout(decodeHtmlEntities(raw))
+        }
+        val out = StringBuilder(raw.length)
+        var i = 0
+        val len = raw.length
+        while (i < len) {
+            val lt = raw.indexOf('<', i)
+            if (lt < 0) {
+                out.append(raw, i, len)
+                break
+            }
+            out.append(raw, i, lt)
+            if (lt + 1 >= len) {
+                out.append('<')
+                break
+            }
+
+            // Skip HTML comments <!-- ... -->
+            if (raw.startsWith("<!--", lt)) {
+                val commentEnd = raw.indexOf("-->", lt + 4)
+                i = if (commentEnd >= 0) commentEnd + 3 else len
+                continue
+            }
+
+            val nextCh = raw[lt + 1]
+            // Preserve bare '<' in text like "glucose < 70 mg/dL"
+            if (nextCh != '/' && nextCh != '!' && nextCh != '?' && !nextCh.isLetter()) {
+                out.append('<')
+                i = lt + 1
+                continue
+            }
+
+            val isClosing = nextCh == '/'
+            val nameStart = if (isClosing) lt + 2 else lt + 1
+            if (nameStart >= len || (nextCh != '!' && nextCh != '?' && !raw[nameStart].isLetter())) {
+                out.append('<')
+                i = lt + 1
+                continue
+            }
+
+            var nameEnd = nameStart
+            while (nameEnd < len && (raw[nameEnd].isLetterOrDigit() || raw[nameEnd] == '-' || raw[nameEnd] == ':')) {
+                nameEnd++
+            }
+            val tagName = raw.substring(nameStart, nameEnd).lowercase()
+            val gt = findTagEndRespectingQuotes(raw, nameEnd)
+            if (gt < 0) {
+                out.append(raw, lt, len)
+                break
+            }
+
+            if (!isClosing && (tagName == "script" || tagName == "style")) {
+                val closeMatch = Regex("</$tagName\\s*>", RegexOption.IGNORE_CASE).find(raw, gt + 1)
+                i = if (closeMatch != null) closeMatch.range.last + 1 else len
+                continue
+            }
+
+            when (tagName) {
+                "br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "section", "article" ->
+                    out.append('\n')
+                "td", "th" ->
+                    out.append('\t')
+            }
+            i = gt + 1
+        }
+        return normalizePreservingLayout(decodeHtmlEntities(out.toString()))
     }
 
     private fun decodeHtmlEntities(input: String): String {

@@ -1023,6 +1023,6 @@ class QuizletImporterTest {
         assertEquals(1, multiCards.size)
         assertEquals("Java Map::Entry", multiCards[0].front)
         assertTrue(multiCards[0].back.contains("- Accessed via entrySet()"))
-        assertTrue(multiCards[0].back.contains("Note: use A :: B only for clarity"))
+        assertEquals("use A :: B only for clarity", multiCards[0].notes)
     }
 }
