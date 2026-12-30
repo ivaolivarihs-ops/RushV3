@@ -1736,7 +1736,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                                 action.previousCardState.id to prevState.copy(
                                     selectedChoiceLabel = action.previousSelectedChoiceLabel,
                                     evaluation = restoredEval,
-                                    isRationaleRevealed = true
+                                    isSkipped = action.previousIsSkipped,
+                                    isRationaleRevealed = action.previousIsRationaleRevealed
                                 )
                             )
                         } else {
@@ -1751,6 +1752,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                                 orderedCards = updatedCards,
                                 questionStatesByCardId = nextStates,
                                 session = st.session?.copy(
+                                    status = CramSessionStatus.IN_PROGRESS,
+                                    completedAt = null,
                                     currentIndex = action.cardIndex.coerceIn(0, (updatedCards.size - 1).coerceAtLeast(0)),
                                     evaluatedCount = summary.evaluatedCount,
                                     correctCount = summary.correctCount,
@@ -3420,6 +3423,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markCramQuestionSkipped(sessionId: String, cardId: String, orderIndex: Int) {
         val now = System.currentTimeMillis()
+        val beforeSnapshot = _activeMcqCramSession.value
+        val beforeCard = beforeSnapshot.orderedCards.firstOrNull { it.id == cardId }
+        val beforeQState = beforeSnapshot.questionStatesByCardId[cardId]
+        val shouldRecordSkipUndo = beforeCard != null &&
+            beforeSnapshot.session?.id == sessionId &&
+            beforeQState?.evaluation == null
+
         _activeMcqCramSession.update { state ->
             val currentSession = state.session ?: return@update state
             if (currentSession.id != sessionId) return@update state
@@ -3435,6 +3445,23 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 session = updatedSession,
                 questionStatesByCardId = updatedList.associateBy { it.cardId }
             )
+        }
+        if (shouldRecordSkipUndo && beforeCard != null) {
+            undoRedoManager.record(
+                UndoableAction.CramEvaluationAction(
+                    txId = java.util.UUID.randomUUID().toString(),
+                    sessionId = sessionId,
+                    cardIndex = orderIndex,
+                    previousCardState = beforeCard,
+                    updatedCardState = beforeCard,
+                    previousSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
+                    previousEvaluationName = null,
+                    newEvaluationName = null,
+                    previousIsSkipped = beforeQState?.isSkipped == true,
+                    previousIsRationaleRevealed = beforeQState?.isRationaleRevealed == true
+                )
+            )
+            syncUndoState()
         }
         viewModelScope.launch {
             val persisted = cramWriteMutex.withLock {
@@ -3564,7 +3591,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                         updatedCardState = updatedCardAfterEvidence ?: beforeCard,
                         previousSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
                         previousEvaluationName = beforeQState?.evaluation?.name,
-                        newEvaluationName = evaluation.name
+                        newEvaluationName = evaluation.name,
+                        previousIsSkipped = beforeQState?.isSkipped == true,
+                        previousIsRationaleRevealed = beforeQState?.isRationaleRevealed == true
                     )
                 )
                 syncUndoState()

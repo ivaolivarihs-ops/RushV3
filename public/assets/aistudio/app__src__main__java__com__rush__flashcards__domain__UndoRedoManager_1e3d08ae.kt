@@ -45,6 +45,8 @@ sealed interface UndoableAction {
         val previousSelectedChoiceLabel: String? = null,
         val previousEvaluationName: String? = null,
         val newEvaluationName: String? = null,
+        val previousIsSkipped: Boolean = false,
+        val previousIsRationaleRevealed: Boolean = true,
         val synced: Boolean = false,
         val revertedAt: Long? = null
     ) : UndoableAction {

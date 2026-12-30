@@ -21,7 +21,6 @@ import {
 import {
   applyCardRevertToQueue,
   applyMcqChoiceTap,
-  formatProvenanceLabel,
   recordStudentJudgmentInMetadata,
   resolveAnswerIndicatorState,
 } from '../utils/mcqAdaptive';
@@ -687,23 +686,6 @@ export function ReviewerView({
                   >
                     Answer &amp; Rationale
                   </span>
-                  {(() => {
-                    const provenanceLabel = formatProvenanceLabel(mcq.answerStatus);
-                    if (!provenanceLabel) return null;
-                    return (
-                      <span
-                        data-testid="mcq-provenance-label"
-                        className="text-[11px] font-medium px-2 py-0.5 rounded-md border"
-                        style={{
-                          borderColor: 'var(--rush-border)',
-                          color: 'var(--rush-on-muted)',
-                          backgroundColor: 'var(--rush-surface-2)',
-                        }}
-                      >
-                        {provenanceLabel}
-                      </span>
-                    );
-                  })()}
                 </div>
 
                 {answerText ? (

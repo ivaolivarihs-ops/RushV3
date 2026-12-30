@@ -3736,8 +3736,9 @@ class RushRepository(
                             existingState.copy(
                                 selectedChoiceLabel = action.previousSelectedChoiceLabel,
                                 evaluation = restoredEval,
+                                isSkipped = action.previousIsSkipped,
                                 evaluatedAt = if (restoredEval != null) existingState.evaluatedAt ?: now else null,
-                                isRationaleRevealed = true,
+                                isRationaleRevealed = action.previousIsRationaleRevealed,
                                 updatedAt = now
                             )
                         )
@@ -3745,8 +3746,12 @@ class RushRepository(
                         if (session != null) {
                             val states = cramSessionDao.getQuestionStatesForSessionOnce(action.sessionId)
                             val summary = CramSessionEngine.computeScoreSummary(session.totalQuestions, states)
+                            val maxIdx = (session.totalQuestions - 1).coerceAtLeast(0)
                             cramSessionDao.upsertSession(
                                 session.copy(
+                                    status = CramSessionStatus.IN_PROGRESS,
+                                    completedAt = null,
+                                    currentIndex = action.cardIndex.coerceIn(0, maxIdx),
                                     evaluatedCount = summary.evaluatedCount,
                                     correctCount = summary.correctCount,
                                     wrongCount = summary.wrongCount,
@@ -3862,8 +3867,9 @@ class RushRepository(
                         cramSessionDao.upsertQuestionState(
                             existingState.copy(
                                 evaluation = nextEval,
+                                isSkipped = nextEval == null,
                                 evaluatedAt = if (nextEval != null) now else null,
-                                isRationaleRevealed = true,
+                                isRationaleRevealed = if (nextEval != null) true else action.previousIsRationaleRevealed,
                                 updatedAt = now
                             )
                         )

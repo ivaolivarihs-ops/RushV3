@@ -297,17 +297,6 @@ fun RushAppShell(vm: RushViewModel) {
         currentRoute == RushRoutes.REVIEW_MAIN_DECK ||
         currentRoute == RushRoutes.REVIEW_CRAM
     val isOnCategoriesRoute = currentRoute == RushRoutes.CATEGORIES
-    var reviewerPreviousOwner by remember { mutableStateOf<String?>(null) }
-    var reviewerCanGoPrevious by remember { mutableStateOf(false) }
-    var reviewerGoPreviousAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-
-    LaunchedEffect(isOnReviewerRoute) {
-        if (!isOnReviewerRoute) {
-            reviewerPreviousOwner = null
-            reviewerCanGoPrevious = false
-            reviewerGoPreviousAction = null
-        }
-    }
 
     LaunchedEffect(isMoveModeActive, currentRoute, currentRouteDeckId) {
         if (!isMoveModeActive) {
@@ -532,13 +521,13 @@ fun RushAppShell(vm: RushViewModel) {
                                         }
                                     )
                                 }
-                            }
-                            IconButton(
-                                onClick = vm::redo,
-                                enabled = canRedo,
-                                modifier = Modifier.guideTarget(GuideTargets.TOP_REDO)
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
+                                IconButton(
+                                    onClick = vm::redo,
+                                    enabled = canRedo,
+                                    modifier = Modifier.guideTarget(GuideTargets.TOP_REDO)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
+                                }
                             }
                             IconButton(
                                 onClick = { navController.navigate(RushRoutes.SEARCH) },
@@ -1256,18 +1245,6 @@ fun RushAppShell(vm: RushViewModel) {
                             canRevertLastReview = canRevertReview,
                             onRevertLastReview = vm::revertLastReview,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
-                            onRegisterPreviousActionWithOwner = { owner, canPrev, action ->
-                                reviewerPreviousOwner = owner
-                                reviewerCanGoPrevious = canPrev
-                                reviewerGoPreviousAction = action
-                            },
-                            onClearPreviousActionWithOwner = { owner ->
-                                if (reviewerPreviousOwner == owner) {
-                                    reviewerPreviousOwner = null
-                                    reviewerCanGoPrevious = false
-                                    reviewerGoPreviousAction = null
-                                }
-                            },
                             onFinish = { navController.popBackStack() }
                         )
                     }
@@ -1332,18 +1309,6 @@ fun RushAppShell(vm: RushViewModel) {
                             canRevertLastReview = canRevertReview,
                             onRevertLastReview = vm::revertLastReview,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
-                            onRegisterPreviousActionWithOwner = { owner, canPrev, action ->
-                                reviewerPreviousOwner = owner
-                                reviewerCanGoPrevious = canPrev
-                                reviewerGoPreviousAction = action
-                            },
-                            onClearPreviousActionWithOwner = { owner ->
-                                if (reviewerPreviousOwner == owner) {
-                                    reviewerPreviousOwner = null
-                                    reviewerCanGoPrevious = false
-                                    reviewerGoPreviousAction = null
-                                }
-                            },
                             onFinish = { navController.popBackStack() }
                         )
                     }
@@ -1430,18 +1395,6 @@ fun RushAppShell(vm: RushViewModel) {
                             },
                             onRestartCramSession = {
                                 vm.loadCramSession(deckId, filterSet, cardFilter, resetExisting = true)
-                            },
-                            onRegisterPreviousActionWithOwner = { owner, canPrev, action ->
-                                reviewerPreviousOwner = owner
-                                reviewerCanGoPrevious = canPrev
-                                reviewerGoPreviousAction = action
-                            },
-                            onClearPreviousActionWithOwner = { owner ->
-                                if (reviewerPreviousOwner == owner) {
-                                    reviewerPreviousOwner = null
-                                    reviewerCanGoPrevious = false
-                                    reviewerGoPreviousAction = null
-                                }
                             },
                             canRevertLastReview = canRevertReview,
                             onRevertLastReview = vm::revertLastReview,

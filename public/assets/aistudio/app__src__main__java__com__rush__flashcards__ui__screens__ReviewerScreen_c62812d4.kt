@@ -42,7 +42,6 @@ import com.rush.flashcards.data.local.entity.CramSessionEntity
 import com.rush.flashcards.data.local.entity.CramSessionStatus
 import com.rush.flashcards.data.local.entity.ReviewRating
 import com.rush.flashcards.data.local.entity.StudyMode
-import com.rush.flashcards.domain.AnswerProvenance
 import com.rush.flashcards.domain.CardTypeDetector
 import com.rush.flashcards.domain.ClozeParser
 import com.rush.flashcards.domain.CramScoreSummary
@@ -373,13 +372,63 @@ fun ReviewerScreen(
         }
 
         Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-            TextButton(
-                onClick = onFinish,
-                modifier = Modifier.align(Alignment.TopStart)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                Spacer(Modifier.width(4.dp))
-                Text("BACK", fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = onFinish) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    Spacer(Modifier.width(4.dp))
+                    Text("BACK", fontWeight = FontWeight.SemiBold)
+                }
+                if (onRevertLastReview != null && canRevertLastReview) {
+                    TextButton(
+                        onClick = {
+                            onRevertLastReview { action ->
+                                if (action is UndoableAction.ReviewAction && activeQueue.isNotEmpty()) {
+                                    val restoredIdx = action.cardIndex.coerceIn(0, (activeQueue.size - 1).coerceAtLeast(0))
+                                    val updated = activeQueue.toMutableList()
+                                    val existingAt = updated.indexOfFirst { it.card.id == action.previousCardState.id }
+                                    if (existingAt >= 0) {
+                                        updated[existingAt] = updated[existingAt].copy(card = action.previousCardState)
+                                    }
+                                    activeQueue = updated
+                                    navController.syncQueueSize(updated.size)
+                                    navController.restoreTo(restoredIdx)
+                                    index = restoredIdx
+                                    val pKey = "${updated[restoredIdx].promptKey}#$restoredIdx"
+                                    val restoredEval = action.previousJudgment?.let {
+                                        runCatching { CramEvaluation.valueOf(it) }.getOrNull()
+                                    }
+                                    latestHistoryIdByPrompt.remove(pKey)
+                                    promptStates[pKey] = RecallPromptState(
+                                        showAnswer = true,
+                                        selectedChoiceLabel = action.previousSelectedChoiceLabel,
+                                        recordedRating = null,
+                                        originalCardSnapshot = action.previousCardState,
+                                        historyEntryId = null,
+                                        studentJudgment = restoredEval,
+                                        preJudgmentCardSnapshot = null
+                                    )
+                                }
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Undo,
+                            contentDescription = "Revert last review",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Revert",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
             Column(
                 verticalArrangement = Arrangement.Center,
@@ -663,9 +712,6 @@ fun ReviewerScreen(
                     val selectedLabels = remember(selectedChoiceLabel) {
                         McqAdaptiveEngine.decodeSelectedLabels(selectedChoiceLabel)
                     }
-                    val provenanceStatus = remember(mcqMetadata, isMultiSelect) {
-                        mcqMetadata.answerStatus ?: McqAdaptiveEngine.resolveAnswerProvenance(mcqMetadata, isMultiSelect)
-                    }
 
                     if (isMultiSelect) {
                         Surface(
@@ -801,14 +847,6 @@ fun ReviewerScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
-                                            val provenanceLabel = McqAdaptiveEngine.formatProvenanceLabel(provenanceStatus)
-                                            if (provenanceLabel.isNotBlank()) {
-                                                Text(
-                                                    text = provenanceLabel,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
                                         }
                                         if (answerText.isNotBlank()) {
                                             FormattedCardText(
@@ -1256,6 +1294,19 @@ private fun PersistentMcqCramReviewer(
             onChangeEvaluation = { cardId, orderIdx, eval ->
                 onEvaluateQuestion(session.id, cardId, orderIdx, eval)
             },
+            canRevertLastReview = canRevertLastReview && onRevertLastReview != null,
+            onRevertLastReview = if (onRevertLastReview != null) {
+                {
+                    onRevertLastReview { action ->
+                        if (action is UndoableAction.CramEvaluationAction && action.sessionId == session.id) {
+                            val restoredIdx = action.cardIndex.coerceIn(0, (orderedCards.size - 1).coerceAtLeast(0))
+                            navController.restoreTo(restoredIdx)
+                            localIndex = restoredIdx
+                            pendingTargetIndex = restoredIdx
+                        }
+                    }
+                }
+            } else null,
             onRestart = onRestartSession,
             onBackToDeck = onFinish
         )
@@ -1432,9 +1483,6 @@ private fun PersistentMcqCramReviewer(
                     val selectedLabels = remember(selectedChoiceLabel) {
                         McqAdaptiveEngine.decodeSelectedLabels(selectedChoiceLabel)
                     }
-                    val provenanceStatus = remember(mcqMetadata, isMultiSelect) {
-                        mcqMetadata.answerStatus ?: McqAdaptiveEngine.resolveAnswerProvenance(mcqMetadata, isMultiSelect)
-                    }
                     if (isMultiSelect) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -1564,14 +1612,6 @@ private fun PersistentMcqCramReviewer(
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
-                                            val provenanceLabel = McqAdaptiveEngine.formatProvenanceLabel(provenanceStatus)
-                                            if (provenanceLabel.isNotBlank()) {
-                                                Text(
-                                                    text = provenanceLabel,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
                                         }
                                         if (answerText.isNotBlank()) {
                                             FormattedCardText(
@@ -1794,6 +1834,8 @@ private fun CramResultsScreen(
     orderedCards: List<CardEntity>,
     questionStatesByCardId: Map<String, CramQuestionStateEntity>,
     onChangeEvaluation: (cardId: String, orderIndex: Int, evaluation: CramEvaluation) -> Unit,
+    canRevertLastReview: Boolean = false,
+    onRevertLastReview: (() -> Unit)? = null,
     onRestart: () -> Unit,
     onBackToDeck: () -> Unit
 ) {
@@ -1816,9 +1858,32 @@ private fun CramResultsScreen(
                 Spacer(Modifier.width(4.dp))
                 Text("BACK TO DECK", fontWeight = FontWeight.Bold)
             }
-            if (isReviewingAnswers) {
-                TextButton(onClick = { isReviewingAnswers = false }) {
-                    Text("Summary", fontWeight = FontWeight.SemiBold)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (onRevertLastReview != null && canRevertLastReview) {
+                    TextButton(
+                        onClick = onRevertLastReview,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Undo,
+                            contentDescription = "Revert last review",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Revert",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                if (isReviewingAnswers) {
+                    TextButton(onClick = { isReviewingAnswers = false }) {
+                        Text("Summary", fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -2245,7 +2310,8 @@ internal fun buildMcqBackRevealSections(
     }
 
     val rationale = mcq.rationale?.trim().orEmpty()
-    if (rationale.isNotBlank() && seenNormalized.add(norm(rationale))) {
+    val normRationale = norm(rationale)
+    if (rationale.isNotBlank() && normRationale != normCorrectDisplay && seenNormalized.add(normRationale)) {
         sections += "Rationale" to rationale
     }
 
