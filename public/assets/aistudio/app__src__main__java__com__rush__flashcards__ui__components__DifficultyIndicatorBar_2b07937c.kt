@@ -68,6 +68,7 @@ fun RecallColorIndicatorBox(
     modifier: Modifier = Modifier,
     overrideState: AnswerIndicatorState? = null
 ) {
+    val tokens = LocalRushThemeTokens.current
     val targetColor = when (overrideState) {
         AnswerIndicatorState.UNREVEALED, AnswerIndicatorState.RIGHT -> CramColors.Easy
         AnswerIndicatorState.REVEALED_UNRATED -> Color.White
@@ -75,13 +76,15 @@ fun RecallColorIndicatorBox(
         null -> CramColors.colorFor(difficulty)
     }
     val animatedColor by animateColorAsState(targetValue = targetColor, label = "difficultyColor")
+    // Immediate frame-0 update for reviewer states (green -> white -> green/red).
+    val displayColor = if (overrideState != null) targetColor else animatedColor
     val isWhiteState = if (overrideState != null) {
         overrideState == AnswerIndicatorState.REVEALED_UNRATED
     } else {
         difficulty == CramDifficulty.NONE
     }
     val borderColor = if (isWhiteState) {
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+        if (tokens.isDark) Color.White.copy(alpha = 0.85f) else Color(0xFF94A3B8)
     } else {
         targetColor.copy(alpha = 0.85f)
     }
@@ -91,7 +94,7 @@ fun RecallColorIndicatorBox(
             .fillMaxWidth()
             .height(12.dp)
             .clip(shape)
-            .background(animatedColor)
+            .background(displayColor)
             .border(BorderStroke(1.dp, borderColor), shape)
     )
 }

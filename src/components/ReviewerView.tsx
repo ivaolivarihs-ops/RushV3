@@ -544,7 +544,7 @@ export function ReviewerView({
         ? '#c43e43'
         : '#ffffff';
   const indicatorBorder =
-    indicatorState === 'REVEALED_UNRATED' ? '#cbd5e1' : indicatorBg;
+    indicatorState === 'REVEALED_UNRATED' ? '#94a3b8' : indicatorBg;
 
   return (
     <div className="px-4 sm:px-6 py-5 max-w-3xl mx-auto space-y-5 pb-24">
@@ -604,7 +604,7 @@ export function ReviewerView({
           data-testid="answer-indicator"
           data-state={indicatorState}
           aria-label={`Answer state: ${indicatorState.toLowerCase().replace('_', ' ')}`}
-          className="h-3 w-full rounded-md border transition-colors duration-200"
+          className="h-3 w-full rounded-md border"
           style={{
             backgroundColor: indicatorBg,
             borderColor: indicatorBorder,
