@@ -268,6 +268,11 @@ object CardTypeDetector {
         return encodeMetadata(meta, manualOverride) ?: json.encodeToString(normalizeMcqCanonical(meta))
     }
 
+    private fun jsonStringOrNull(obj: JsonObject, key: String): String? {
+        val prim = obj[key] as? kotlinx.serialization.json.JsonPrimitive ?: return null
+        return if (prim.isString) prim.content.trim().takeIf { it.isNotEmpty() } else null
+    }
+
     /**
      * Canonicalizes `correctAnswer` and `correctLabel` in raw `typeMetadataJson` while
      * preserving all unknown JSON keys and never guessing missing answer keys.
@@ -278,8 +283,8 @@ object CardTypeDetector {
             val el = json.parseToJsonElement(rawJson)
             val obj = el as? JsonObject ?: return@runCatching rawJson
             val mcqEl = obj["mcq"] as? JsonObject ?: return@runCatching rawJson
-            val rawAnswer = mcqEl["correctAnswer"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
-            val rawLabel = mcqEl["correctLabel"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+            val rawAnswer = jsonStringOrNull(mcqEl, "correctAnswer")
+            val rawLabel = jsonStringOrNull(mcqEl, "correctLabel")
             val canonical = (rawAnswer ?: rawLabel)?.uppercase()
             val updatedMcq = LinkedHashMap(mcqEl)
             if (!updatedMcq.containsKey("question")) {
@@ -309,11 +314,11 @@ object CardTypeDetector {
             val updatedMcq = LinkedHashMap(mcqEl)
             updatedMcq.remove("studentEvidence")
             // Reset answerStatus derived solely from student evidence back to neutral provenance
-            val currentStatus = updatedMcq["answerStatus"]?.jsonPrimitive?.content
+            val currentStatus = jsonStringOrNull(updatedMcq.let { JsonObject(it) }, "answerStatus")
             if (currentStatus == AnswerProvenance.STUDENT_EVIDENCE.name || currentStatus == AnswerProvenance.CONFLICTING.name) {
-                val hasKey = updatedMcq["correctAnswer"]?.jsonPrimitive?.content?.isNotBlank() == true ||
-                    updatedMcq["correctLabel"]?.jsonPrimitive?.content?.isNotBlank() == true ||
-                    updatedMcq["importedCorrectAnswer"]?.jsonPrimitive?.content?.isNotBlank() == true
+                val hasKey = jsonStringOrNull(mcqEl, "correctAnswer") != null ||
+                    jsonStringOrNull(mcqEl, "correctLabel") != null ||
+                    jsonStringOrNull(mcqEl, "importedCorrectAnswer") != null
                 updatedMcq["answerStatus"] = kotlinx.serialization.json.JsonPrimitive(
                     if (hasKey) AnswerProvenance.IMPORTED_KEY.name else AnswerProvenance.UNRESOLVED.name
                 )

@@ -316,7 +316,7 @@ class ApkjBackupManagerTest {
                     status = CardStatus.REVIEW,
                     difficulty = 8.1,
                     stability = 14.0,
-                    cramDifficulty = CramDifficulty.HARD,
+                    cramDifficulty = CramDifficulty.DIFFICULT,
                     cramReviewCount = 3,
                     lastCramStudiedAt = 1_700_000_500L
                 )
@@ -326,7 +326,7 @@ class ApkjBackupManagerTest {
                 AppSettingsEntity(PortableSettingsPolicy.KEY_DIAGNOSTIC_LAST_COMPLETED_AT, "1700000000000"),
                 AppSettingsEntity("theme_mode", "dark")
             ),
-            activityLogs = listOf(ActivityLogEntity(id = "a1", type = ActivityType.STUDY_SESSION, itemName = "Neuro")),
+            activityLogs = listOf(ActivityLogEntity(id = "a1", type = ActivityType.DECK_CREATED, itemName = "Neuro")),
             cramSessions = listOf(CramSessionEntity(id = "cs1", deckId = "d1")),
             cramQuestionStates = listOf(CramQuestionStateEntity(id = "cqs1", sessionId = "cs1", cardId = "c1", orderIndex = 0))
         )

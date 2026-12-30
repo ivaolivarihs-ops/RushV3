@@ -719,7 +719,7 @@ class RushRepository(
             loadStoredCategorizationMetadataPaged()
         }
         val remappedIncoming = HierarchyCategorizer.remapForImport(
-            metadata = incoming,
+            incoming = incoming,
             categoryIdRemap = categoryIdRemap,
             deckIdRemap = deckIdRemap
         )
@@ -1971,7 +1971,8 @@ class RushRepository(
                 val remappedResults = payload.diagnosticQuestionResults.map { res ->
                     res.copy(
                         cardId = cardIdRemap[res.cardId] ?: res.cardId,
-                        deckId = res.deckId?.let { deckIdRemap[it] ?: it }
+                        sourceDeckId = deckIdRemap[res.sourceDeckId] ?: res.sourceDeckId,
+                        categoryIdSnapshot = res.categoryIdSnapshot?.let { categoryIdRemap[it] ?: it }
                     )
                 }
                 mergeDiagnosticBackupInTransaction(
