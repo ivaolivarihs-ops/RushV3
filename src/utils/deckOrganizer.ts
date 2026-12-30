@@ -390,20 +390,58 @@ export function collectNewlyDueMinuteCards<T extends CardEntity>(
  * Day-based and week-based cards (`REVIEW` or `intervalDays >= 1.0` with `dueAt > nowMs`)
  * are strictly excluded until their actual scheduled due timestamp.
  */
+export interface RecallQueueOptions {
+  reviewOrder?: 'DUE_FIRST' | 'NEW_FIRST' | 'MIXED';
+  newCardsPerDay?: number;
+  maxReviewsPerDay?: number;
+  learnAheadMinutes?: number;
+  alreadyNewToday?: number;
+  alreadyReviewsToday?: number;
+}
+
 export function buildRecallStudyQueue<T extends CardEntity>(
   cards: readonly T[],
   nowMs = Date.now(),
+  options?: RecallQueueOptions,
 ): T[] {
+  const learnAheadCutoff =
+    options?.learnAheadMinutes !== undefined
+      ? nowMs + Math.max(0, options.learnAheadMinutes) * 60_000
+      : Number.POSITIVE_INFINITY;
   const due = cards
-    .filter((c) => c.dueAt !== null && c.dueAt <= nowMs)
+    .filter((c) => c.status !== 'NEW' && c.dueAt !== null && c.dueAt <= nowMs)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
   const minuteLearning = cards
-    .filter((c) => isPendingMinuteLearningCard(c, nowMs))
+    .filter((c) => isPendingMinuteLearningCard(c, nowMs) && (c.dueAt ?? Number.POSITIVE_INFINITY) <= learnAheadCutoff)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
-  const fresh = cards.filter((c) => c.status === 'NEW' && c.dueAt === null);
+  const freshAll = cards.filter((c) => c.status === 'NEW');
+
+  const cappedDue =
+    options?.maxReviewsPerDay !== undefined
+      ? due.slice(0, Math.max(0, options.maxReviewsPerDay - (options.alreadyReviewsToday ?? 0)))
+      : due;
+  const cappedNew =
+    options?.newCardsPerDay !== undefined
+      ? freshAll.slice(0, Math.max(0, options.newCardsPerDay - (options.alreadyNewToday ?? 0)))
+      : freshAll;
+
+  let ordered: T[];
+  if (options?.reviewOrder === 'NEW_FIRST') {
+    ordered = [...cappedNew, ...minuteLearning, ...cappedDue];
+  } else if (options?.reviewOrder === 'MIXED') {
+    ordered = [...minuteLearning];
+    const maxLen = Math.max(cappedDue.length, cappedNew.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (i < cappedDue.length) ordered.push(cappedDue[i]);
+      if (i < cappedNew.length) ordered.push(cappedNew[i]);
+    }
+  } else {
+    ordered = [...cappedDue, ...minuteLearning, ...cappedNew];
+  }
+
   const seen = new Set<string>();
   const result: T[] = [];
-  for (const card of [...due, ...minuteLearning, ...fresh]) {
+  for (const card of ordered) {
     if (!seen.has(card.id)) {
       seen.add(card.id);
       result.push(card);

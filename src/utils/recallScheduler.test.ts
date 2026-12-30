@@ -1,7 +1,7 @@
 import { computeCardRetrievability } from './analyticsEngine';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CardEntity } from '../types/rush';
+import type { CardEntity, ReviewHistoryEntity } from '../types/rush';
 import {
   buildRecallStudyQueue,
   collectContinuousMinuteCards,
@@ -14,7 +14,9 @@ import {
   formatSchedulingInterval,
   applyFuzz,
   forgettingCurve,
+  computeTodayScheduledStudyCounts,
   previewRecallCardRatings,
+  sanitizeRecallSchedulingSettings,
   scheduleRecallCard,
 } from './recallScheduler';
 
@@ -298,4 +300,124 @@ test('desiredRetention widens to [0.70, 0.99] and HARD step 0 averages first two
   });
   const grown = scheduleRecallCard(importedNoLast, 'GOOD', BASE_TIME);
   assert.ok(grown.updatedCard.stability > 10.0, `expected stability > 10, got ${grown.updatedCard.stability}`);
+});
+
+function createHistoryEntry(overrides: Partial<ReviewHistoryEntity> = {}): ReviewHistoryEntity {
+  return {
+    id: overrides.id ?? 'hist-1',
+    cardId: overrides.cardId ?? 'card-1',
+    deckId: overrides.deckId ?? 'deck-1',
+    rating: overrides.rating ?? 'GOOD',
+    previousIntervalDays: overrides.previousIntervalDays ?? 0,
+    newIntervalDays: overrides.newIntervalDays ?? 1,
+    dueAt: overrides.dueAt ?? BASE_TIME + 86_400_000,
+    difficultyAfter: overrides.difficultyAfter ?? 5.0,
+    stabilityAfter: overrides.stabilityAfter ?? 2.31,
+    reviewedAt: overrides.reviewedAt ?? BASE_TIME,
+    sessionId: overrides.sessionId ?? 'sess-1',
+    durationMs: overrides.durationMs ?? 1200,
+    deletedAt: overrides.deletedAt ?? null,
+    reviewType: overrides.reviewType ?? 'SCHEDULED',
+    schedulerVersion: overrides.schedulerVersion ?? 'FSRS-6',
+    parameterSetId: overrides.parameterSetId ?? 'fsrs6_default_v1',
+  };
+}
+
+test('sanitizeRecallSchedulingSettings clamps values and falls back to defaults', () => {
+  const sanitized = sanitizeRecallSchedulingSettings({
+    fsrsEnabled: false,
+    desiredRetention: 0.4,
+    learningStepsMinutes: [0, -5, 2000],
+    relearningStepsMinutes: [],
+    maxIntervalDays: 0,
+    enableFuzz: true,
+    reviewOrder: 'INVALID' as never,
+    newCardsPerDay: -10,
+    maxReviewsPerDay: 99_999,
+    learnAheadMinutes: 500,
+  });
+  assert.equal(sanitized.fsrsEnabled, false);
+  assert.equal(sanitized.desiredRetention, 0.7);
+  assert.deepEqual(sanitized.learningStepsMinutes, [1, 1, 1440]);
+  assert.deepEqual(sanitized.relearningStepsMinutes, [10]);
+  assert.equal(sanitized.maxIntervalDays, 1);
+  assert.equal(sanitized.enableFuzz, true);
+  assert.equal(sanitized.reviewOrder, 'DUE_FIRST');
+  assert.equal(sanitized.newCardsPerDay, 0);
+  assert.equal(sanitized.maxReviewsPerDay, 9999);
+  assert.equal(sanitized.learnAheadMinutes, 120);
+
+  const defaults = sanitizeRecallSchedulingSettings(undefined);
+  assert.deepEqual(defaults, DEFAULT_RECALL_SCHEDULING_SETTINGS);
+});
+
+test('computeTodayScheduledStudyCounts separates new vs returning cards and ignores CRAM/deleted', () => {
+  const dayStart = new Date(BASE_TIME);
+  dayStart.setHours(0, 0, 0, 0);
+  const todayMorning = dayStart.getTime() + 9 * 3_600_000;
+  const yesterday = dayStart.getTime() - 12 * 3_600_000;
+
+  const history: ReviewHistoryEntity[] = [
+    // New card reviewed twice today -> counts once as newDoneToday
+    createHistoryEntry({ id: 'h1', cardId: 'new-1', deckId: 'deck-a', reviewedAt: todayMorning }),
+    createHistoryEntry({ id: 'h2', cardId: 'new-1', deckId: 'deck-a', reviewedAt: todayMorning + 60_000 }),
+    // Returning card reviewed yesterday and today -> counts once as reviewsDoneToday
+    createHistoryEntry({ id: 'h3', cardId: 'ret-1', deckId: 'deck-a', reviewedAt: yesterday }),
+    createHistoryEntry({ id: 'h4', cardId: 'ret-1', deckId: 'deck-a', reviewedAt: todayMorning }),
+    // CRAM and deleted and out-of-scope entries -> ignored
+    createHistoryEntry({ id: 'h5', cardId: 'cram-1', deckId: 'deck-a', reviewedAt: todayMorning, reviewType: 'CRAM' }),
+    createHistoryEntry({ id: 'h6', cardId: 'del-1', deckId: 'deck-a', reviewedAt: todayMorning, deletedAt: todayMorning + 1000 }),
+    createHistoryEntry({ id: 'h7', cardId: 'other-1', deckId: 'deck-b', reviewedAt: todayMorning }),
+  ];
+
+  const counts = computeTodayScheduledStudyCounts(history, new Set(['deck-a']), todayMorning + 3_600_000);
+  assert.deepEqual(counts, { newDoneToday: 1, reviewsDoneToday: 1 });
+});
+
+test('buildRecallStudyQueue enforces reviewOrder, daily cap subtraction, learnAheadMinutes, and NEW cards with dueAt', () => {
+  const due1 = createCard({ id: 'due-1', status: 'REVIEW', dueAt: BASE_TIME - 10_000, reviewCount: 2, intervalDays: 3 });
+  const due2 = createCard({ id: 'due-2', status: 'REVIEW', dueAt: BASE_TIME - 5_000, reviewCount: 2, intervalDays: 3 });
+  const learnNear = createCard({ id: 'learn-near', status: 'LEARNING', dueAt: BASE_TIME + 5 * 60_000, intervalDays: 5 / 1440, reviewCount: 1 });
+  const learnFar = createCard({ id: 'learn-far', status: 'LEARNING', dueAt: BASE_TIME + 45 * 60_000, intervalDays: 45 / 1440, reviewCount: 1 });
+  const new1 = createCard({ id: 'new-1', status: 'NEW', dueAt: BASE_TIME + 86_400_000, reviewCount: 0 });
+  const new2 = createCard({ id: 'new-2', status: 'NEW', dueAt: null, reviewCount: 0 });
+
+  const pool = [due1, due2, learnNear, learnFar, new1, new2];
+
+  const dueFirst = buildRecallStudyQueue(pool, BASE_TIME, {
+    reviewOrder: 'DUE_FIRST',
+    newCardsPerDay: 2,
+    maxReviewsPerDay: 2,
+    learnAheadMinutes: 20,
+    alreadyNewToday: 1,
+    alreadyReviewsToday: 1,
+  });
+  assert.deepEqual(
+    dueFirst.map((c) => c.id),
+    ['due-1', 'learn-near', 'new-1'],
+  );
+
+  const newFirst = buildRecallStudyQueue(pool, BASE_TIME, {
+    reviewOrder: 'NEW_FIRST',
+    newCardsPerDay: 2,
+    maxReviewsPerDay: 2,
+    learnAheadMinutes: 20,
+  });
+  assert.deepEqual(
+    newFirst.map((c) => c.id),
+    ['new-1', 'new-2', 'learn-near', 'due-1', 'due-2'],
+  );
+
+  const mixed = buildRecallStudyQueue(pool, BASE_TIME, {
+    reviewOrder: 'MIXED',
+    newCardsPerDay: 2,
+    maxReviewsPerDay: 2,
+    learnAheadMinutes: 0,
+  });
+  assert.equal(mixed.some((c) => c.id === 'learn-near'), false);
+  assert.equal(mixed.some((c) => c.id === 'learn-far'), false);
+  assert.deepEqual(
+    mixed.map((c) => c.id),
+    ['due-1', 'new-1', 'due-2', 'new-2'],
+  );
 });

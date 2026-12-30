@@ -1248,6 +1248,7 @@ fun RushAppShell(vm: RushViewModel) {
                             onResetTimerDuration = vm::resetTimerDuration,
                             onRecordReview = vm::recordReview,
                             schedulingSettingsKey = schedulingSettings,
+                            learnAheadMinutes = schedulingSettings.learnAheadMinutes,
                             onRecordOrReplaceReview = vm::recordOrReplaceReview,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onRegisterPreviousActionWithOwner = { owner, canPrev, action ->
@@ -1317,6 +1318,7 @@ fun RushAppShell(vm: RushViewModel) {
                             onResetTimerDuration = vm::resetTimerDuration,
                             onRecordReview = vm::recordReview,
                             schedulingSettingsKey = schedulingSettings,
+                            learnAheadMinutes = schedulingSettings.learnAheadMinutes,
                             onRecordOrReplaceReview = vm::recordOrReplaceReview,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onRegisterPreviousActionWithOwner = { owner, canPrev, action ->

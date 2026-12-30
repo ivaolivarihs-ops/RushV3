@@ -11,6 +11,7 @@ import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.data.local.entity.ReviewRating
+import com.rush.flashcards.data.local.entity.ReviewType
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -380,9 +381,10 @@ object AnalyticsEngine {
             existing = categorizationMetadata,
             now = nowMs
         )
+        val scheduledHistory = history.filter { it.reviewType == ReviewType.SCHEDULED }
         val cardsByDeck = cards.groupBy { it.deckId }
-        val historyByDeck = history.groupBy { it.deckId }
-        val historyByCard = history.groupBy { it.cardId }
+        val historyByDeck = scheduledHistory.groupBy { it.deckId }
+        val historyByCard = scheduledHistory.groupBy { it.cardId }
         val parentIdsWithChildren = decks.mapNotNull { it.parentDeckId }.toSet()
 
         fun attachHierarchy(summary: DeckAnalyticsSummary): DeckAnalyticsSummary {
@@ -444,7 +446,7 @@ object AnalyticsEngine {
         val mostRepeatedSubdecks = subdeckSummaries.filter { it.totalActivityCount > 0 }
 
         val dailyTrends = buildDailyTrends(history, days = 14, today = today, zoneId = zoneId)
-        val overallTrend = buildPerformanceTrend(history)
+        val overallTrend = buildPerformanceTrend(scheduledHistory)
 
         val allDecksDistinct = (subdeckSummaries + majorSummaries).distinctBy { it.deck.id }
         val attentionDecks = allDecksDistinct
@@ -523,7 +525,7 @@ object AnalyticsEngine {
                 .thenBy { it.masteryPercent }
                 .thenBy { it.name.lowercase() }
         )
-        val categoryProgress = buildCategoryProgress(categories, decks, cards, history)
+        val categoryProgress = buildCategoryProgress(categories, decks, cards, scheduledHistory)
         val overview = buildCollectionOverview(cards, historyByCard)
 
         return StudyAnalyticsDashboard(
@@ -562,9 +564,10 @@ object AnalyticsEngine {
     ): DeckDetailAnalytics? {
         val deck = decks.firstOrNull { it.id == deckId } ?: return null
         val includeDescendants = deck.isMainDeck || decks.any { it.parentDeckId == deck.id }
+        val scheduledHistory = history.filter { it.reviewType == ReviewType.SCHEDULED }
         val cardsByDeck = cards.groupBy { it.deckId }
-        val historyByDeck = history.groupBy { it.deckId }
-        val historyByCard = history.groupBy { it.cardId }
+        val historyByDeck = scheduledHistory.groupBy { it.deckId }
+        val historyByCard = scheduledHistory.groupBy { it.cardId }
         val summary = buildDeckSummary(deck, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = includeDescendants)
 
         val scopeIds = if (includeDescendants) {

@@ -3471,6 +3471,42 @@ class RushRepository(
         return sanitized
     }
 
+    suspend fun getTodayScheduledStudyCounts(
+        deckIds: Collection<String>,
+        zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault()
+    ): Pair<Int, Int> {
+        if (deckIds.isEmpty()) return 0 to 0
+        val startOfDayMs = java.time.LocalDate.now(zoneId)
+            .atStartOfDay(zoneId)
+            .toInstant()
+            .toEpochMilli()
+        val earliestByCard = HashMap<String, Long>()
+        val reviewedToday = HashSet<String>()
+        val newToday = HashSet<String>()
+        val allHistory = ArrayList<ReviewHistoryEntity>()
+        deckIds.distinct().chunked(500).forEach { chunk ->
+            allHistory.addAll(historyDao.getByDeckIdsOnce(chunk))
+        }
+        allHistory.forEach { h ->
+            if (h.deletedAt != null || h.reviewType != ReviewType.SCHEDULED) return@forEach
+            val prev = earliestByCard[h.cardId]
+            if (prev == null || h.reviewedAt < prev) {
+                earliestByCard[h.cardId] = h.reviewedAt
+            }
+        }
+        allHistory.forEach { h ->
+            if (h.deletedAt != null || h.reviewType != ReviewType.SCHEDULED) return@forEach
+            if (h.reviewedAt < startOfDayMs) return@forEach
+            val firstAt = earliestByCard[h.cardId] ?: h.reviewedAt
+            if (firstAt >= startOfDayMs) {
+                newToday.add(h.cardId)
+            } else {
+                reviewedToday.add(h.cardId)
+            }
+        }
+        return newToday.size to reviewedToday.size
+    }
+
     suspend fun getEffectiveActiveFsrsWeights(): DoubleArray {
         val activeParameterSet = ensureDefaultFsrsParameterSet()
         val canUseActiveSet = activeParameterSet.source == FsrsParameterSetSource.DEFAULT &&

@@ -103,6 +103,7 @@ fun ReviewerScreen(
     onResetTimerDuration: (StudyTimerKind) -> Unit = {},
     onRecordReview: (CardEntity, ReviewRating, String) -> Unit,
     schedulingSettingsKey: Any? = null,
+    learnAheadMinutes: Int = 20,
     onRecordOrReplaceReview: (suspend (CardEntity, ReviewRating, String, String?) -> UndoableAction.ReviewAction)? = null,
     onRecordCramPractice: (CardEntity) -> Unit = {},
     cramSessionState: ActiveMcqCramUiState? = null,
@@ -269,15 +270,20 @@ fun ReviewerScreen(
         }
     }
 
-    // Safety net: if the active batch ends while any minute-based learning/relearning cards are queued,
-    // promote them immediately in chronological dueAt order without waiting for short timers.
-    LaunchedEffect(sessionId, mode, index, activeQueue.size, pendingMinuteCards.size) {
+    val eligibleMinuteCards: (Collection<CardEntity>, Set<String>, Long) -> List<CardEntity> = { pending, queuedIds, nowMs ->
+        val cutoff = nowMs + learnAheadMinutes.coerceAtLeast(0) * 60_000L
+        DeckOrganizer.collectContinuousMinuteCards(
+            pendingMinuteCards = pending.filter { (it.dueAt ?: Long.MAX_VALUE) <= cutoff },
+            queuedUnreviewedCardIds = queuedIds
+        )
+    }
+
+    // Safety net: if the active batch ends while eligible minute-based learning/relearning cards
+    // fall within the configured learnAheadMinutes window, promote them chronologically.
+    LaunchedEffect(sessionId, mode, index, activeQueue.size, pendingMinuteCards.size, learnAheadMinutes, reviewResumeTick) {
         if (mode != StudyMode.RECALL) return@LaunchedEffect
         if (index >= activeQueue.size && pendingMinuteCards.isNotEmpty()) {
-            val nextBatch = DeckOrganizer.collectContinuousMinuteCards(
-                pendingMinuteCards = pendingMinuteCards.values,
-                queuedUnreviewedCardIds = emptySet()
-            )
+            val nextBatch = eligibleMinuteCards(pendingMinuteCards.values, emptySet(), System.currentTimeMillis())
             if (nextBatch.isNotEmpty()) {
                 promotePendingCards(nextBatch)
             }
@@ -883,9 +889,10 @@ fun ReviewerScreen(
                 }
             }
             if (mode == StudyMode.RECALL && index + 1 >= activeQueue.size && pendingMinuteCards.isNotEmpty()) {
-                val continuousBatch = DeckOrganizer.collectContinuousMinuteCards(
-                    pendingMinuteCards = pendingMinuteCards.values,
-                    queuedUnreviewedCardIds = emptySet()
+                val continuousBatch = eligibleMinuteCards(
+                    pendingMinuteCards.values,
+                    emptySet(),
+                    nowOnSubmit
                 )
                 if (continuousBatch.isNotEmpty()) {
                     val expanded = ClozeParser.expandCardsForStudy(continuousBatch)
@@ -921,9 +928,10 @@ fun ReviewerScreen(
                                 } else {
                                     pendingMinuteCards[updatedCard.id] = updatedCard
                                     if (index >= activeQueue.size) {
-                                        val nextBatch = DeckOrganizer.collectContinuousMinuteCards(
-                                            pendingMinuteCards = pendingMinuteCards.values,
-                                            queuedUnreviewedCardIds = emptySet()
+                                        val nextBatch = eligibleMinuteCards(
+                                            pendingMinuteCards.values,
+                                            emptySet(),
+                                            nowAfterSave
                                         )
                                         promotePendingCards(nextBatch)
                                     }
@@ -967,7 +975,7 @@ fun ReviewerScreen(
                         )
                         RatingTile(
                             label = "Hard",
-                            interval = previews[ReviewRating.HARD]?.previewLabel ?: "2m",
+                            interval = previews[ReviewRating.HARD]?.previewLabel ?: "6m",
                             isSelected = recordedRating == ReviewRating.HARD,
                             onClick = { submitRecallRating(ReviewRating.HARD) },
                             modifier = Modifier.weight(1f).fillMaxHeight()

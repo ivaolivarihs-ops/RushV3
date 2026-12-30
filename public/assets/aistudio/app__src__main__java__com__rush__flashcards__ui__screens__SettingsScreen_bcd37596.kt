@@ -459,6 +459,9 @@ fun SettingsScreen(
         var learnAheadInput by remember(schedulingSettings.learnAheadMinutes) {
             mutableStateOf(schedulingSettings.learnAheadMinutes.toString())
         }
+        var retentionDraft by remember(schedulingSettings.desiredRetention) {
+            mutableFloatStateOf(schedulingSettings.desiredRetention.toFloat().coerceIn(0.70f, 0.99f))
+        }
 
         RushModernCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -525,16 +528,22 @@ fun SettingsScreen(
                             ) {
                                 Text("Desired Retention", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "${(schedulingSettings.desiredRetention * 100).roundToInt()}%",
+                                    "${(retentionDraft * 100f).roundToInt()}%",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
                             Slider(
-                                value = schedulingSettings.desiredRetention.toFloat().coerceIn(0.70f, 0.99f),
+                                value = retentionDraft.coerceIn(0.70f, 0.99f),
                                 onValueChange = { raw ->
-                                    val snapped = (raw * 100f).roundToInt() / 100.0
-                                    onUpdateSchedulingSettings(schedulingSettings.copy(desiredRetention = snapped.coerceIn(0.70, 0.99)))
+                                    retentionDraft = ((raw * 100f).roundToInt() / 100f).coerceIn(0.70f, 0.99f)
+                                },
+                                onValueChangeFinished = {
+                                    val snapped = (retentionDraft * 100f).roundToInt() / 100.0
+                                    val clamped = snapped.coerceIn(0.70, 0.99)
+                                    if (kotlin.math.abs(clamped - schedulingSettings.desiredRetention) > 0.0001) {
+                                        onUpdateSchedulingSettings(schedulingSettings.copy(desiredRetention = clamped))
+                                    }
                                 },
                                 valueRange = 0.70f..0.99f,
                                 modifier = Modifier.fillMaxWidth()

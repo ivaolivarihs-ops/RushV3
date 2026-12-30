@@ -13,7 +13,7 @@ import {
   isMinuteBasedLearningCard,
   remainingSecondsUntil,
 } from '../utils/deckOrganizer';
-import { previewRecallCardRatings } from '../utils/recallScheduler';
+import { DEFAULT_RECALL_SCHEDULING_SETTINGS, previewRecallCardRatings, type RecallSchedulingSettings } from '../utils/recallScheduler';
 import { parseClozeSegments, resolveEffectiveCardType, resolveMcqMetadata } from '../utils/noteCodec';
 import { AdaptiveFitText } from './AdaptiveFitText';
 
@@ -43,6 +43,9 @@ interface ReviewerViewProps {
   mode: 'RECALL' | 'CRAM';
   filter: StudyCardFilter;
   onRateCard: (cardId: string, rating: ReviewRating) => void;
+  schedulingSettings?: RecallSchedulingSettings;
+  alreadyNewToday?: number;
+  alreadyReviewsToday?: number;
   onTagCramDifficulty: (cardId: string, difficulty: CramDifficulty) => void;
   onExit: () => void;
 }
@@ -53,6 +56,9 @@ export function ReviewerView({
   mode,
   filter,
   onRateCard,
+  schedulingSettings = DEFAULT_RECALL_SCHEDULING_SETTINGS,
+  alreadyNewToday = 0,
+  alreadyReviewsToday = 0,
   onTagCramDifficulty,
   onExit,
 }: ReviewerViewProps) {
@@ -74,9 +80,23 @@ export function ReviewerView({
 
   // Initialize queue once per deck/mode/filter session with due + minute-based learning + NEW cards;
   // day-based and week-based future cards stay locked until their actual FSRS due date.
+  const queueOptions = useMemo(
+    () => ({
+      reviewOrder: schedulingSettings.reviewOrder ?? 'DUE_FIRST',
+      newCardsPerDay: schedulingSettings.newCardsPerDay,
+      maxReviewsPerDay: schedulingSettings.maxReviewsPerDay,
+      learnAheadMinutes: schedulingSettings.learnAheadMinutes ?? 20,
+      alreadyNewToday,
+      alreadyReviewsToday,
+    }),
+    [schedulingSettings.reviewOrder, schedulingSettings.newCardsPerDay, schedulingSettings.maxReviewsPerDay, schedulingSettings.learnAheadMinutes, alreadyNewToday, alreadyReviewsToday],
+  );
+  const learnAheadCutoffMs = (nowMs: number) =>
+    nowMs + Math.max(0, schedulingSettings.learnAheadMinutes ?? 20) * 60_000;
+
   const [queue, setQueue] = useState<CardEntity[]>(() => {
     const now = Date.now();
-    return mode === 'RECALL' ? buildRecallStudyQueue(typedCards, now) : typedCards;
+    return mode === 'RECALL' ? buildRecallStudyQueue(typedCards, now, queueOptions) : typedCards;
   });
   const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
@@ -86,7 +106,7 @@ export function ReviewerView({
   // Reset cleanly if user switches deck, mode, or card filter.
   useEffect(() => {
     const now = Date.now();
-    setQueue(mode === 'RECALL' ? buildRecallStudyQueue(typedCards, now) : typedCards);
+    setQueue(mode === 'RECALL' ? buildRecallStudyQueue(typedCards, now, queueOptions) : typedCards);
     setIndex(0);
     setRevealed(false);
     setSelectedChoice(null);
@@ -109,11 +129,13 @@ export function ReviewerView({
     [mode, typedCards, unreviewedCardIds],
   );
 
-  // Minute-based learning/relearning cards ready for immediate continuous continuation (zero waiting).
-  const continuousMinuteCards = useMemo(
-    () => (mode === 'RECALL' ? collectContinuousMinuteCards(trackedPendingSource, unreviewedCardIds) : []),
-    [mode, trackedPendingSource, unreviewedCardIds],
-  );
+  // Minute-based learning/relearning cards eligible inside the configured learnAheadMinutes window.
+  const continuousMinuteCards = useMemo(() => {
+    if (mode !== 'RECALL') return [];
+    const cutoff = learnAheadCutoffMs(Date.now());
+    const eligible = trackedPendingSource.filter((c) => (c.dueAt ?? Number.POSITIVE_INFINITY) <= cutoff);
+    return collectContinuousMinuteCards(eligible, unreviewedCardIds);
+  }, [mode, trackedPendingSource, unreviewedCardIds, schedulingSettings.learnAheadMinutes, resumeVersion]);
 
   // Earliest strictly day/week-based future review timestamp across this deck/filter.
   const earliestDayDueAtMs = useMemo(() => {
@@ -207,8 +229,8 @@ export function ReviewerView({
   }, [isCompletionScreen, dayCountdownTargetMs, resumeVersion]);
 
   const ratingPreviews = useMemo(
-    () => (card && mode === 'RECALL' ? previewRecallCardRatings(card) : null),
-    [card, mode],
+    () => (card && mode === 'RECALL' ? previewRecallCardRatings(card, Date.now(), schedulingSettings) : null),
+    [card, mode, schedulingSettings, resumeVersion],
   );
 
   const handleRecallRating = (ratedCard: CardEntity, rating: ReviewRating) => {
@@ -219,8 +241,9 @@ export function ReviewerView({
     // cards (including this card if its new FSRS step is measured in minutes) in chronological
     // dueAt order so reviewing continues smoothly without any waiting screen or interruption.
     if (index + 1 >= queue.length) {
+      const cutoff = learnAheadCutoffMs(Date.now());
       const candidates: CardEntity[] = continuousMinuteCards.filter((c) => c.id !== ratedCard.id);
-      if (predicted && isMinuteBasedLearningCard(predicted)) {
+      if (predicted && isMinuteBasedLearningCard(predicted) && (predicted.dueAt ?? Number.POSITIVE_INFINITY) <= cutoff) {
         candidates.push(predicted);
       }
       const nextBatch = collectContinuousMinuteCards(candidates, new Set());

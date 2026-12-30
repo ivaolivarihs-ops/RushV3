@@ -1,4 +1,4 @@
-import type { CardEntity, CardStatus, CramDifficulty, ReviewRating } from '../types/rush';
+import type { CardEntity, CardStatus, CramDifficulty, FsrsUserSettings, RecallReviewOrder, ReviewHistoryEntity, ReviewRating } from '../types/rush';
 
 export interface RecallSchedulingSettings {
   fsrsEnabled: boolean;
@@ -7,16 +7,91 @@ export interface RecallSchedulingSettings {
   relearningStepsMinutes: readonly number[];
   maxIntervalDays: number;
   enableFuzz?: boolean;
+  reviewOrder?: RecallReviewOrder;
+  newCardsPerDay?: number;
+  maxReviewsPerDay?: number;
+  learnAheadMinutes?: number;
 }
 
-export const DEFAULT_RECALL_SCHEDULING_SETTINGS: RecallSchedulingSettings = {
+export const SM2_FALLBACK_SCHEDULER_VERSION = 'SM-2-fallback';
+export const SM2_FALLBACK_PARAMETER_SET_ID = 'sm2_fallback_v1';
+
+export const DEFAULT_RECALL_SCHEDULING_SETTINGS: FsrsUserSettings = {
   fsrsEnabled: true,
   desiredRetention: 0.9,
   learningStepsMinutes: [1, 10],
   relearningStepsMinutes: [10],
   maxIntervalDays: 36500,
   enableFuzz: false,
+  reviewOrder: 'DUE_FIRST',
+  newCardsPerDay: 20,
+  maxReviewsPerDay: 200,
+  learnAheadMinutes: 20,
 };
+
+export function sanitizeRecallSchedulingSettings(
+  raw?: Partial<RecallSchedulingSettings> | null,
+): FsrsUserSettings {
+  const cleanLearning = (raw?.learningStepsMinutes ?? [])
+    .map((v) => Math.max(1, Math.min(1440, Math.round(Number(v)))))
+    .filter((v) => Number.isFinite(v) && v >= 1);
+  const cleanRelearning = (raw?.relearningStepsMinutes ?? [])
+    .map((v) => Math.max(1, Math.min(1440, Math.round(Number(v)))))
+    .filter((v) => Number.isFinite(v) && v >= 1);
+  const rawOrder = raw?.reviewOrder;
+  const reviewOrder: RecallReviewOrder =
+    rawOrder === 'NEW_FIRST' || rawOrder === 'MIXED' || rawOrder === 'DUE_FIRST'
+      ? rawOrder
+      : DEFAULT_RECALL_SCHEDULING_SETTINGS.reviewOrder;
+  const rawRetention = Number(raw?.desiredRetention);
+  const desiredRetention = Number.isFinite(rawRetention)
+    ? Math.max(0.7, Math.min(0.99, Math.round(rawRetention * 100) / 100))
+    : DEFAULT_RECALL_SCHEDULING_SETTINGS.desiredRetention;
+  const clampInt = (val: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+  };
+  return {
+    fsrsEnabled: typeof raw?.fsrsEnabled === 'boolean' ? raw.fsrsEnabled : true,
+    desiredRetention,
+    learningStepsMinutes:
+      cleanLearning.length > 0 ? cleanLearning : [...DEFAULT_RECALL_SCHEDULING_SETTINGS.learningStepsMinutes],
+    relearningStepsMinutes:
+      cleanRelearning.length > 0 ? cleanRelearning : [...DEFAULT_RECALL_SCHEDULING_SETTINGS.relearningStepsMinutes],
+    maxIntervalDays: clampInt(raw?.maxIntervalDays, 36500, 1, 36500),
+    enableFuzz: Boolean(raw?.enableFuzz ?? false),
+    reviewOrder,
+    newCardsPerDay: clampInt(raw?.newCardsPerDay, 20, 0, 9999),
+    maxReviewsPerDay: clampInt(raw?.maxReviewsPerDay, 200, 0, 9999),
+    learnAheadMinutes: clampInt(raw?.learnAheadMinutes, 20, 0, 120),
+  };
+}
+
+export function computeTodayScheduledStudyCounts(
+  history: readonly ReviewHistoryEntity[],
+  scopeDeckIds: ReadonlySet<string>,
+  nowMs = Date.now(),
+): { newDoneToday: number; reviewsDoneToday: number } {
+  const startOfDay = new Date(nowMs);
+  startOfDay.setHours(0, 0, 0, 0);
+  const startOfDayMs = startOfDay.getTime();
+  const earliestByCard = new Map<string, number>();
+  for (const h of history) {
+    if (h.deletedAt || h.reviewType !== 'SCHEDULED' || !scopeDeckIds.has(h.deckId)) continue;
+    const prev = earliestByCard.get(h.cardId);
+    if (prev === undefined || h.reviewedAt < prev) earliestByCard.set(h.cardId, h.reviewedAt);
+  }
+  const newToday = new Set<string>();
+  const reviewsToday = new Set<string>();
+  for (const h of history) {
+    if (h.deletedAt || h.reviewType !== 'SCHEDULED' || !scopeDeckIds.has(h.deckId)) continue;
+    if (h.reviewedAt < startOfDayMs) continue;
+    const firstAt = earliestByCard.get(h.cardId) ?? h.reviewedAt;
+    if (firstAt >= startOfDayMs) newToday.add(h.cardId);
+    else reviewsToday.add(h.cardId);
+  }
+  return { newDoneToday: newToday.size, reviewsDoneToday: reviewsToday.size };
+}
 
 export interface RecallSchedulingOutcome {
   updatedCard: CardEntity;

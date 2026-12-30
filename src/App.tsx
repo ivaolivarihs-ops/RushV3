@@ -36,6 +36,7 @@ import {
   type ReviewType,
   type Route,
   type RushCollection,
+  type FsrsUserSettings,
   type RushThemeKey,
 } from './types/rush';
 import {
@@ -43,7 +44,13 @@ import {
   resolveDeckCategorizationIds,
   wouldCreateDeckCycle,
 } from './utils/deckOrganizer';
-import { scheduleRecallCard } from './utils/recallScheduler';
+import {
+  SM2_FALLBACK_PARAMETER_SET_ID,
+  SM2_FALLBACK_SCHEDULER_VERSION,
+  computeTodayScheduledStudyCounts,
+  sanitizeRecallSchedulingSettings,
+  scheduleRecallCard,
+} from './utils/recallScheduler';
 import {
   confirmDeckCategorization,
   deleteCategoriesBatchSafely,
@@ -211,6 +218,15 @@ export default function App() {
       ...prev,
       settings: { ...prev.settings, textScale: clamped },
     }));
+  };
+
+  const handleUpdateSchedulingSettings = (updated: FsrsUserSettings) => {
+    const sanitized = sanitizeRecallSchedulingSettings(updated);
+    commit((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, schedulingSettings: sanitized },
+    }));
+    notify('FSRS-6 scheduling settings saved');
   };
 
   const handleCreateDeckSubmit = (e: React.FormEvent) => {
@@ -825,7 +841,8 @@ export default function App() {
     commit((prev) => {
       const target = prev.cards.find((c) => c.id === cardId);
       if (!target) return prev;
-      const outcome = scheduleRecallCard(target, rating, now);
+      const activeScheduling = sanitizeRecallSchedulingSettings(prev.settings.schedulingSettings);
+      const outcome = scheduleRecallCard(target, rating, now, activeScheduling);
       const nextCard: CardEntity = outcome.updatedCard;
       return {
         ...prev,
@@ -848,8 +865,12 @@ export default function App() {
             durationMs: 2500,
             deletedAt: null,
             reviewType,
-            schedulerVersion: DEFAULT_SCHEDULER_VERSION,
-            parameterSetId: DEFAULT_PARAMETER_SET_ID,
+            schedulerVersion: activeScheduling.fsrsEnabled
+              ? DEFAULT_SCHEDULER_VERSION
+              : SM2_FALLBACK_SCHEDULER_VERSION,
+            parameterSetId: activeScheduling.fsrsEnabled
+              ? DEFAULT_PARAMETER_SET_ID
+              : SM2_FALLBACK_PARAMETER_SET_ID,
           },
         ],
       };
@@ -1044,12 +1065,17 @@ export default function App() {
       const deck = collection.decks.find((d) => !d.deletedAt && d.id === route.deckId);
       if (!deck) return null;
       const scopeIds = new Set(collectDescendantDeckIds(deck.id, collection.decks));
+      const activeScheduling = sanitizeRecallSchedulingSettings(collection.settings.schedulingSettings);
+      const dailyCounts = computeTodayScheduledStudyCounts(collection.reviewHistory, scopeIds);
       return (
         <ReviewerView
           deck={deck}
           cards={collection.cards.filter((c) => !c.deletedAt && scopeIds.has(c.deckId))}
           mode={route.mode}
           filter={route.filter}
+          schedulingSettings={activeScheduling}
+          alreadyNewToday={dailyCounts.newDoneToday}
+          alreadyReviewsToday={dailyCounts.reviewsDoneToday}
           onRateCard={(cardId, rating) =>
             handleRateCard(cardId, rating, route.mode === 'CRAM' ? 'CRAM' : 'SCHEDULED')
           }
@@ -1254,6 +1280,8 @@ export default function App() {
           onSelectTheme={handleSelectTheme}
           textScale={clampTextScale(collection.settings.textScale)}
           onSetTextScale={handleSetTextScale}
+          schedulingSettings={sanitizeRecallSchedulingSettings(collection.settings.schedulingSettings)}
+          onUpdateSchedulingSettings={handleUpdateSchedulingSettings}
         />
       );
     }

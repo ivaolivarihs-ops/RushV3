@@ -403,6 +403,21 @@ export interface StoredAttachmentMeta {
   createdAt: number;
 }
 
+export type RecallReviewOrder = 'DUE_FIRST' | 'NEW_FIRST' | 'MIXED';
+
+export interface FsrsUserSettings {
+  fsrsEnabled: boolean;
+  desiredRetention: number;
+  learningStepsMinutes: number[];
+  relearningStepsMinutes: number[];
+  maxIntervalDays: number;
+  enableFuzz: boolean;
+  reviewOrder: RecallReviewOrder;
+  newCardsPerDay: number;
+  maxReviewsPerDay: number;
+  learnAheadMinutes: number;
+}
+
 export interface AppSettings {
   themeKey: RushThemeKey;
   timerEnabled: boolean;
@@ -411,6 +426,8 @@ export interface AppSettings {
   trashRetentionDays?: 0 | 30 | 60 | 90;
   /** Global UI text scale multiplier (0.85..1.35, default 1.0) matching Android Settings */
   textScale?: number;
+  /** Persisted FSRS-6 scheduling preferences matching Android SchedulingSettings */
+  schedulingSettings?: FsrsUserSettings;
 }
 
 export interface RushCollection {

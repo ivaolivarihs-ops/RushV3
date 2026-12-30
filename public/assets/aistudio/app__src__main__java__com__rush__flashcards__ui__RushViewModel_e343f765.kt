@@ -1009,11 +1009,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             val settings = _schedulingSettings.value
             val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
             val allCards = cardsBySub.values.flatten()
+            val (newDoneToday, reviewsDoneToday) = repo.getTodayScheduledStudyCounts(cardsBySub.keys)
             val immediateQueue = DeckOrganizer.buildCombinedMainDeckQueue(
                 cardsBySub,
                 nowMs = now,
                 cardFilter = cardFilter,
-                settings = settings
+                settings = settings,
+                alreadyNewToday = newDoneToday,
+                alreadyReviewsToday = reviewsDoneToday
             )
             val pendingMinuteCards = if (settings.learnAheadMinutes == 0) {
                 DeckOrganizer.collectPendingMinuteCards(

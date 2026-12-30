@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Download,
   Folder,
   FolderInput,
@@ -10,6 +12,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Star,
   Trash2,
   Type,
@@ -30,6 +33,8 @@ import {
   type CategoryEntity,
   type CategoryLevel,
   type DeckEntity,
+  type FsrsUserSettings,
+  type RecallReviewOrder,
   type RushCollection,
   type RushThemeKey,
 } from '../types/rush';
@@ -43,6 +48,10 @@ import {
 } from '../utils/hierarchyCategorizer';
 import { createUuid } from '../utils/sha256';
 import { triggerFileDownload } from '../utils/storage';
+import {
+  DEFAULT_RECALL_SCHEDULING_SETTINGS,
+  sanitizeRecallSchedulingSettings,
+} from '../utils/recallScheduler';
 import { AdaptiveFitText } from './AdaptiveFitText';
 import { DeckGridTile } from './DeckGridTile';
 import {
@@ -1511,16 +1520,441 @@ export function SearchView({
   );
 }
 
+
+const REVIEW_ORDER_OPTIONS: Array<{ value: RecallReviewOrder; label: string }> = [
+  { value: 'DUE_FIRST', label: 'Due first' },
+  { value: 'NEW_FIRST', label: 'New first' },
+  { value: 'MIXED', label: 'Mixed' },
+];
+
+function parseMinutesSteps(raw: string): number[] {
+  return raw
+    .split(/[,\s]+/)
+    .map((part) => Number(part.trim()))
+    .filter((num) => Number.isFinite(num) && num >= 1)
+    .map((num) => Math.max(1, Math.min(1440, Math.round(num))));
+}
+
+function FsrsSchedulingCard({
+  schedulingSettings,
+  onUpdateSchedulingSettings,
+}: {
+  schedulingSettings: FsrsUserSettings;
+  onUpdateSchedulingSettings: (next: FsrsUserSettings) => void;
+}) {
+  const safe = useMemo(
+    () => sanitizeRecallSchedulingSettings(schedulingSettings),
+    [schedulingSettings],
+  );
+  const [expanded, setExpanded] = useState(false);
+  const [retentionDraft, setRetentionDraft] = useState(safe.desiredRetention);
+  const [learningStepsDraft, setLearningStepsDraft] = useState(safe.learningStepsMinutes.join(', '));
+  const [relearningStepsDraft, setRelearningStepsDraft] = useState(
+    safe.relearningStepsMinutes.join(', '),
+  );
+  const [newPerDayDraft, setNewPerDayDraft] = useState(String(safe.newCardsPerDay));
+  const [maxReviewsDraft, setMaxReviewsDraft] = useState(String(safe.maxReviewsPerDay));
+  const [maxIntervalDraft, setMaxIntervalDraft] = useState(String(safe.maxIntervalDays));
+  const [learnAheadDraft, setLearnAheadDraft] = useState(String(safe.learnAheadMinutes));
+  const [savedFeedback, setSavedFeedback] = useState(false);
+
+  useEffect(() => {
+    setRetentionDraft(safe.desiredRetention);
+  }, [safe.desiredRetention]);
+
+  useEffect(() => {
+    setLearningStepsDraft(safe.learningStepsMinutes.join(', '));
+    setRelearningStepsDraft(safe.relearningStepsMinutes.join(', '));
+    setNewPerDayDraft(String(safe.newCardsPerDay));
+    setMaxReviewsDraft(String(safe.maxReviewsPerDay));
+    setMaxIntervalDraft(String(safe.maxIntervalDays));
+    setLearnAheadDraft(String(safe.learnAheadMinutes));
+  }, [
+    safe.learningStepsMinutes,
+    safe.relearningStepsMinutes,
+    safe.newCardsPerDay,
+    safe.maxReviewsPerDay,
+    safe.maxIntervalDays,
+    safe.learnAheadMinutes,
+  ]);
+
+  const commit = (patch: Partial<FsrsUserSettings>) => {
+    const next = sanitizeRecallSchedulingSettings({ ...safe, ...patch });
+    onUpdateSchedulingSettings(next);
+  };
+
+  const commitRetention = (value = retentionDraft) => {
+    const rounded = Math.max(0.7, Math.min(0.99, Math.round(value * 100) / 100));
+    setRetentionDraft(rounded);
+    if (Math.abs(rounded - safe.desiredRetention) >= 0.005) {
+      commit({ desiredRetention: rounded });
+    }
+  };
+
+  const handleSaveStepsAndLimits = () => {
+    const parsedLearning = parseMinutesSteps(learningStepsDraft);
+    const parsedRelearning = parseMinutesSteps(relearningStepsDraft);
+    const next = sanitizeRecallSchedulingSettings({
+      ...safe,
+      desiredRetention: retentionDraft,
+      learningStepsMinutes:
+        parsedLearning.length > 0 ? parsedLearning : safe.learningStepsMinutes,
+      relearningStepsMinutes:
+        parsedRelearning.length > 0 ? parsedRelearning : safe.relearningStepsMinutes,
+      newCardsPerDay: Number(newPerDayDraft),
+      maxReviewsPerDay: Number(maxReviewsDraft),
+      maxIntervalDays: Number(maxIntervalDraft),
+      learnAheadMinutes: Number(learnAheadDraft),
+    });
+    onUpdateSchedulingSettings(next);
+    setRetentionDraft(next.desiredRetention);
+    setLearningStepsDraft(next.learningStepsMinutes.join(', '));
+    setRelearningStepsDraft(next.relearningStepsMinutes.join(', '));
+    setNewPerDayDraft(String(next.newCardsPerDay));
+    setMaxReviewsDraft(String(next.maxReviewsPerDay));
+    setMaxIntervalDraft(String(next.maxIntervalDays));
+    setLearnAheadDraft(String(next.learnAheadMinutes));
+    setSavedFeedback(true);
+    window.setTimeout(() => setSavedFeedback(false), 1800);
+  };
+
+  const handleResetDefaults = () => {
+    const defaults = sanitizeRecallSchedulingSettings(DEFAULT_RECALL_SCHEDULING_SETTINGS);
+    onUpdateSchedulingSettings(defaults);
+    setSavedFeedback(false);
+  };
+
+  const retentionPercent = Math.round(retentionDraft * 100);
+  const summaryLabel = safe.fsrsEnabled
+    ? `${retentionPercent}% retention · ${safe.newCardsPerDay} new / ${safe.maxReviewsPerDay} rev · ${safe.learnAheadMinutes}m ahead`
+    : 'Disabled (SM-2 fallback active)';
+
+  return (
+    <section
+      data-testid="fsrs-settings-card"
+      className="rounded-2xl p-5 rush-card space-y-4"
+    >
+      <button
+        type="button"
+        onClick={() => setExpanded((prev) => !prev)}
+        aria-expanded={expanded}
+        className="w-full flex items-center justify-between gap-3 text-left"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+            style={{
+              backgroundColor: 'var(--rush-primary-container)',
+              color: 'var(--rush-on-primary-container)',
+            }}
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold leading-snug">FSRS-6 Scheduling</h2>
+            <p className="text-xs leading-snug truncate" style={{ color: 'var(--rush-on-muted)' }}>
+              {summaryLabel}
+            </p>
+          </div>
+        </div>
+        {expanded ? (
+          <ChevronUp className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-on-muted)' }} />
+        ) : (
+          <ChevronDown className="w-4 h-4 shrink-0" style={{ color: 'var(--rush-on-muted)' }} />
+        )}
+      </button>
+
+      {expanded && (
+        <div className="pt-3 border-t space-y-4" style={{ borderColor: 'var(--rush-border)' }}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label
+              className="flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer"
+              style={{
+                borderColor: 'var(--rush-border)',
+                backgroundColor: 'var(--rush-surface-2)',
+              }}
+            >
+              <input
+                type="checkbox"
+                data-testid="fsrs-enabled-toggle"
+                checked={safe.fsrsEnabled}
+                onChange={(e) => commit({ fsrsEnabled: e.target.checked })}
+                className="mt-0.5 accent-[var(--rush-primary)]"
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium leading-snug">Enable FSRS-6</span>
+                <span className="block text-xs leading-snug" style={{ color: 'var(--rush-on-muted)' }}>
+                  Logs SM-2 fallback metadata when turned off.
+                </span>
+              </span>
+            </label>
+
+            <label
+              className="flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer"
+              style={{
+                borderColor: 'var(--rush-border)',
+                backgroundColor: 'var(--rush-surface-2)',
+              }}
+            >
+              <input
+                type="checkbox"
+                data-testid="fsrs-fuzz-toggle"
+                checked={safe.enableFuzz}
+                onChange={(e) => commit({ enableFuzz: e.target.checked })}
+                className="mt-0.5 accent-[var(--rush-primary)]"
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium leading-snug">Interval fuzzing</span>
+                <span className="block text-xs leading-snug" style={{ color: 'var(--rush-on-muted)' }}>
+                  Deterministic spread to prevent review bunching.
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="fsrs-retention-slider" className="text-sm font-medium">
+                Desired retention
+              </label>
+              <span
+                data-testid="fsrs-retention-value"
+                className="text-sm font-semibold tabular-nums"
+                style={{ color: 'var(--rush-primary)' }}
+              >
+                {retentionPercent}%
+              </span>
+            </div>
+            <input
+              id="fsrs-retention-slider"
+              data-testid="fsrs-retention-slider"
+              type="range"
+              min={0.7}
+              max={0.99}
+              step={0.01}
+              value={retentionDraft}
+              onChange={(e) => setRetentionDraft(Number(e.target.value))}
+              onPointerUp={(e) => commitRetention(Number((e.target as HTMLInputElement).value))}
+              onMouseUp={(e) => commitRetention(Number((e.target as HTMLInputElement).value))}
+              onTouchEnd={(e) => commitRetention(Number((e.target as HTMLInputElement).value))}
+              onKeyUp={(e) => commitRetention(Number((e.target as HTMLInputElement).value))}
+              className="w-full accent-[var(--rush-primary)]"
+            />
+            <div
+              className="flex justify-between text-[0.6875rem] tabular-nums"
+              style={{ color: 'var(--rush-on-muted)' }}
+            >
+              <span>70% (fewer reviews)</span>
+              <span>90% default</span>
+              <span>99% (very frequent)</span>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <span className="block text-sm font-medium">Review order</span>
+            <div className="grid grid-cols-3 gap-2">
+              {REVIEW_ORDER_OPTIONS.map((opt) => {
+                const active = safe.reviewOrder === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    data-testid={`fsrs-order-${opt.value}`}
+                    onClick={() => commit({ reviewOrder: opt.value })}
+                    className="px-3 py-2 rounded-xl border text-xs font-semibold transition-colors"
+                    style={{
+                      borderColor: active ? 'var(--rush-primary)' : 'var(--rush-border)',
+                      backgroundColor: active
+                        ? 'var(--rush-primary-container)'
+                        : 'var(--rush-surface-2)',
+                      color: active
+                        ? 'var(--rush-on-primary-container)'
+                        : 'var(--rush-on-surface)',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="block text-xs font-medium" style={{ color: 'var(--rush-on-muted)' }}>
+                Learning steps (min, comma-separated)
+              </span>
+              <input
+                type="text"
+                data-testid="fsrs-learning-steps-input"
+                value={learningStepsDraft}
+                onChange={(e) => setLearningStepsDraft(e.target.value)}
+                placeholder="1, 10"
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface-2)',
+                  color: 'var(--rush-on-surface)',
+                }}
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="block text-xs font-medium" style={{ color: 'var(--rush-on-muted)' }}>
+                Relearning steps (min, comma-separated)
+              </span>
+              <input
+                type="text"
+                data-testid="fsrs-relearning-steps-input"
+                value={relearningStepsDraft}
+                onChange={(e) => setRelearningStepsDraft(e.target.value)}
+                placeholder="10"
+                className="w-full px-3 py-2 rounded-xl border text-sm"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface-2)',
+                  color: 'var(--rush-on-surface)',
+                }}
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="block text-xs font-medium" style={{ color: 'var(--rush-on-muted)' }}>
+                New cards / day
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={9999}
+                data-testid="fsrs-new-per-day-input"
+                value={newPerDayDraft}
+                onChange={(e) => setNewPerDayDraft(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface-2)',
+                  color: 'var(--rush-on-surface)',
+                }}
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="block text-xs font-medium" style={{ color: 'var(--rush-on-muted)' }}>
+                Max reviews / day
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={9999}
+                data-testid="fsrs-max-reviews-input"
+                value={maxReviewsDraft}
+                onChange={(e) => setMaxReviewsDraft(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface-2)',
+                  color: 'var(--rush-on-surface)',
+                }}
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="block text-xs font-medium" style={{ color: 'var(--rush-on-muted)' }}>
+                Max interval (days)
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={36500}
+                data-testid="fsrs-max-interval-input"
+                value={maxIntervalDraft}
+                onChange={(e) => setMaxIntervalDraft(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface-2)',
+                  color: 'var(--rush-on-surface)',
+                }}
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="block text-xs font-medium" style={{ color: 'var(--rush-on-muted)' }}>
+                Learn ahead limit (minutes)
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={120}
+                data-testid="fsrs-learn-ahead-input"
+                value={learnAheadDraft}
+                onChange={(e) => setLearnAheadDraft(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border text-sm tabular-nums"
+                style={{
+                  borderColor: 'var(--rush-border)',
+                  backgroundColor: 'var(--rush-surface-2)',
+                  color: 'var(--rush-on-surface)',
+                }}
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <button
+              type="button"
+              data-testid="fsrs-reset-defaults-button"
+              onClick={handleResetDefaults}
+              className="px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors hover:opacity-90"
+              style={{
+                borderColor: 'var(--rush-border)',
+                backgroundColor: 'var(--rush-surface-2)',
+                color: 'var(--rush-on-surface)',
+              }}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset Defaults
+            </button>
+
+            <div className="flex items-center gap-2.5">
+              {savedFeedback && (
+                <span className="text-xs font-medium" style={{ color: 'var(--rush-primary)' }}>
+                  Saved
+                </span>
+              )}
+              <button
+                type="button"
+                data-testid="fsrs-save-limits-button"
+                onClick={handleSaveStepsAndLimits}
+                className="px-4 py-2 rounded-xl text-xs font-semibold transition-opacity hover:opacity-90"
+                style={{
+                  backgroundColor: 'var(--rush-primary)',
+                  color: 'var(--rush-on-primary)',
+                }}
+              >
+                Save Steps &amp; Limits
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function SettingsView({
   themeKey,
   onSelectTheme,
   textScale = DEFAULT_TEXT_SCALE,
   onSetTextScale,
+  schedulingSettings,
+  onUpdateSchedulingSettings,
 }: {
   themeKey: RushThemeKey;
   onSelectTheme: (key: RushThemeKey) => void;
   textScale?: number;
   onSetTextScale?: (scale: number) => void;
+  schedulingSettings?: FsrsUserSettings;
+  onUpdateSchedulingSettings?: (next: FsrsUserSettings) => void;
 }) {
   const safeScale = clampTextScale(textScale);
   const scalePercent = Math.round(safeScale * 100);
@@ -1688,6 +2122,13 @@ export function SettingsView({
           })}
         </div>
       </section>
+
+      {onUpdateSchedulingSettings && (
+        <FsrsSchedulingCard
+          schedulingSettings={schedulingSettings ?? DEFAULT_RECALL_SCHEDULING_SETTINGS}
+          onUpdateSchedulingSettings={onUpdateSchedulingSettings}
+        />
+      )}
 
       {/* Android build/update ZIP packages live cleanly inside Settings */}
       <ChangesZipDownloadBanner />
