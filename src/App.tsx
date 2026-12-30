@@ -38,6 +38,7 @@ import {
   type RushCollection,
   type FsrsUserSettings,
   type RushThemeKey,
+  type StudyCardFilter,
 } from './types/rush';
 import {
   collectDescendantDeckIds,
@@ -81,10 +82,12 @@ import { ExportView, ImportView } from './components/ExportImportViews';
 import {
   MAX_REVIEW_TRANSACTIONS,
   applyReversibleReviewRollback,
+  findLatestRevertibleTransactionIndex,
   loadPersistedReviewTransactions,
   savePersistedReviewTransactions,
   type ReversibleReviewTransaction,
 } from './utils/mcqAdaptive';
+import { resolveEffectiveCardType } from './utils/noteCodec';
 import {
   ReviewerView,
   type McqJudgmentContext,
@@ -856,11 +859,12 @@ export default function App() {
 
   const handleRecordMcqJudgment = useCallback(
     (cardId: string, judgment: 'RIGHT' | 'WRONG', ctx: McqJudgmentContext): string | null => {
-      if (!collection) return null;
+      const currentCollection = collectionRef.current ?? collection;
+      if (!currentCollection) return null;
       const now = Date.now();
-      const target = collection.cards.find((c) => c.id === cardId);
+      const target = currentCollection.cards.find((c) => c.id === cardId);
       if (!target) return null;
-      const deck = collection.decks.find((d) => d.id === target.deckId);
+      const deck = currentCollection.decks.find((d) => d.id === target.deckId);
       const txId = createUuid();
       const preCard = ctx.preJudgmentCardSnapshot ?? target;
       const updatedCard: CardEntity = {
@@ -884,7 +888,8 @@ export default function App() {
             txId,
             deckId: target.deckId,
             parentDeckId: deck?.parentDeckId ?? null,
-            mode: route.name === 'review' ? route.mode : 'RECALL',
+            mode: route.name === 'review' ? route.mode : 'CRAM',
+            filter: route.name === 'review' ? route.filter : 'MCQ',
             cardId,
             cardIndex: ctx.cardIndex,
             previousCompletedCount: ctx.completedCount,
@@ -915,16 +920,18 @@ export default function App() {
     rating: ReviewRating,
     reviewType: ReviewType = 'SCHEDULED',
     ctx?: ReviewSubmissionContext,
+    studyFilter?: StudyCardFilter,
   ) => {
-    if (!collection) return;
-    const target = collection.cards.find((c) => c.id === cardId);
+    const currentCollection = collectionRef.current ?? collection;
+    if (!currentCollection) return;
+    const target = currentCollection.cards.find((c) => c.id === cardId);
     if (!target) return;
-    const deck = collection.decks.find((d) => d.id === target.deckId);
+    const deck = currentCollection.decks.find((d) => d.id === target.deckId);
     const now = Date.now();
     const txId = createUuid();
     const historyId = createUuid();
-    const activeScheduling = sanitizeRecallSchedulingSettings(collection.settings.schedulingSettings);
-    const resolvedWeights = resolveEffectiveFsrsWeights(collection.fsrsParameterSets);
+    const activeScheduling = sanitizeRecallSchedulingSettings(currentCollection.settings.schedulingSettings);
+    const resolvedWeights = resolveEffectiveFsrsWeights(currentCollection.fsrsParameterSets);
     const outcome = scheduleRecallCard(target, rating, now, activeScheduling, resolvedWeights.weights);
     const nextCard: CardEntity = outcome.updatedCard;
 
@@ -932,11 +939,16 @@ export default function App() {
       ? { ...ctx.preJudgmentCardSnapshot }
       : { ...target };
 
+    const effectiveFilter: StudyCardFilter =
+      studyFilter ??
+      (resolveEffectiveCardType(target) === 'MULTIPLE_CHOICE' ? 'MCQ' : 'FLASHCARDS');
+
     const txToPush: ReversibleReviewTransaction = {
       txId,
       deckId: target.deckId,
       parentDeckId: deck?.parentDeckId ?? null,
       mode: reviewType === 'CRAM' ? 'CRAM' : 'RECALL',
+      filter: effectiveFilter,
       cardId,
       cardIndex: ctx?.cardIndex ?? 0,
       previousCompletedCount: ctx?.completedCount ?? 0,
@@ -1003,11 +1015,13 @@ export default function App() {
     cardId: string,
     difficulty: CramDifficulty,
     ctx?: ReviewSubmissionContext,
+    studyFilter?: StudyCardFilter,
   ) => {
-    if (!collection) return;
-    const target = collection.cards.find((c) => c.id === cardId);
+    const currentCollection = collectionRef.current ?? collection;
+    if (!currentCollection) return;
+    const target = currentCollection.cards.find((c) => c.id === cardId);
     if (!target) return;
-    const deck = collection.decks.find((d) => d.id === target.deckId);
+    const deck = currentCollection.decks.find((d) => d.id === target.deckId);
     const now = Date.now();
     const txId = createUuid();
     const nextCard: CardEntity = {
@@ -1020,11 +1034,16 @@ export default function App() {
       ? { ...ctx.preJudgmentCardSnapshot }
       : { ...target };
 
+    const effectiveFilter: StudyCardFilter =
+      studyFilter ??
+      (resolveEffectiveCardType(target) === 'MULTIPLE_CHOICE' ? 'MCQ' : 'FLASHCARDS');
+
     const txToPush: ReversibleReviewTransaction = {
       txId,
       deckId: target.deckId,
       parentDeckId: deck?.parentDeckId ?? null,
       mode: 'CRAM',
+      filter: effectiveFilter,
       cardId,
       cardIndex: ctx?.cardIndex ?? 0,
       previousCompletedCount: ctx?.completedCount ?? 0,
@@ -1058,17 +1077,19 @@ export default function App() {
   };
 
   const handleRevertLastReview = useCallback(
-    (activeScopeDeckIds?: Set<string>, activeMode?: 'RECALL' | 'CRAM') => {
-      let targetIdx = -1;
-      for (let i = reviewTxStack.length - 1; i >= 0; i--) {
-        const candidate = reviewTxStack[i];
-        if (candidate.revertedAt != null) continue;
-        if (activeMode && candidate.mode !== activeMode) continue;
-        if (!activeScopeDeckIds || activeScopeDeckIds.has(candidate.deckId)) {
-          targetIdx = i;
-          break;
-        }
-      }
+    (
+      scopeDeckId?: string,
+      activeScopeDeckIds?: Set<string>,
+      activeMode?: 'RECALL' | 'CRAM',
+      activeFilter?: StudyCardFilter,
+      allowedCardIds?: Set<string>,
+    ) => {
+      const targetIdx = findLatestRevertibleTransactionIndex(reviewTxStack, {
+        scopeDeckIds: activeScopeDeckIds,
+        mode: activeMode,
+        filter: activeFilter,
+        allowedCardIds,
+      });
       if (targetIdx === -1) {
         notify('Nothing to revert');
         return;
@@ -1097,6 +1118,9 @@ export default function App() {
 
       setRevertRestoreToken({
         tokenId: createUuid(),
+        scopeDeckId,
+        mode: activeMode ?? tx.mode,
+        filter: activeFilter ?? tx.filter,
         cardId: tx.cardId,
         cardIndex: tx.cardIndex,
         completedCount: tx.previousCompletedCount,
@@ -1190,7 +1214,10 @@ export default function App() {
           onOpenDeck={(id) => setRoute({ name: 'deck', deckId: id })}
           onOpenDeckNotes={(id) => setRoute({ name: 'notes', deckId: id })}
           onExportDeck={(id) => setRoute({ name: 'export', preselectedDeckId: id })}
-          onStartStudy={(mode, filter) => setRoute({ name: 'review', deckId: deck.id, mode, filter })}
+          onStartStudy={(mode, filter) => {
+            setRevertRestoreToken(null);
+            setRoute({ name: 'review', deckId: deck.id, mode, filter });
+          }}
           onAddCard={(card) => {
             commit((prev) => ({ ...prev, cards: [...prev.cards, card] }));
             notify('Card added');
@@ -1280,15 +1307,28 @@ export default function App() {
       const deck = collection.decks.find((d) => !d.deletedAt && d.id === route.deckId);
       if (!deck) return null;
       const scopeIds = new Set(collectDescendantDeckIds(deck.id, collection.decks));
+      const scopedCards = collection.cards.filter((c) => !c.deletedAt && scopeIds.has(c.deckId));
+      const allowedCardIds = new Set(
+        scopedCards
+          .filter((c) => {
+            const eff = resolveEffectiveCardType(c);
+            return route.filter === 'MCQ' ? eff === 'MULTIPLE_CHOICE' : eff !== 'MULTIPLE_CHOICE';
+          })
+          .map((c) => c.id),
+      );
       const activeScheduling = sanitizeRecallSchedulingSettings(collection.settings.schedulingSettings);
       const dailyCounts = computeTodayScheduledStudyCounts(collection.reviewHistory, scopeIds);
-      const canRevertInScope = reviewTxStack.some(
-        (tx) => tx.revertedAt == null && scopeIds.has(tx.deckId) && tx.mode === route.mode,
-      );
+      const canRevertInScope =
+        findLatestRevertibleTransactionIndex(reviewTxStack, {
+          scopeDeckIds: scopeIds,
+          mode: route.mode,
+          filter: route.filter,
+          allowedCardIds,
+        }) !== -1;
       return (
         <ReviewerView
           deck={deck}
-          cards={collection.cards.filter((c) => !c.deletedAt && scopeIds.has(c.deckId))}
+          cards={scopedCards}
           mode={route.mode}
           filter={route.filter}
           schedulingSettings={activeScheduling}
@@ -1296,14 +1336,27 @@ export default function App() {
           alreadyNewToday={dailyCounts.newDoneToday}
           alreadyReviewsToday={dailyCounts.reviewsDoneToday}
           onRateCard={(cardId, rating, ctx) =>
-            handleRateCard(cardId, rating, route.mode === 'CRAM' ? 'CRAM' : 'SCHEDULED', ctx)
+            handleRateCard(
+              cardId,
+              rating,
+              route.mode === 'CRAM' ? 'CRAM' : 'SCHEDULED',
+              ctx,
+              route.filter,
+            )
           }
           onRecordMcqJudgment={handleRecordMcqJudgment}
           canRevertLastReview={canRevertInScope}
           revertRestoreToken={revertRestoreToken}
-          onRevertLastReview={() => handleRevertLastReview(scopeIds, route.mode)}
-          onTagCramDifficulty={handleTagCram}
-          onExit={() => setRoute({ name: 'deck', deckId: deck.id })}
+          onRevertLastReview={() =>
+            handleRevertLastReview(deck.id, scopeIds, route.mode, route.filter, allowedCardIds)
+          }
+          onTagCramDifficulty={(cardId, difficulty, ctx) =>
+            handleTagCram(cardId, difficulty, ctx, route.filter)
+          }
+          onExit={() => {
+            setRevertRestoreToken(null);
+            setRoute({ name: 'deck', deckId: deck.id });
+          }}
         />
       );
     }
@@ -1549,6 +1602,9 @@ export default function App() {
 
   const handleNavigateRoute = (target: Route) => {
     setDrawerOpen(false);
+    if (target.name !== 'review') {
+      setRevertRestoreToken(null);
+    }
     setRoute(target);
   };
 

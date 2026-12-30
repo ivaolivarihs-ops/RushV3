@@ -19,6 +19,7 @@ import {
   type RecallSchedulingSettings,
 } from '../utils/recallScheduler';
 import {
+  applyCardRevertToQueue,
   formatProvenanceLabel,
   recordStudentJudgmentInMetadata,
   resolveAnswerIndicatorState,
@@ -72,6 +73,9 @@ export interface McqJudgmentContext {
 
 export interface RevertRestoreToken {
   tokenId: string;
+  scopeDeckId?: string;
+  mode?: 'RECALL' | 'CRAM';
+  filter?: StudyCardFilter;
   cardId: string;
   cardIndex: number;
   completedCount: number;
@@ -166,59 +170,56 @@ export function ReviewerView({
   const [cramEvaluationsByCardId, setCramEvaluationsByCardId] = useState<
     Record<string, 'RIGHT' | 'WRONG' | null>
   >({});
-  const [pendingEvidenceTxId, setPendingEvidenceTxId] = useState<string | null>(null);
-  const [preJudgmentSnapshot, setPreJudgmentSnapshot] = useState<CardEntity | null>(null);
   const [completed, setCompleted] = useState(0);
   const lastAppliedRevertTokenRef = useRef<string | null>(null);
+  const queueRef = useRef<CardEntity[]>(queue);
+  queueRef.current = queue;
 
   // Reset cleanly if user switches deck, mode, or card filter.
   useEffect(() => {
     const now = Date.now();
-    setQueue(mode === 'RECALL' ? buildRecallStudyQueue(typedCards, now, queueOptions) : typedCards);
+    const initialQueue =
+      mode === 'RECALL' ? buildRecallStudyQueue(typedCards, now, queueOptions) : typedCards;
+    queueRef.current = initialQueue;
+    setQueue(initialQueue);
     setIndex(0);
     setRevealed(false);
     setSelectedChoices([]);
     setCramEvaluationsByCardId({});
-    setPendingEvidenceTxId(null);
-    setPreJudgmentSnapshot(null);
     setCompleted(0);
     setResumeVersion((v) => v + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deck.id, mode, filter]);
 
-  // Apply Revert restore signal: return to SAME card with Back STILL VISIBLE and previous selections restored.
+  // Apply Revert restore signal: return to SAME single card with Back STILL VISIBLE and previous state restored.
   useEffect(() => {
     if (!revertRestoreToken) return;
     if (lastAppliedRevertTokenRef.current === revertRestoreToken.tokenId) return;
+    if (revertRestoreToken.scopeDeckId && revertRestoreToken.scopeDeckId !== deck.id) return;
+    if (revertRestoreToken.mode && revertRestoreToken.mode !== mode) return;
+    if (revertRestoreToken.filter && revertRestoreToken.filter !== filter) return;
+    if (!typedCardsById.has(revertRestoreToken.cardId)) return;
+
     lastAppliedRevertTokenRef.current = revertRestoreToken.tokenId;
 
-    setQueue((prev) => {
-      const targetIdx = Math.max(0, revertRestoreToken.cardIndex);
-      const next = [...prev];
-      const existingAt = next.findIndex((c) => c.id === revertRestoreToken.cardId);
-      if (existingAt === -1) {
-        if (targetIdx <= next.length) {
-          next.splice(targetIdx, 0, revertRestoreToken.restoredCard);
-        } else {
-          next.push(revertRestoreToken.restoredCard);
-        }
-      } else {
-        next[existingAt] = revertRestoreToken.restoredCard;
-      }
-      return next;
-    });
-    setIndex(Math.max(0, revertRestoreToken.cardIndex));
+    const restored = applyCardRevertToQueue(
+      queueRef.current,
+      revertRestoreToken.restoredCard,
+      revertRestoreToken.cardIndex,
+      mode,
+    );
+    queueRef.current = restored.queue;
+    setQueue(restored.queue);
+    setIndex(restored.index);
     setCompleted(Math.max(0, revertRestoreToken.completedCount));
     setSelectedChoices([...revertRestoreToken.selectedChoices]);
     setCramEvaluationsByCardId((prev) => ({
       ...prev,
       [revertRestoreToken.cardId]: revertRestoreToken.judgment,
     }));
-    setPendingEvidenceTxId(null);
-    setPreJudgmentSnapshot(null);
     setRevealed(true);
     setResumeVersion((v) => v + 1);
-  }, [revertRestoreToken]);
+  }, [revertRestoreToken, deck.id, mode, filter, typedCardsById]);
 
   const unreviewedCardIds = useMemo(() => {
     const set = new Set<string>();
@@ -337,8 +338,6 @@ export function ReviewerView({
   const resetCardInteractionState = () => {
     setRevealed(false);
     setSelectedChoices([]);
-    setPendingEvidenceTxId(null);
-    setPreJudgmentSnapshot(null);
   };
 
   const activeCardJudgment: 'RIGHT' | 'WRONG' | null =
@@ -362,6 +361,7 @@ export function ReviewerView({
   ) => {
     if (mode !== 'CRAM') return;
     const prevJudgment = cramEvaluationsByCardId[activeCard.id] ?? null;
+    if (prevJudgment === judgment) return;
     // Capture the immediate pre-action card snapshot so Revert restores one step at a time per card.
     const immediateSnapshot = { ...activeCard };
     const nextMetadataJson = recordStudentJudgmentInMetadata(
@@ -376,7 +376,7 @@ export function ReviewerView({
     setCramEvaluationsByCardId((prev) => ({ ...prev, [activeCard.id]: judgment }));
 
     if (onRecordMcqJudgment) {
-      const txId = onRecordMcqJudgment(activeCard.id, judgment, {
+      onRecordMcqJudgment(activeCard.id, judgment, {
         cardIndex: index,
         completedCount: completed,
         selectedChoices: [...selectedChoices],
@@ -386,7 +386,6 @@ export function ReviewerView({
         previousJudgment: prevJudgment,
         previousPendingTxId: null,
       });
-      if (txId) setPendingEvidenceTxId(txId);
     }
   };
 
@@ -400,7 +399,7 @@ export function ReviewerView({
       completedCount: completed,
       selectedChoices: [...selectedChoices],
       judgment: null,
-      preJudgmentCardSnapshot: preJudgmentSnapshot ?? undefined,
+      preJudgmentCardSnapshot: undefined,
       nextTypeMetadataJson: ratedCard.typeMetadataJson,
       isMultiSelect: mcqMeta?.isMultiSelect,
       pendingEvidenceTxId: null,

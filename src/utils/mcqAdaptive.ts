@@ -7,6 +7,7 @@ import type {
   McqStudentEvidence,
   AnswerProvenance,
   ReviewHistoryEntity,
+  StudyCardFilter,
 } from '../types/rush';
 
 export type AnswerIndicatorState = 'UNREVEALED' | 'REVEALED_UNRATED' | 'RIGHT' | 'WRONG';
@@ -556,6 +557,7 @@ export interface ReversibleReviewTransaction {
   deckId: string;
   parentDeckId: string | null;
   mode: 'RECALL' | 'CRAM';
+  filter?: StudyCardFilter;
   cardId: string;
   cardIndex: number;
   previousCompletedCount: number;
@@ -575,6 +577,66 @@ export interface ReversibleReviewTransaction {
 
 export const MAX_REVIEW_TRANSACTIONS = 50;
 export const REVIEW_TX_STORAGE_KEY = 'rush_web_review_tx_v1';
+
+/**
+ * Finds the latest un-reverted transaction matching the active study scope, mode,
+ * filter (FLASHCARDS vs MCQ), and active card set. Returns -1 if none qualifies.
+ */
+export function findLatestRevertibleTransactionIndex(
+  stack: readonly ReversibleReviewTransaction[],
+  options: {
+    scopeDeckIds?: ReadonlySet<string>;
+    mode?: 'RECALL' | 'CRAM';
+    filter?: StudyCardFilter;
+    allowedCardIds?: ReadonlySet<string>;
+  },
+): number {
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const candidate = stack[i];
+    if (candidate.revertedAt != null) continue;
+    if (options.mode && candidate.mode !== options.mode) continue;
+    if (options.scopeDeckIds && !options.scopeDeckIds.has(candidate.deckId)) continue;
+    if (options.filter && candidate.filter && candidate.filter !== options.filter) continue;
+    if (options.allowedCardIds && !options.allowedCardIds.has(candidate.cardId)) continue;
+    return i;
+  }
+  return -1;
+}
+
+/**
+ * Restores a single reverted card into the active study queue without altering other cards.
+ * Also prunes any duplicate trailing copy of that card appended by Recall minute-based re-queuing.
+ */
+export function applyCardRevertToQueue(
+  queue: readonly CardEntity[],
+  restoredCard: CardEntity,
+  targetIndex: number,
+  mode: 'RECALL' | 'CRAM',
+): { queue: CardEntity[]; index: number } {
+  const safeTarget = Math.max(0, targetIndex);
+  const next = [...queue];
+  const existingAt = next.findIndex((c) => c.id === restoredCard.id);
+
+  let restoredIdx: number;
+  if (existingAt === -1) {
+    restoredIdx = Math.min(safeTarget, next.length);
+    next.splice(restoredIdx, 0, restoredCard);
+  } else {
+    next[existingAt] = restoredCard;
+    restoredIdx = existingAt;
+  }
+
+  if (mode === 'RECALL') {
+    for (let i = next.length - 1; i > restoredIdx; i--) {
+      if (next[i].id === restoredCard.id) {
+        next.splice(i, 1);
+      }
+    }
+  }
+
+  const clampedIndex = Math.max(0, Math.min(restoredIdx, Math.max(0, next.length - 1)));
+  return { queue: next, index: clampedIndex };
+}
 
 export interface ReviewRevertResult {
   canRevert: boolean;

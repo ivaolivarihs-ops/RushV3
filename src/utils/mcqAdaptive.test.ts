@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CardEntity, ReviewHistoryEntity } from '../types/rush';
 import {
+  applyCardRevertToQueue,
   applyReversibleReviewRollback,
   computeChoiceFingerprint,
   decodeSelectedLabels,
   detectSataQuestion,
   encodeSelectedLabels,
   ensureStableChoices,
+  findLatestRevertibleTransactionIndex,
   formatProvenanceLabel,
   parseCardTypeMetadataSafe,
   reconcileChoicesAndEvidence,
@@ -350,3 +352,91 @@ test('resolveAnswerIndicatorState maps unrevealed/revealed/right/wrong accuratel
   assert.equal(resolveAnswerIndicatorState(true, 'RIGHT'), 'RIGHT');
   assert.equal(resolveAnswerIndicatorState(true, 'WRONG'), 'WRONG');
 });
+
+test('findLatestRevertibleTransactionIndex isolates scope, mode, filter, and active cards', () => {
+  const cardFlash = makeMcqCard({ id: 'card-flash', cardType: 'BASIC', deckId: 'deck-1' });
+  const cardMcq1 = makeMcqCard({ id: 'card-mcq-1', cardType: 'MULTIPLE_CHOICE', deckId: 'deck-1' });
+  const cardMcq2 = makeMcqCard({ id: 'card-mcq-2', cardType: 'MULTIPLE_CHOICE', deckId: 'deck-1' });
+  const makeTx = (overrides: Partial<ReversibleReviewTransaction>): ReversibleReviewTransaction => ({
+    txId: overrides.txId ?? 'tx',
+    deckId: overrides.deckId ?? 'deck-1',
+    parentDeckId: null,
+    mode: overrides.mode ?? 'CRAM',
+    filter: overrides.filter,
+    cardId: overrides.cardId ?? cardMcq1.id,
+    cardIndex: overrides.cardIndex ?? 0,
+    previousCompletedCount: 0,
+    previousCardSnapshot: overrides.previousCardSnapshot ?? cardMcq1,
+    updatedCardSnapshot: overrides.updatedCardSnapshot ?? cardMcq1,
+    previousDeckLastStudiedAt: null,
+    createdHistoryEntryId: null,
+    replacedHistoryEntryId: null,
+    previousSelectedChoices: [],
+    previousJudgment: overrides.previousJudgment ?? null,
+    previousCramEvaluation: overrides.previousCramEvaluation ?? null,
+    previousCramDifficulty: 'NONE',
+    recordedAt: 1000,
+    revertedAt: overrides.revertedAt ?? null,
+  });
+
+  const stack: ReversibleReviewTransaction[] = [
+    makeTx({ txId: 'tx-flash-recall', mode: 'RECALL', filter: 'FLASHCARDS', cardId: cardFlash.id, previousCardSnapshot: cardFlash }),
+    makeTx({ txId: 'tx-mcq-cram-1', mode: 'CRAM', filter: 'MCQ', cardId: cardMcq1.id, previousJudgment: null }),
+    makeTx({ txId: 'tx-mcq-cram-2', mode: 'CRAM', filter: 'MCQ', cardId: cardMcq2.id, previousJudgment: null, revertedAt: 2000 }),
+  ];
+
+  // MCQ Recall must NOT pick up Flashcard Recall or MCQ CRAM transactions
+  assert.equal(
+    findLatestRevertibleTransactionIndex(stack, {
+      scopeDeckIds: new Set(['deck-1']),
+      mode: 'RECALL',
+      filter: 'MCQ',
+      allowedCardIds: new Set([cardMcq1.id, cardMcq2.id]),
+    }),
+    -1,
+  );
+
+  // MCQ CRAM skips already-reverted tx-mcq-cram-2 and returns tx-mcq-cram-1
+  assert.equal(
+    findLatestRevertibleTransactionIndex(stack, {
+      scopeDeckIds: new Set(['deck-1']),
+      mode: 'CRAM',
+      filter: 'MCQ',
+      allowedCardIds: new Set([cardMcq1.id, cardMcq2.id]),
+    }),
+    1,
+  );
+
+  // Other deck scope returns -1
+  assert.equal(
+    findLatestRevertibleTransactionIndex(stack, {
+      scopeDeckIds: new Set(['deck-other']),
+      mode: 'CRAM',
+      filter: 'MCQ',
+      allowedCardIds: new Set([cardMcq1.id]),
+    }),
+    -1,
+  );
+});
+
+test('applyCardRevertToQueue restores single card and removes duplicate trailing Recall copy', () => {
+  const card1Before = makeMcqCard({ id: 'c1', reviewCount: 0, status: 'NEW' });
+  const card1AfterAgain = makeMcqCard({ id: 'c1', reviewCount: 1, status: 'LEARNING' });
+  const card2 = makeMcqCard({ id: 'c2', reviewCount: 0, status: 'NEW' });
+
+  // Simulate Recall minute-learning re-queue appending duplicate c1 at the end
+  const recallRes = applyCardRevertToQueue([card1AfterAgain, card2, card1AfterAgain], card1Before, 0, 'RECALL');
+  assert.equal(recallRes.index, 0);
+  assert.equal(recallRes.queue.length, 2);
+  assert.deepEqual(recallRes.queue[0], card1Before);
+  assert.deepEqual(recallRes.queue[1], card2);
+
+  // Reverting card 2 in CRAM restores ONLY card 2 and leaves card 1 untouched
+  const card2Updated = makeMcqCard({ id: 'c2', cramDifficulty: 'DIFFICULT', cramReviewCount: 1 });
+  const cramRes = applyCardRevertToQueue([card1AfterAgain, card2Updated], card2, 1, 'CRAM');
+  assert.equal(cramRes.index, 1);
+  assert.equal(cramRes.queue.length, 2);
+  assert.deepEqual(cramRes.queue[0], card1AfterAgain);
+  assert.deepEqual(cramRes.queue[1], card2);
+});
+
