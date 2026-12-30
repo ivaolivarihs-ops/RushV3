@@ -43,6 +43,7 @@ import {
 } from './types/rush';
 import {
   collectDescendantDeckIds,
+  formatLocalDateKey,
   resolveDeckCategorizationIds,
   wouldCreateDeckCycle,
 } from './utils/deckOrganizer';
@@ -239,11 +240,18 @@ export default function App() {
     }));
   };
 
+  const reviewSessionIdRef = useRef<string>(createUuid());
+  const lastReviewEventAtRef = useRef<number>(Date.now());
+
   const handleUpdateSchedulingSettings = (updated: FsrsUserSettings) => {
     const sanitized = sanitizeRecallSchedulingSettings(updated);
     commit((prev) => ({
       ...prev,
-      settings: { ...prev.settings, schedulingSettings: sanitized },
+      settings: {
+        ...prev.settings,
+        schedulingSettings: sanitized,
+        schedulingSettingsUpdatedAt: Date.now(),
+      },
     }));
     notify('FSRS-6 scheduling settings saved');
   };
@@ -952,6 +960,11 @@ export default function App() {
       studyFilter ??
       (resolveEffectiveCardType(target) === 'MULTIPLE_CHOICE' ? 'MCQ' : 'FLASHCARDS');
 
+    const elapsedSincePrev = now - lastReviewEventAtRef.current;
+    lastReviewEventAtRef.current = now;
+    const measuredDurationMs =
+      elapsedSincePrev >= 250 && elapsedSincePrev <= 300_000 ? elapsedSincePrev : 0;
+
     const createdHistoryEntry = {
       id: historyId,
       cardId,
@@ -963,8 +976,9 @@ export default function App() {
       difficultyAfter: nextCard.difficulty,
       stabilityAfter: nextCard.stability,
       reviewedAt: now,
-      sessionId: 'web-session',
-      durationMs: 2500,
+      reviewedLocalDate: formatLocalDateKey(new Date(now)),
+      sessionId: reviewSessionIdRef.current,
+      durationMs: measuredDurationMs,
       deletedAt: null,
       reviewType,
       schedulerVersion: !activeScheduling.fsrsEnabled
@@ -1043,6 +1057,7 @@ export default function App() {
       cramDifficulty: difficulty,
       cramReviewCount: target.cramReviewCount + 1,
       lastCramStudiedAt: now,
+      updatedAt: now,
     };
     const preSnapshot = ctx?.preJudgmentCardSnapshot
       ? { ...ctx.preJudgmentCardSnapshot }

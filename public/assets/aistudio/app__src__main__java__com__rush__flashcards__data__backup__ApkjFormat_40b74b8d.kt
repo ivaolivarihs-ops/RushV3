@@ -38,23 +38,48 @@ data class RushAttachmentDigest(
 )
 
 @Serializable
-data class HierarchyNodeRefDto(
-    val id: String,
-    val level: String,
-    val name: String,
-    val categoryId: String? = null,
-    val parentId: String? = null
+data class CardTypeBreakdownDto(
+    val basic: Int = 0,
+    val cloze: Int = 0,
+    val multipleChoice: Int = 0
 )
 
 @Serializable
+data class DeckCategoryIdsDto(
+    val categoryId: String? = null,
+    val programCategoryId: String? = null,
+    val courseCategoryId: String? = null,
+    val topicCategoryId: String? = null
+)
+
+@Serializable
+data class HierarchyNodeRefDto(
+    val id: String = "",
+    val level: String = "UNCLASSIFIED",
+    val name: String = "",
+    val label: String? = null,
+    val categoryId: String? = null,
+    val parentId: String? = null
+) {
+    fun effectiveName(): String = name.ifBlank { label.orEmpty() }
+}
+
+@Serializable
 data class DeckCategorizationRecordDto(
-    val deckId: String,
-    val assignedLevel: String,
+    val deckId: String = "",
+    val assignedLevel: String = "UNCLASSIFIED",
     val source: String = "AUTO",
+    val isManualOverride: Boolean? = null,
     val confidence: Double = 0.75,
     val reason: String = "",
     val parentDeckId: String? = null,
     val hierarchy: Map<String, HierarchyNodeRefDto> = emptyMap(),
+    val program: HierarchyNodeRefDto? = null,
+    val course: HierarchyNodeRefDto? = null,
+    val majorTopic: HierarchyNodeRefDto? = null,
+    val subtopic: HierarchyNodeRefDto? = null,
+    val specificLearningArea: HierarchyNodeRefDto? = null,
+    val categoryIds: DeckCategoryIdsDto? = null,
     val updatedAt: Long = System.currentTimeMillis(),
     val confirmedAt: Long? = null
 )
@@ -63,8 +88,62 @@ data class DeckCategorizationRecordDto(
 data class HierarchicalCategorizationMetadataDto(
     val schemaVersion: Int = 1,
     val updatedAt: Long = System.currentTimeMillis(),
+    val generatedAt: Long? = null,
     val records: Map<String, DeckCategorizationRecordDto> = emptyMap()
 )
+
+/**
+ * Single source of truth separating portable study configuration (safe to export/sync in `.rush`)
+ * from device-local configuration, OAuth tokens, UI preferences, and transient caches.
+ */
+object PortableSettingsPolicy {
+    const val KEY_SCHEDULING_SETTINGS = "rush_scheduling_settings_v1"
+    const val LEGACY_KEY_SCHEDULING_SETTINGS = "scheduling_settings_v1"
+    const val KEY_SCHEDULING_SETTINGS_UPDATED_AT = "rush_scheduling_settings_updated_at"
+    const val LEGACY_KEY_SCHEDULING_SETTINGS_UPDATED_AT = "scheduling_settings_updated_at"
+    const val KEY_DIAGNOSTIC_LAST_COMPLETED_AT = "diagnostic_last_completed_at"
+
+    val PORTABLE_KEYS: Set<String> = setOf(
+        KEY_SCHEDULING_SETTINGS,
+        LEGACY_KEY_SCHEDULING_SETTINGS,
+        KEY_SCHEDULING_SETTINGS_UPDATED_AT,
+        LEGACY_KEY_SCHEDULING_SETTINGS_UPDATED_AT,
+        KEY_DIAGNOSTIC_LAST_COMPLETED_AT
+    )
+
+    val PROGRESS_ONLY_KEYS: Set<String> = setOf(
+        KEY_DIAGNOSTIC_LAST_COMPLETED_AT
+    )
+
+    fun canonicalKey(key: String): String = when (key) {
+        LEGACY_KEY_SCHEDULING_SETTINGS -> KEY_SCHEDULING_SETTINGS
+        LEGACY_KEY_SCHEDULING_SETTINGS_UPDATED_AT -> KEY_SCHEDULING_SETTINGS_UPDATED_AT
+        else -> key
+    }
+
+    fun isPortableKey(key: String, includeProgress: Boolean = true): Boolean {
+        val canonical = canonicalKey(key)
+        if (canonical !in PORTABLE_KEYS) return false
+        if (!includeProgress && canonical in PROGRESS_ONLY_KEYS) return false
+        return true
+    }
+
+    fun filterPortable(
+        settings: List<AppSettingsEntity>,
+        includeProgress: Boolean = true
+    ): List<AppSettingsEntity> {
+        val byCanonical = LinkedHashMap<String, AppSettingsEntity>()
+        settings.forEach { entry ->
+            if (!isPortableKey(entry.key, includeProgress)) return@forEach
+            val canonical = canonicalKey(entry.key)
+            // Prefer canonical key over legacy alias if both appear in the same list
+            if (canonical !in byCanonical || entry.key == canonical) {
+                byCanonical[canonical] = if (entry.key == canonical) entry else entry.copy(key = canonical)
+            }
+        }
+        return byCanonical.values.toList()
+    }
+}
 
 @Serializable
 data class ApkjManifest(
@@ -76,13 +155,19 @@ data class ApkjManifest(
     val scope: ExportScope = ExportScope.FULL,
     val deckCount: Int = 0,
     val cardCount: Int = 0,
+    val cardTypeBreakdown: CardTypeBreakdownDto = CardTypeBreakdownDto(),
     val historyCount: Int = 0,
+    val reviewHistoryCount: Int? = null,
     val noteCount: Int = 0,
     val attachmentCount: Int = 0,
     val includeProgress: Boolean = true,
     val payloadSha256: String = "",
     val attachments: List<RushAttachmentDigest> = emptyList(),
     val parameterSetCount: Int = 0,
+    val cramSessionCount: Int = 0,
+    val cramQuestionStateCount: Int = 0,
+    val diagnosticAssessmentCount: Int = 0,
+    val diagnosticQuestionResultCount: Int = 0,
     val categoryCount: Int = 0,
     val categorizedDeckCount: Int = 0,
     val programCount: Int = 0,

@@ -70,6 +70,7 @@ export interface HierarchyNodeRef {
   id: string;
   label: string;
   level: Exclude<HierarchyLevel, 'UNCLASSIFIED'>;
+  categoryId?: string | null;
 }
 
 export interface DeckCategorizationRecord {
@@ -166,6 +167,8 @@ export interface CardTypeMetadata {
     question?: string;
     choices: McqChoice[];
     correctLabel: string;
+    /** Cross-platform alias synchronized with Android McqMetadata.correctAnswer */
+    correctAnswer?: string | null;
     rationale?: string;
     /** Raw imported answer key kept strictly separate from student evidence */
     importedCorrectAnswer?: string | null;
@@ -178,6 +181,7 @@ export interface CardTypeMetadata {
     multiSelectOverride?: boolean | null;
     answerStatus?: AnswerProvenance;
     studentEvidence?: McqStudentEvidence;
+    [extraKey: string]: unknown;
   };
 }
 
@@ -231,6 +235,8 @@ export interface DeckEntity {
   isFavorite: boolean;
   isArchived: boolean;
   sortOrder: number;
+  /** Android deck activity feed cutoff timestamp preserved across cross-platform round-trips */
+  activityClearedAt?: number | null;
   createdAt: number;
   updatedAt: number;
   lastStudiedAt: number | null;
@@ -400,6 +406,8 @@ export interface ReviewHistoryEntity {
   difficultyAfter: number;
   stabilityAfter: number;
   reviewedAt: number;
+  /** Local calendar day (YYYY-MM-DD) captured at review time so heatmap dates never drift across timezones */
+  reviewedLocalDate?: string | null;
   sessionId: string;
   durationMs: number;
   deletedAt: number | null;
@@ -409,6 +417,90 @@ export interface ReviewHistoryEntity {
   parameterSetId?: string;
   /** Transaction ID when soft-deleted as a compensating tombstone by Revert */
   revertedTxId?: string;
+}
+
+export interface CramSessionEntity {
+  id: string;
+  deckId: string;
+  difficultyFilterKey?: string;
+  cardFilterKey?: string;
+  status: 'IN_PROGRESS' | 'COMPLETED' | 'ABANDONED' | string;
+  cardIdsOrderJson?: string;
+  currentIndex?: number;
+  totalQuestions?: number;
+  answeredCount?: number;
+  correctCount?: number;
+  incorrectCount?: number;
+  rightCount?: number;
+  wrongCount?: number;
+  skippedCount?: number;
+  accuracyPercent?: number;
+  scorePercent?: number;
+  startedAt?: number;
+  completedAt?: number | null;
+  updatedAt: number;
+  [extraKey: string]: unknown;
+}
+
+export interface CramQuestionStateEntity {
+  id: string;
+  sessionId: string;
+  cardId: string;
+  orderIndex: number;
+  selectedChoiceLabel?: string | null;
+  selectedChoicesJson?: string | null;
+  submittedAnswerText?: string | null;
+  isRationaleRevealed?: boolean;
+  isRevealed?: boolean;
+  evaluation: 'UNRATED' | 'RIGHT' | 'WRONG' | string;
+  isSkipped?: boolean;
+  evaluatedAt?: number | null;
+  answeredAt?: number | null;
+  updatedAt: number;
+  [extraKey: string]: unknown;
+}
+
+export interface DiagnosticAssessmentEntity {
+  id: string;
+  startedAt?: number;
+  completedAt?: number | null;
+  status?: string;
+  totalQuestions?: number;
+  correctCount?: number;
+  incorrectCount?: number;
+  unansweredCount?: number;
+  accuracyPercent?: number;
+  totalDurationMs?: number;
+  updatedAt?: number;
+  [extraKey: string]: unknown;
+}
+
+export interface DiagnosticQuestionResultEntity {
+  id: string;
+  assessmentId: string;
+  orderIndex?: number;
+  cardId: string;
+  sourceDeckId?: string | null;
+  deckId?: string | null;
+  isCorrect?: boolean;
+  answeredAt?: number | null;
+  [extraKey: string]: unknown;
+}
+
+export interface ActivityLogEntity {
+  id: string;
+  type: string;
+  itemName?: string;
+  deckId?: string | null;
+  deckPath?: string | null;
+  details?: string;
+  timestamp: number;
+  [extraKey: string]: unknown;
+}
+
+export interface PortableSettingEntry {
+  key: string;
+  value: string;
 }
 
 export interface NoteBlock {
@@ -481,6 +573,8 @@ export interface AppSettings {
   textScale?: number;
   /** Persisted FSRS-6 scheduling preferences matching Android SchedulingSettings */
   schedulingSettings?: FsrsUserSettings;
+  /** Timestamp of last user update to schedulingSettings for deterministic merge conflict resolution */
+  schedulingSettingsUpdatedAt?: number;
 }
 
 export interface RushCollection {
@@ -495,6 +589,14 @@ export interface RushCollection {
   fsrsParameterSets?: FsrsParameterSetEntity[];
   /** Persistent 5-tier automatic/manual hierarchical categorization metadata */
   categorizationMetadata?: HierarchicalCategorizationMetadata;
+  /** Portable Cram session & question-state records preserved across Android & Web round-trips */
+  cramSessions?: CramSessionEntity[];
+  cramQuestionStates?: CramQuestionStateEntity[];
+  /** Portable Weekly Diagnostic records preserved across Android & Web round-trips */
+  diagnosticAssessments?: DiagnosticAssessmentEntity[];
+  diagnosticQuestionResults?: DiagnosticQuestionResultEntity[];
+  /** Portable study activity log records preserved across Android & Web round-trips */
+  activityLogs?: ActivityLogEntity[];
 }
 
 export type ExportFormat = 'RUSH' | 'APKG' | 'CSV' | 'TSV' | 'TXT' | 'JSON';

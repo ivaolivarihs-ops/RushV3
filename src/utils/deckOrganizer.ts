@@ -558,13 +558,25 @@ export function formatDateKeyLabel(dateKey: string): string {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+const LOCAL_DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 export function buildHeatmapCounts(
   reviewHistory: readonly ReviewHistoryEntity[],
 ): Map<string, number> {
   const counts = new Map<string, number>();
+  const seenIds = new Set<string>();
   for (const h of reviewHistory) {
-    if (h.deletedAt || !Number.isFinite(h.reviewedAt)) continue;
-    const key = formatLocalDateKey(new Date(h.reviewedAt));
+    if (!h || h.deletedAt || h.reviewType === 'CRAM') continue;
+    if (h.id) {
+      if (seenIds.has(h.id)) continue;
+      seenIds.add(h.id);
+    }
+    const explicitDate =
+      typeof h.reviewedLocalDate === 'string' && LOCAL_DATE_KEY_RE.test(h.reviewedLocalDate)
+        ? h.reviewedLocalDate
+        : null;
+    if (!explicitDate && !Number.isFinite(h.reviewedAt)) continue;
+    const key = explicitDate ?? formatLocalDateKey(new Date(h.reviewedAt));
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return counts;

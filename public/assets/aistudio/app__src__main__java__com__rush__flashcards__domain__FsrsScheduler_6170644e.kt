@@ -372,14 +372,19 @@ object FsrsScheduler {
         return (1.0 + factor * elapsedDays / stability).pow(decay)
     }
 
-    private fun deterministicFuzzFactor(cardId: String, reviewCount: Int): Double {
-        var h = cardId.hashCode().toLong() * -0x61C8864680B583EBL
-        h = h xor (reviewCount.toLong() + -0x61C8864680B583EBL)
-        h = (h xor (h ushr 30)) * -0x40A7B892E31B1A47L
-        h = (h xor (h ushr 27)) * -0x6B2FB644ECBE3D2FL
-        h = h xor (h ushr 31)
-        val positive = (h ushr 11).toDouble()
-        return (positive / (1L shl 53).toDouble()).coerceIn(0.0, 0.999999999)
+    /**
+     * Cross-platform 32-bit FNV-1a deterministic fuzz factor over UTF-16 code units of
+     * `"$cardId:$reviewCount"`, producing bit-for-bit identical values on Android and Web/Desktop.
+     */
+    internal fun deterministicFuzzFactor(cardId: String, reviewCount: Int): Double {
+        var h = 0x811c9dc5.toInt()
+        val key = "$cardId:$reviewCount"
+        for (i in key.indices) {
+            h = h xor key[i].code
+            h *= 0x01000193
+        }
+        val unsigned = h.toLong() and 0xFFFFFFFFL
+        return ((unsigned % 1_000_000L).toDouble()) / 1_000_000.0
     }
 
     /**

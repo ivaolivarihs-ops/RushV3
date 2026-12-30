@@ -1044,7 +1044,7 @@ export function ImportView({
           {pendingRush && (
             <div className="text-xs tabular-nums p-3 rounded-xl space-y-1" style={{ backgroundColor: 'var(--rush-surface-2)' }}>
               <div>
-                Card types: {pendingRush.manifest.cardTypeBreakdown.basic} Basic · {pendingRush.manifest.cardTypeBreakdown.cloze} Cloze · {pendingRush.manifest.cardTypeBreakdown.multipleChoice} Multiple Choice · Integrity SHA-256 verified
+                Card types: {pendingRush.manifest.cardTypeBreakdown?.basic ?? 0} Basic · {pendingRush.manifest.cardTypeBreakdown?.cloze ?? 0} Cloze · {pendingRush.manifest.cardTypeBreakdown?.multipleChoice ?? 0} Multiple Choice · Integrity SHA-256 verified
               </div>
               {((pendingRush.manifest.classifiedDeckCount ?? 0) > 0 ||
                 (pendingRush.manifest.programCount ?? 0) > 0 ||

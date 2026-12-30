@@ -174,8 +174,8 @@ export function forgettingCurve(
   return Math.pow(1.0 + (factor * Math.max(0, elapsedDays)) / stability, decay);
 }
 
-function deterministicFuzzFactor(cardId: string, reviewCount: number): number {
-  // 32-bit FNV-1a-style deterministic hash seeded by cardId and reviewCount
+export function deterministicFuzzFactor(cardId: string, reviewCount: number): number {
+  // 32-bit FNV-1a deterministic hash over UTF-16 code units matching Android FsrsScheduler.deterministicFuzzFactor
   let h = 0x811c9dc5;
   const key = `${cardId}:${reviewCount}`;
   for (let i = 0; i < key.length; i++) {

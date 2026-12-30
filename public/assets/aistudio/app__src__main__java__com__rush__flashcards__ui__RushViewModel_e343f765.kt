@@ -365,8 +365,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val activityLogs: StateFlow<List<ActivityLogEntity>> = repo.observeActivityLogs(150)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val heatmapCounts: StateFlow<Map<LocalDate, Int>> = repo.observeHeatmapTimestamps()
-        .map { timestamps -> DeckOrganizer.buildHeatmapCounts(timestamps) }
+    val heatmapCounts: StateFlow<Map<LocalDate, Int>> = repo.observeHeatmapRecords()
+        .map { stamps -> DeckOrganizer.buildHeatmapCountsFromStamps(stamps) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val totalReviews: StateFlow<Int> = repo.observeTotalReviews()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)

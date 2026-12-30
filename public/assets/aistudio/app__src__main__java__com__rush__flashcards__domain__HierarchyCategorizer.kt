@@ -1008,16 +1008,27 @@ object HierarchyCategorizer {
 
     fun remapForImport(
         incoming: HierarchicalCategorizationMetadataDto?,
-        categoryIdRemap: Map<String, String>
+        categoryIdRemap: Map<String, String>,
+        deckIdRemap: Map<String, String> = emptyMap()
     ): HierarchicalCategorizationMetadataDto? {
         if (incoming == null || incoming.records.isEmpty()) return null
-        if (categoryIdRemap.isEmpty()) return incoming
-        val remappedRecords = incoming.records.mapValues { (_, record) ->
-            record.copy(
-                hierarchy = record.hierarchy.mapValues { (_, node) ->
-                    val newCatId = node.categoryId?.let { categoryIdRemap[it] ?: it }
-                    node.copy(categoryId = newCatId)
-                }
+        if (categoryIdRemap.isEmpty() && deckIdRemap.isEmpty()) return incoming
+        val remappedRecords = LinkedHashMap<String, DeckCategorizationRecordDto>(incoming.records.size)
+        for ((keyDeckId, record) in incoming.records) {
+            val rawDeckId = record.deckId.ifBlank { keyDeckId }
+            val mappedDeckId = deckIdRemap[rawDeckId] ?: rawDeckId
+            val mappedParentDeckId = record.parentDeckId?.let { deckIdRemap[it] ?: it }
+            val mappedHierarchy = record.hierarchy.mapValues { (_, node) ->
+                val newCatId = node.categoryId?.let { categoryIdRemap[it] ?: it }
+                node.copy(
+                    name = node.effectiveName(),
+                    categoryId = newCatId
+                )
+            }
+            remappedRecords[mappedDeckId] = record.copy(
+                deckId = mappedDeckId,
+                parentDeckId = mappedParentDeckId,
+                hierarchy = mappedHierarchy
             )
         }
         return incoming.copy(records = remappedRecords)

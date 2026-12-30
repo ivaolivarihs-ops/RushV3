@@ -33,7 +33,7 @@ data class ReviewHistoryEntity(
     val rating: ReviewRating,
     val previousIntervalDays: Double,
     val newIntervalDays: Double,
-    val dueAt: Long,
+    val dueAt: Long = 0L,
     val difficultyAfter: Double,
     val stabilityAfter: Double,
     val reviewedAt: Long = System.currentTimeMillis(),
@@ -45,5 +45,6 @@ data class ReviewHistoryEntity(
     @ColumnInfo(defaultValue = "'FSRS-6-v1'")
     val schedulerVersion: String = FsrsParameterSetEntity.DEFAULT_SCHEDULER_VERSION,
     @ColumnInfo(defaultValue = "'default_fsrs6_v1'")
-    val parameterSetId: String = FsrsParameterSetEntity.DEFAULT_PARAMETER_SET_ID
+    val parameterSetId: String = FsrsParameterSetEntity.DEFAULT_PARAMETER_SET_ID,
+    val reviewedLocalDate: String? = null
 )

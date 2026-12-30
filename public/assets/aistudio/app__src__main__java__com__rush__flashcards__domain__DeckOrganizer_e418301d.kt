@@ -730,6 +730,26 @@ object DeckOrganizer {
         return counts
     }
 
+    /**
+     * Timezone-stable Study Heatmap builder: prefers the stored ISO-8601 local date captured
+     * when the review occurred (`reviewedLocalDate`), falling back to local conversion of
+     * `reviewedAt` for legacy rows created prior to Room v17.
+     */
+    fun buildHeatmapCountsFromStamps(
+        stamps: List<com.rush.flashcards.data.local.dao.HeatmapReviewStamp>,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Map<LocalDate, Int> {
+        val counts = HashMap<LocalDate, Int>()
+        for (stamp in stamps) {
+            val explicitDate = stamp.reviewedLocalDate
+                ?.takeIf { it.length == 10 }
+                ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            val date = explicitDate ?: Instant.ofEpochMilli(stamp.reviewedAt).atZone(zoneId).toLocalDate()
+            counts[date] = (counts[date] ?: 0) + 1
+        }
+        return counts
+    }
+
     fun computeYearlyHeatmapStats(
         dailyCounts: Map<LocalDate, Int>,
         selectedYear: Int,

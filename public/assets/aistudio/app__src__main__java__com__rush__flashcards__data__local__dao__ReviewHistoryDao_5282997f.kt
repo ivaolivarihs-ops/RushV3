@@ -10,6 +10,11 @@ data class ReviewHistoryItem(
     val cardFront: String
 )
 
+data class HeatmapReviewStamp(
+    val reviewedAt: Long,
+    val reviewedLocalDate: String?
+)
+
 @Dao
 interface ReviewHistoryDao {
     @Query("""
@@ -23,8 +28,11 @@ interface ReviewHistoryDao {
     """)
     fun observeRecentHistory(): Flow<List<ReviewHistoryItem>>
 
-    @Query("SELECT reviewedAt FROM review_history WHERE deletedAt IS NULL ORDER BY reviewedAt ASC")
+    @Query("SELECT reviewedAt FROM review_history WHERE deletedAt IS NULL AND reviewType != 'CRAM' ORDER BY reviewedAt ASC")
     fun observeAllReviewedTimestamps(): Flow<List<Long>>
+
+    @Query("SELECT reviewedAt, reviewedLocalDate FROM review_history WHERE deletedAt IS NULL AND reviewType != 'CRAM' ORDER BY reviewedAt ASC")
+    fun observeHeatmapRecords(): Flow<List<HeatmapReviewStamp>>
 
     @Query("SELECT * FROM review_history WHERE deletedAt IS NULL ORDER BY reviewedAt ASC")
     fun observeAllHistory(): Flow<List<ReviewHistoryEntity>>
@@ -35,11 +43,17 @@ interface ReviewHistoryDao {
     @Query("SELECT * FROM review_history WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<ReviewHistoryEntity>
 
+    @Query("SELECT * FROM review_history")
+    suspend fun getAllIncludingDeletedOnce(): List<ReviewHistoryEntity>
+
     @Query("SELECT MAX(reviewedAt) FROM review_history WHERE deletedAt IS NULL")
     suspend fun getLatestReviewedAt(): Long?
 
     @Query("SELECT * FROM review_history WHERE deckId IN (:deckIds) AND deletedAt IS NULL")
     suspend fun getByDeckIdsOnce(deckIds: List<String>): List<ReviewHistoryEntity>
+
+    @Query("SELECT * FROM review_history WHERE deckId IN (:deckIds)")
+    suspend fun getByDeckIdsIncludingDeletedOnce(deckIds: List<String>): List<ReviewHistoryEntity>
 
     @Query("SELECT * FROM review_history WHERE cardId = :cardId AND deletedAt IS NULL")
     suspend fun getByCardOnce(cardId: String): List<ReviewHistoryEntity>
@@ -71,9 +85,9 @@ interface ReviewHistoryDao {
     @Query("DELETE FROM review_history")
     suspend fun deleteAll()
 
-    @Query("SELECT COUNT(*) FROM review_history WHERE deletedAt IS NULL")
+    @Query("SELECT COUNT(*) FROM review_history WHERE deletedAt IS NULL AND reviewType != 'CRAM'")
     fun observeTotalReviewsCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM review_history WHERE deletedAt IS NULL AND rating != 'AGAIN'")
+    @Query("SELECT COUNT(*) FROM review_history WHERE deletedAt IS NULL AND reviewType != 'CRAM' AND rating != 'AGAIN'")
     fun observeKnownReviewsCount(): Flow<Int>
 }

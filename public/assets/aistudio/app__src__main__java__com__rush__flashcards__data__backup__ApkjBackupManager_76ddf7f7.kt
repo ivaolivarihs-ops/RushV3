@@ -2,12 +2,14 @@ package com.rush.flashcards.data.backup
 
 import com.rush.flashcards.data.local.CardImageStorage
 import com.rush.flashcards.data.local.NoteAttachmentStorage
-import com.rush.flashcards.data.local.entity.CategoryLevel
 import com.rush.flashcards.data.local.entity.CardStatus
+import com.rush.flashcards.data.local.entity.CardType
+import com.rush.flashcards.data.local.entity.CategoryLevel
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.data.local.entity.NoteRichCodec
 import com.rush.flashcards.data.local.entity.NoteRichDocument
+import com.rush.flashcards.domain.CardTypeDetector
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -71,8 +73,11 @@ class ApkjBackupManager(
     ): ApkjManifest {
         checkCancelled(isCancelled)
         onProgress?.invoke(TransferPhase.PROCESSING, 12, "Streaming payload to disk...")
+        val sanitizedSettingsPayload = payload.copy(
+            settings = PortableSettingsPolicy.filterPortable(payload.settings, includeProgress)
+        )
         val normalizedPayload = normalizePayload(
-            if (includeProgress) payload else stripProgress(payload)
+            if (includeProgress) sanitizedSettingsPayload else stripProgress(sanitizedSettingsPayload)
         )
         val tempPayloadFile = File.createTempFile("rush_export_payload_", ".json", scratchDir)
         try {
@@ -149,6 +154,11 @@ class ApkjBackupManager(
         onProgress?.invoke(TransferPhase.EXPORTING, 48, "Building manifest...")
         val activeCategories = normalizedPayload.categories.filter { it.deletedAt == null }
         val metaRecords = normalizedPayload.categorizationMetadata?.records.orEmpty()
+        val breakdown = CardTypeBreakdownDto(
+            basic = normalizedPayload.cards.count { it.cardType == CardType.BASIC },
+            cloze = normalizedPayload.cards.count { it.cardType == CardType.CLOZE },
+            multipleChoice = normalizedPayload.cards.count { it.cardType == CardType.MULTIPLE_CHOICE }
+        )
         val manifest = ApkjManifest(
             format = formatId,
             formatVersion = ApkjManifest.CURRENT_VERSION,
@@ -156,13 +166,19 @@ class ApkjBackupManager(
             scope = scope,
             deckCount = normalizedPayload.decks.size,
             cardCount = normalizedPayload.cards.size,
+            cardTypeBreakdown = breakdown,
             historyCount = normalizedPayload.reviewHistory.size,
+            reviewHistoryCount = normalizedPayload.reviewHistory.size,
             noteCount = normalizedPayload.deckNotes.count { it.deletedAt == null },
             attachmentCount = attachmentDigests.size,
             includeProgress = includeProgress,
             payloadSha256 = checksum,
             attachments = attachmentDigests,
             parameterSetCount = normalizedPayload.fsrsParameterSets.size,
+            cramSessionCount = normalizedPayload.cramSessions.size,
+            cramQuestionStateCount = normalizedPayload.cramQuestionStates.size,
+            diagnosticAssessmentCount = normalizedPayload.diagnosticAssessments.size,
+            diagnosticQuestionResultCount = normalizedPayload.diagnosticQuestionResults.size,
             categoryCount = activeCategories.size,
             categorizedDeckCount = normalizedPayload.decks.count {
                 it.deletedAt == null && (
@@ -362,28 +378,45 @@ class ApkjBackupManager(
                             hasPayloadFile = true
                             onProgress?.invoke(TransferPhase.PROCESSING, 50, "Validating data...")
                         }
-                        entry.name.startsWith("images/") -> {
-                            val fileName = sanitizePortableName(entry.name.removePrefix("images/"))
+                        entry.name.startsWith("images/") || entry.name.startsWith("media/card_images/") -> {
+                            val rawSubPath = if (entry.name.startsWith("images/")) {
+                                entry.name.removePrefix("images/")
+                            } else {
+                                entry.name.removePrefix("media/card_images/")
+                            }
+                            val fileName = sanitizePortableName(rawSubPath)
                             if (fileName != null) {
                                 val target = imageStorage?.getFile(fileName)
-                                actualAttachmentDigests["images/$fileName"] = streamEntryToFileAndHash(
+                                val hash = streamEntryToFileAndHash(
                                     input = zis,
                                     targetFile = if (target != null && (!target.exists() || target.length() == 0L)) target else null,
                                     isCancelled = isCancelled
                                 )
+                                actualAttachmentDigests[entry.name] = hash
+                                actualAttachmentDigests["images/$fileName"] = hash
+                                if (imageStorage != null) {
+                                    restoredAttachmentCount++
+                                }
                             }
                             val pct = (52 + (entriesProcessed * 2).coerceAtMost(24))
                             onProgress?.invoke(TransferPhase.PROCESSING, pct, "Reading file (media $entriesProcessed)...")
                         }
-                        entry.name.startsWith("note_attachments/") -> {
-                            val fileName = sanitizePortableName(entry.name.removePrefix("note_attachments/"))
+                        entry.name.startsWith("note_attachments/") || entry.name.startsWith("media/note_attachments/") -> {
+                            val rawSubPath = if (entry.name.startsWith("note_attachments/")) {
+                                entry.name.removePrefix("note_attachments/")
+                            } else {
+                                entry.name.removePrefix("media/note_attachments/")
+                            }
+                            val fileName = sanitizePortableName(rawSubPath)
                             if (fileName != null) {
                                 val target = noteAttachmentStorage?.getFile(fileName)
-                                actualAttachmentDigests["note_attachments/$fileName"] = streamEntryToFileAndHash(
+                                val hash = streamEntryToFileAndHash(
                                     input = zis,
                                     targetFile = if (target != null && (!target.exists() || target.length() == 0L)) target else null,
                                     isCancelled = isCancelled
                                 )
+                                actualAttachmentDigests[entry.name] = hash
+                                actualAttachmentDigests["note_attachments/$fileName"] = hash
                                 if (noteAttachmentStorage != null) {
                                     restoredAttachmentCount++
                                 }
@@ -419,7 +452,9 @@ class ApkjBackupManager(
             var missingAttachments = 0
             manifest.attachments.forEach { declared ->
                 checkCancelled(isCancelled)
+                val cleanDeclaredName = sanitizePortableName(declared.fileName)
                 val actualHash = actualAttachmentDigests[declared.archivePath]
+                    ?: cleanDeclaredName?.let { actualAttachmentDigests["images/$it"] ?: actualAttachmentDigests["note_attachments/$it"] }
                 if (actualHash == null) {
                     missingAttachments++
                 } else if (declared.sha256.isNotBlank()) {
@@ -449,8 +484,10 @@ class ApkjBackupManager(
 
     fun stripProgress(payload: ApkjPayload): ApkjPayload {
         return payload.copy(
+            decks = payload.decks.map { d -> d.copy(lastStudiedAt = null) },
             cards = payload.cards.map { c ->
                 c.copy(
+                    typeMetadataJson = CardTypeDetector.stripStudentEvidence(c.typeMetadataJson),
                     cramDifficulty = CramDifficulty.NONE,
                     cramReviewCount = 0,
                     lastCramStudiedAt = null,
@@ -468,10 +505,12 @@ class ApkjBackupManager(
                 )
             },
             reviewHistory = emptyList(),
+            settings = PortableSettingsPolicy.filterPortable(payload.settings, includeProgress = false),
             diagnosticAssessments = emptyList(),
             diagnosticQuestionResults = emptyList(),
             cramSessions = emptyList(),
-            cramQuestionStates = emptyList()
+            cramQuestionStates = emptyList(),
+            activityLogs = emptyList()
         )
     }
 
@@ -537,10 +576,66 @@ class ApkjBackupManager(
     fun readFromByteArray(bytes: ByteArray): ApkjInspectResult =
         readArchive(ByteArrayInputStream(bytes))
 
+    private fun normalizeCategorizationMetadata(
+        meta: HierarchicalCategorizationMetadataDto?
+    ): HierarchicalCategorizationMetadataDto? {
+        if (meta == null) return null
+        val normalizedRecords = LinkedHashMap<String, DeckCategorizationRecordDto>(meta.records.size)
+        for ((keyDeckId, raw) in meta.records) {
+            val deckId = raw.deckId.ifBlank { keyDeckId }
+            val mergedHierarchy = LinkedHashMap<String, HierarchyNodeRefDto>()
+            // 1. Copy existing Android hierarchy map entries (normalizing label -> name)
+            raw.hierarchy.forEach { (levelKey, node) ->
+                val resolvedName = node.effectiveName()
+                if (resolvedName.isNotBlank()) {
+                    mergedHierarchy[levelKey] = node.copy(name = resolvedName, label = resolvedName)
+                }
+            }
+            // 2. Merge Web flat tier fields if hierarchy map did not already populate them
+            fun addWebNode(levelKey: String, node: HierarchyNodeRefDto?, fallbackCatId: String?) {
+                if (node == null || mergedHierarchy.containsKey(levelKey)) return
+                val resolvedName = node.effectiveName()
+                if (resolvedName.isBlank()) return
+                mergedHierarchy[levelKey] = node.copy(
+                    id = node.id.ifBlank { "${levelKey.lowercase()}:${resolvedName.lowercase()}" },
+                    level = node.level.ifBlank { levelKey },
+                    name = resolvedName,
+                    label = resolvedName,
+                    categoryId = node.categoryId ?: fallbackCatId
+                )
+            }
+            addWebNode("PROGRAM", raw.program, raw.categoryIds?.programCategoryId)
+            addWebNode("COURSE", raw.course, raw.categoryIds?.courseCategoryId)
+            addWebNode("MAJOR_TOPIC", raw.majorTopic, raw.categoryIds?.topicCategoryId)
+            addWebNode("SUBTOPIC", raw.subtopic, raw.categoryIds?.topicCategoryId)
+            addWebNode("SPECIFIC_LEARNING_AREA", raw.specificLearningArea, raw.categoryIds?.topicCategoryId)
+
+            val resolvedSource = when {
+                raw.source.equals("MANUAL", ignoreCase = true) || raw.isManualOverride == true -> "MANUAL"
+                raw.source.equals("CONFIRMED", ignoreCase = true) -> "CONFIRMED"
+                raw.source.equals("UNCATEGORIZED", ignoreCase = true) -> "UNCATEGORIZED"
+                raw.source.equals("NORMAL", ignoreCase = true) -> "NORMAL"
+                else -> "AUTO"
+            }
+
+            normalizedRecords[deckId] = raw.copy(
+                deckId = deckId,
+                source = resolvedSource,
+                hierarchy = mergedHierarchy,
+                updatedAt = if (raw.updatedAt > 0L) raw.updatedAt else (meta.generatedAt ?: meta.updatedAt)
+            )
+        }
+        return meta.copy(
+            updatedAt = meta.generatedAt ?: meta.updatedAt,
+            records = normalizedRecords
+        )
+    }
+
     private fun normalizePayload(payload: ApkjPayload): ApkjPayload {
-        if (payload.deckNotes.isEmpty()) return payload
-        return payload.copy(
-            deckNotes = payload.deckNotes.map { note ->
+        val normalizedNotes = if (payload.deckNotes.isEmpty()) {
+            payload.deckNotes
+        } else {
+            payload.deckNotes.map { note ->
                 val doc = NoteRichCodec.decode(note.contentJson)
                 val sanitizedDoc = sanitizeNoteDocument(doc)
                 note.copy(
@@ -550,6 +645,15 @@ class ApkjBackupManager(
                     }
                 )
             }
+        }
+        val normalizedCards = payload.cards.map { card ->
+            if (card.typeMetadataJson.isNullOrBlank()) card
+            else card.copy(typeMetadataJson = CardTypeDetector.canonicalizeMetadataJson(card.typeMetadataJson))
+        }
+        return payload.copy(
+            cards = normalizedCards,
+            deckNotes = normalizedNotes,
+            categorizationMetadata = normalizeCategorizationMetadata(payload.categorizationMetadata)
         )
     }
 

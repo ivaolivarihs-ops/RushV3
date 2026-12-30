@@ -3,12 +3,17 @@ import {
   normalizeCategoryLevel,
   normalizeFsrsParameterSets,
   normalizeReviewType,
+  type ActivityLogEntity,
   type CardEntity,
   type CardImageEntity,
   type CategoryEntity,
+  type CramQuestionStateEntity,
+  type CramSessionEntity,
   type DeckCategorizationRecord,
   type DeckEntity,
   type DeckNoteEntity,
+  type DiagnosticAssessmentEntity,
+  type DiagnosticQuestionResultEntity,
   type HierarchicalCategorizationMetadata,
   type ReviewHistoryEntity,
   type RushCollection,
@@ -25,7 +30,7 @@ const ATTACHMENTS_DB_VERSION = 1;
 const ATTACHMENTS_STORE_NAME = 'files';
 
 const COLLECTION_DB_NAME = 'rush_web_collection_db_v2';
-const COLLECTION_DB_VERSION = 1;
+const COLLECTION_DB_VERSION = 2;
 const STORE_META = 'collection_meta';
 const STORE_CATEGORIES = 'categories';
 const STORE_DECKS = 'decks';
@@ -34,6 +39,11 @@ const STORE_DECK_CATEGORIZATION = 'deck_categorization';
 const STORE_REVIEW_HISTORY = 'review_history';
 const STORE_DECK_NOTES = 'deck_notes';
 const STORE_CARD_IMAGES = 'card_images';
+const STORE_CRAM_SESSIONS = 'cram_sessions';
+const STORE_CRAM_QUESTION_STATES = 'cram_question_states';
+const STORE_DIAGNOSTIC_ASSESSMENTS = 'diagnostic_assessments';
+const STORE_DIAGNOSTIC_QUESTION_RESULTS = 'diagnostic_question_results';
+const STORE_ACTIVITY_LOGS = 'activity_logs';
 
 export const NORMALIZED_STORE_BATCH_SIZE = 500;
 const MAX_URL_CACHE = 24;
@@ -120,6 +130,25 @@ function openCollectionDb(): Promise<IDBDatabase> {
         const store = db.createObjectStore(STORE_CARD_IMAGES, { keyPath: 'id' });
         store.createIndex('by_card', 'cardId', { unique: false });
       }
+      if (!db.objectStoreNames.contains(STORE_CRAM_SESSIONS)) {
+        const store = db.createObjectStore(STORE_CRAM_SESSIONS, { keyPath: 'id' });
+        store.createIndex('by_deck', 'deckId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_CRAM_QUESTION_STATES)) {
+        const store = db.createObjectStore(STORE_CRAM_QUESTION_STATES, { keyPath: 'id' });
+        store.createIndex('by_session', 'sessionId', { unique: false });
+        store.createIndex('by_card', 'cardId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_DIAGNOSTIC_ASSESSMENTS)) {
+        db.createObjectStore(STORE_DIAGNOSTIC_ASSESSMENTS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_DIAGNOSTIC_QUESTION_RESULTS)) {
+        const store = db.createObjectStore(STORE_DIAGNOSTIC_QUESTION_RESULTS, { keyPath: 'id' });
+        store.createIndex('by_assessment', 'assessmentId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORE_ACTIVITY_LOGS)) {
+        db.createObjectStore(STORE_ACTIVITY_LOGS, { keyPath: 'id' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error('Failed to open collection IndexedDB'));
@@ -128,6 +157,7 @@ function openCollectionDb(): Promise<IDBDatabase> {
 }
 
 function readAllFromStore<T>(db: IDBDatabase, storeName: string): Promise<T[]> {
+  if (!db.objectStoreNames.contains(storeName)) return Promise.resolve([]);
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readonly');
     const req = tx.objectStore(storeName).getAll();
@@ -299,6 +329,11 @@ export function normalizeLoadedCollection(parsed: RushCollection): RushCollectio
     decks: normalizedDecks,
     reviewHistory: normalizedHistory,
     fsrsParameterSets: normalizeFsrsParameterSets(parsed.fsrsParameterSets),
+    cramSessions: Array.isArray(parsed.cramSessions) ? parsed.cramSessions : [],
+    cramQuestionStates: Array.isArray(parsed.cramQuestionStates) ? parsed.cramQuestionStates : [],
+    diagnosticAssessments: Array.isArray(parsed.diagnosticAssessments) ? parsed.diagnosticAssessments : [],
+    diagnosticQuestionResults: Array.isArray(parsed.diagnosticQuestionResults) ? parsed.diagnosticQuestionResults : [],
+    activityLogs: Array.isArray(parsed.activityLogs) ? parsed.activityLogs : [],
   };
   return {
     ...loaded,
@@ -339,16 +374,33 @@ export async function loadCollectionFromIndexedDb(): Promise<RushCollection | nu
       return null;
     }
 
-    const [categories, decks, cards, catRecords, reviewHistory, deckNotes, cardImages] =
-      await Promise.all([
-        readAllFromStore<CategoryEntity>(db, STORE_CATEGORIES),
-        readAllFromStore<DeckEntity>(db, STORE_DECKS),
-        readAllFromStore<CardEntity>(db, STORE_CARDS),
-        readAllFromStore<DeckCategorizationRecord>(db, STORE_DECK_CATEGORIZATION),
-        readAllFromStore<ReviewHistoryEntity>(db, STORE_REVIEW_HISTORY),
-        readAllFromStore<DeckNoteEntity>(db, STORE_DECK_NOTES),
-        readAllFromStore<CardImageEntity>(db, STORE_CARD_IMAGES),
-      ]);
+    const [
+      categories,
+      decks,
+      cards,
+      catRecords,
+      reviewHistory,
+      deckNotes,
+      cardImages,
+      cramSessions,
+      cramQuestionStates,
+      diagnosticAssessments,
+      diagnosticQuestionResults,
+      activityLogs,
+    ] = await Promise.all([
+      readAllFromStore<CategoryEntity>(db, STORE_CATEGORIES),
+      readAllFromStore<DeckEntity>(db, STORE_DECKS),
+      readAllFromStore<CardEntity>(db, STORE_CARDS),
+      readAllFromStore<DeckCategorizationRecord>(db, STORE_DECK_CATEGORIZATION),
+      readAllFromStore<ReviewHistoryEntity>(db, STORE_REVIEW_HISTORY),
+      readAllFromStore<DeckNoteEntity>(db, STORE_DECK_NOTES),
+      readAllFromStore<CardImageEntity>(db, STORE_CARD_IMAGES),
+      readAllFromStore<CramSessionEntity>(db, STORE_CRAM_SESSIONS),
+      readAllFromStore<CramQuestionStateEntity>(db, STORE_CRAM_QUESTION_STATES),
+      readAllFromStore<DiagnosticAssessmentEntity>(db, STORE_DIAGNOSTIC_ASSESSMENTS),
+      readAllFromStore<DiagnosticQuestionResultEntity>(db, STORE_DIAGNOSTIC_QUESTION_RESULTS),
+      readAllFromStore<ActivityLogEntity>(db, STORE_ACTIVITY_LOGS),
+    ]);
 
     const recordsByDeckId: Record<string, DeckCategorizationRecord> = {};
     for (const rec of catRecords) {
@@ -378,6 +430,11 @@ export async function loadCollectionFromIndexedDb(): Promise<RushCollection | nu
       settings: metaMap.get('settings') as RushCollection['settings'],
       fsrsParameterSets: (metaMap.get('fsrsParameterSets') as RushCollection['fsrsParameterSets']) ?? [],
       categorizationMetadata,
+      cramSessions,
+      cramQuestionStates,
+      diagnosticAssessments,
+      diagnosticQuestionResults,
+      activityLogs,
     };
     return normalizeLoadedCollection(rawCollection);
   } catch {
@@ -420,6 +477,21 @@ export async function saveCollectionToIndexedDb(collection: RushCollection): Pro
     await replaceStoreChunked(db, STORE_REVIEW_HISTORY, collection.reviewHistory);
     await replaceStoreChunked(db, STORE_DECK_NOTES, collection.deckNotes);
     await replaceStoreChunked(db, STORE_CARD_IMAGES, collection.cardImages);
+    if (db.objectStoreNames.contains(STORE_CRAM_SESSIONS)) {
+      await replaceStoreChunked(db, STORE_CRAM_SESSIONS, collection.cramSessions ?? []);
+    }
+    if (db.objectStoreNames.contains(STORE_CRAM_QUESTION_STATES)) {
+      await replaceStoreChunked(db, STORE_CRAM_QUESTION_STATES, collection.cramQuestionStates ?? []);
+    }
+    if (db.objectStoreNames.contains(STORE_DIAGNOSTIC_ASSESSMENTS)) {
+      await replaceStoreChunked(db, STORE_DIAGNOSTIC_ASSESSMENTS, collection.diagnosticAssessments ?? []);
+    }
+    if (db.objectStoreNames.contains(STORE_DIAGNOSTIC_QUESTION_RESULTS)) {
+      await replaceStoreChunked(db, STORE_DIAGNOSTIC_QUESTION_RESULTS, collection.diagnosticQuestionResults ?? []);
+    }
+    if (db.objectStoreNames.contains(STORE_ACTIVITY_LOGS)) {
+      await replaceStoreChunked(db, STORE_ACTIVITY_LOGS, collection.activityLogs ?? []);
+    }
 
     try {
       localStorage.setItem(COLLECTION_STORAGE_MODE_KEY, 'indexeddb_v2');

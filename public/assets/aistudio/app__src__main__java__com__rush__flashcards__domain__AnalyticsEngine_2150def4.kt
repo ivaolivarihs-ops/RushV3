@@ -381,7 +381,11 @@ object AnalyticsEngine {
             existing = categorizationMetadata,
             now = nowMs
         )
-        val scheduledHistory = history.filter { it.reviewType == ReviewType.SCHEDULED }
+        val scheduledHistory = history
+            .asSequence()
+            .filter { it.deletedAt == null && it.reviewType == ReviewType.SCHEDULED }
+            .distinctBy { it.id }
+            .toList()
         val cardsByDeck = cards.groupBy { it.deckId }
         val historyByDeck = scheduledHistory.groupBy { it.deckId }
         val historyByCard = scheduledHistory.groupBy { it.cardId }
@@ -564,7 +568,11 @@ object AnalyticsEngine {
     ): DeckDetailAnalytics? {
         val deck = decks.firstOrNull { it.id == deckId } ?: return null
         val includeDescendants = deck.isMainDeck || decks.any { it.parentDeckId == deck.id }
-        val scheduledHistory = history.filter { it.reviewType == ReviewType.SCHEDULED }
+        val scheduledHistory = history
+            .asSequence()
+            .filter { it.deletedAt == null && it.reviewType == ReviewType.SCHEDULED }
+            .distinctBy { it.id }
+            .toList()
         val cardsByDeck = cards.groupBy { it.deckId }
         val historyByDeck = scheduledHistory.groupBy { it.deckId }
         val historyByCard = scheduledHistory.groupBy { it.cardId }
@@ -576,7 +584,7 @@ object AnalyticsEngine {
             setOf(deck.id)
         }
         val scopedCards = cards.filter { it.deckId in scopeIds }
-        val scopedHistory = history.filter { it.deckId in scopeIds }
+        val scopedHistory = scheduledHistory.filter { it.deckId in scopeIds }
         val scopedHistoryByCard = scopedHistory.groupBy { it.cardId }
 
         val avgStability = if (scopedCards.isNotEmpty()) {
@@ -1465,9 +1473,18 @@ object AnalyticsEngine {
         zoneId: ZoneId = ZoneId.systemDefault()
     ): List<DailyReviewTrend> {
         val startDate = today.minusDays((days - 1).toLong())
-        val byDate = history.groupBy {
-            Instant.ofEpochMilli(it.reviewedAt).atZone(zoneId).toLocalDate()
-        }
+        val byDate = history
+            .asSequence()
+            .filter { it.deletedAt == null }
+            .distinctBy { it.id }
+            .groupBy { entry ->
+                val stored = entry.reviewedLocalDate?.trim()
+                if (!stored.isNullOrEmpty()) {
+                    runCatching { LocalDate.parse(stored) }.getOrNull()
+                } else {
+                    null
+                } ?: Instant.ofEpochMilli(entry.reviewedAt).atZone(zoneId).toLocalDate()
+            }
         return (0 until days).map { offset ->
             val d = startDate.plusDays(offset.toLong())
             val entries = byDate[d].orEmpty()

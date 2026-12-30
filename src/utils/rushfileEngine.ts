@@ -6,15 +6,23 @@ import {
   normalizeFsrsParameterSets,
   normalizeHierarchyLevel,
   normalizeReviewType,
+  type ActivityLogEntity,
   type CardEntity,
   type CardImageEntity,
   type CategoryEntity,
   type CategoryLevel,
+  type CramQuestionStateEntity,
+  type CramSessionEntity,
   type DeckCategorizationRecord,
   type DeckEntity,
   type DeckNoteEntity,
+  type DiagnosticAssessmentEntity,
+  type DiagnosticQuestionResultEntity,
   type FsrsParameterSetEntity,
   type HierarchicalCategorizationMetadata,
+  type HierarchyLevel,
+  type HierarchyNodeRef,
+  type PortableSettingEntry,
   type ReviewHistoryEntity,
   type RushCollection,
   type TransferProgressState,
@@ -26,10 +34,13 @@ import {
   syncDetectedCategoriesIntoCollection,
 } from './hierarchyCategorizer';
 import {
+  canonicalizeMcqTypeMetadataJson,
   computeNoteContentHash,
   decodeNoteDocument,
   extractAttachmentFileNames,
+  stripMcqStudentEvidence,
 } from './noteCodec';
+import { sanitizeRecallSchedulingSettings } from './recallScheduler';
 import { createUuid, sha256Hex } from './sha256';
 
 export const RUSH_NATIVE_FORMAT_ID = 'RUSH_NATIVE_ARCHIVE';
@@ -47,9 +58,27 @@ export const RUSHFILE_MAX_SUPPORTED_READ_VERSION = 4;
 export const RUSHFILE_EXTENSION = 'rush';
 export const RUSHFILE_MANIFEST_ENTRY = 'manifest.json';
 export const RUSHFILE_PAYLOAD_ENTRY = 'payload.json';
-export const RUSHFILE_MEDIA_PREFIX = 'media/note_attachments/';
-export const RUSHFILE_CARD_IMAGE_PREFIX = 'media/card_images/';
+/** Canonical cross-platform archive directories shared with Android ApkjBackupManager */
+export const RUSHFILE_MEDIA_PREFIX = 'note_attachments/';
+export const RUSHFILE_CARD_IMAGE_PREFIX = 'images/';
+/** Legacy Web v1–v4 prefixes accepted on import for backward compatibility */
+export const LEGACY_WEB_MEDIA_PREFIX = 'media/note_attachments/';
+export const LEGACY_WEB_CARD_IMAGE_PREFIX = 'media/card_images/';
 export const RUSHFILE_ICON_ENTRY = 'rush_apkg_icon.webp';
+
+/** Allowlisted portable user settings serialized in `.rush` (excludes all device-local/auth/cache keys). */
+export const PORTABLE_SETTING_KEY_SCHEDULING = 'rush_scheduling_settings_v1';
+export const LEGACY_PORTABLE_SETTING_KEY_SCHEDULING = 'scheduling_settings_v1';
+export const PORTABLE_SETTING_KEY_SCHEDULING_UPDATED_AT = 'rush_scheduling_settings_updated_at';
+export const LEGACY_PORTABLE_SETTING_KEY_SCHEDULING_UPDATED_AT = 'scheduling_settings_updated_at';
+export const PORTABLE_SETTING_KEY_DIAGNOSTIC_LAST_AT = 'diagnostic_last_completed_at';
+export const PORTABLE_SETTING_KEYS = new Set<string>([
+  PORTABLE_SETTING_KEY_SCHEDULING,
+  LEGACY_PORTABLE_SETTING_KEY_SCHEDULING,
+  PORTABLE_SETTING_KEY_SCHEDULING_UPDATED_AT,
+  LEGACY_PORTABLE_SETTING_KEY_SCHEDULING_UPDATED_AT,
+  PORTABLE_SETTING_KEY_DIAGNOSTIC_LAST_AT,
+]);
 
 export const APKG_RUSH_CATEGORIES_ENTRY = 'rush_categories_meta.json';
 export const APKG_RUSH_NOTES_ENTRY = 'rush_notes_meta.json';
@@ -149,6 +178,11 @@ export interface RushFileManifest {
   historyCount?: number;
   /** Additive count of exported FSRS parameter sets (optional for legacy readers) */
   parameterSetCount?: number;
+  /** Additive counts for Cram sessions and Diagnostics (optional for legacy readers) */
+  cramSessionCount?: number;
+  cramQuestionStateCount?: number;
+  diagnosticAssessmentCount?: number;
+  diagnosticQuestionResultCount?: number;
   /** Additive hierarchical categorization metadata summary (optional for legacy readers) */
   categorizationSchemaVersion?: number;
   classifiedDeckCount?: number;
@@ -165,6 +199,16 @@ export interface RushFilePayload {
   cardImages: CardImageEntity[];
   reviewHistory: ReviewHistoryEntity[];
   deckNotes: DeckNoteEntity[];
+  /** Portable allowlisted user settings (never includes device-local theme/auth/cache keys) */
+  settings?: PortableSettingEntry[];
+  /** Additive Cram session and question progress records */
+  cramSessions?: CramSessionEntity[];
+  cramQuestionStates?: CramQuestionStateEntity[];
+  /** Additive Diagnostic assessment records */
+  diagnosticAssessments?: DiagnosticAssessmentEntity[];
+  diagnosticQuestionResults?: DiagnosticQuestionResultEntity[];
+  /** Additive persistent study activity logs */
+  activityLogs?: ActivityLogEntity[];
   /** Additive FSRS-6 parameter-set storage (optional for backward compatibility) */
   fsrsParameterSets?: FsrsParameterSetEntity[];
   /** Additive 5-tier hierarchical categorization metadata (portable across Android & desktop/web) */
@@ -248,6 +292,78 @@ export async function detectRushPackageType(
   }
 }
 
+/** Sanitizes an attachment filename against path traversal while preserving spaces & normal characters. */
+export function sanitizeArchiveFileName(rawName: string): string {
+  const normalized = rawName.replace(/\\/g, '/').trim();
+  const base = normalized.split('/').pop() ?? '';
+  // Strip control characters and null bytes, block pure dot-segments
+  const cleaned = base.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return `attachment_${Date.now()}`;
+  }
+  return cleaned;
+}
+
+function buildPortableSettingsForExport(
+  collection: RushCollection,
+  includeProgress: boolean,
+): PortableSettingEntry[] {
+  const entries: PortableSettingEntry[] = [];
+  const scheduling = sanitizeRecallSchedulingSettings(collection.settings.schedulingSettings);
+  entries.push({
+    key: PORTABLE_SETTING_KEY_SCHEDULING,
+    value: JSON.stringify(scheduling),
+  });
+  if (
+    typeof collection.settings.schedulingSettingsUpdatedAt === 'number' &&
+    Number.isFinite(collection.settings.schedulingSettingsUpdatedAt)
+  ) {
+    entries.push({
+      key: PORTABLE_SETTING_KEY_SCHEDULING_UPDATED_AT,
+      value: String(collection.settings.schedulingSettingsUpdatedAt),
+    });
+  }
+  if (
+    includeProgress &&
+    typeof collection.settings.lastDiagnosticAt === 'number' &&
+    Number.isFinite(collection.settings.lastDiagnosticAt)
+  ) {
+    entries.push({
+      key: PORTABLE_SETTING_KEY_DIAGNOSTIC_LAST_AT,
+      value: String(collection.settings.lastDiagnosticAt),
+    });
+  }
+  return entries;
+}
+
+function buildAndroidCompatHierarchyMap(
+  rec: DeckCategorizationRecord,
+): Record<string, { id: string; level: string; name: string; label: string; categoryId: string | null }> {
+  const map: Record<
+    string,
+    { id: string; level: string; name: string; label: string; categoryId: string | null }
+  > = {};
+  const entries: Array<[string, HierarchyNodeRef | null | undefined]> = [
+    ['PROGRAM', rec.program],
+    ['COURSE', rec.course],
+    ['MAJOR_TOPIC', rec.majorTopic],
+    ['SUBTOPIC', rec.subtopic],
+    ['SPECIFIC_LEARNING_AREA', rec.specificLearningArea],
+  ];
+  for (const [levelKey, node] of entries) {
+    if (node && node.label) {
+      map[levelKey] = {
+        id: node.id,
+        level: node.level,
+        name: node.label,
+        label: node.label,
+        categoryId: node.categoryId ?? null,
+      };
+    }
+  }
+  return map;
+}
+
 function selectScopedData(
   collection: RushCollection,
   deckIds: Set<string> | null,
@@ -270,6 +386,7 @@ function selectScopedData(
     const resolved = resolveDeckCategorizationIds(d, categoryMap);
     return {
       ...d,
+      lastStudiedAt: includeProgress ? d.lastStudiedAt : null,
       categoryId: d.categoryId ?? resolved.categoryId,
       programCategoryId: d.programCategoryId ?? resolved.programCategoryId,
       courseCategoryId: d.courseCategoryId ?? resolved.courseCategoryId,
@@ -279,23 +396,33 @@ function selectScopedData(
 
   const cards = collection.cards
     .filter((c) => !c.deletedAt && scopedDeckIds.has(c.deckId))
-    .map((c) =>
-      includeProgress
-        ? c
-        : {
-            ...c,
-            status: 'NEW' as const,
-            stability: 0,
-            intervalDays: 0,
-            previousIntervalDays: 0,
-            learningStepIndex: 0,
-            reviewCount: 0,
-            correctCount: 0,
-            lapses: 0,
-            lastReviewedAt: null,
-            dueAt: null,
-          },
-    );
+    .map((c) => {
+      const canonicalMeta = canonicalizeMcqTypeMetadataJson(c.typeMetadataJson, c.front);
+      if (includeProgress) {
+        return {
+          ...c,
+          typeMetadataJson: canonicalMeta,
+        };
+      }
+      return {
+        ...c,
+        typeMetadataJson: stripMcqStudentEvidence(canonicalMeta),
+        status: 'NEW' as const,
+        difficulty: 5.0,
+        stability: 0,
+        intervalDays: 0,
+        previousIntervalDays: 0,
+        learningStepIndex: 0,
+        reviewCount: 0,
+        correctCount: 0,
+        lapses: 0,
+        lastReviewedAt: null,
+        dueAt: null,
+        cramDifficulty: 'NONE' as const,
+        cramReviewCount: 0,
+        lastCramStudiedAt: null,
+      };
+    });
   const cardIdSet = new Set(cards.map((c) => c.id));
   const cardImages = collection.cardImages.filter((img) => cardIdSet.has(img.cardId));
 
@@ -327,16 +454,45 @@ function selectScopedData(
     : activeCategories;
 
   const deckNotes = collection.deckNotes.filter((n) => !n.deletedAt && scopedDeckIds.has(n.deckId));
+  // Preserve both active review records AND soft-deleted tombstones (`deletedAt != null`) when includeProgress=true
+  // so undo/revert deletions synchronize reliably across devices and repeated exports.
   const reviewHistory = includeProgress
-    ? collection.reviewHistory.filter((h) => !h.deletedAt && scopedDeckIds.has(h.deckId) && cardIdSet.has(h.cardId))
+    ? collection.reviewHistory.filter((h) => scopedDeckIds.has(h.deckId) && cardIdSet.has(h.cardId))
     : [];
+
+  const cramSessions = includeProgress
+    ? (collection.cramSessions ?? []).filter((s) => scopedDeckIds.has(s.deckId))
+    : [];
+  const cramSessionIdSet = new Set(cramSessions.map((s) => s.id));
+  const cramQuestionStates = includeProgress
+    ? (collection.cramQuestionStates ?? []).filter(
+        (q) => cramSessionIdSet.has(q.sessionId) || cardIdSet.has(q.cardId),
+      )
+    : [];
+
+  const diagnosticAssessments = includeProgress
+    ? (collection.diagnosticAssessments ?? []).filter((a) => !a.deletedAt)
+    : [];
+  const diagnosticAssessmentIdSet = new Set(diagnosticAssessments.map((a) => a.id));
+  const diagnosticQuestionResults = includeProgress
+    ? (collection.diagnosticQuestionResults ?? []).filter(
+        (r) =>
+          diagnosticAssessmentIdSet.has(r.assessmentId) &&
+          (!deckIds || !r.deckId || scopedDeckIds.has(r.deckId)),
+      )
+    : [];
+  const activityLogs = includeProgress
+    ? (collection.activityLogs ?? []).filter((l) => !deckIds || !l.deckId || scopedDeckIds.has(l.deckId))
+    : [];
+
+  const settings = buildPortableSettingsForExport(collection, includeProgress);
 
   const fsrsParameterSets: FsrsParameterSetEntity[] =
     Array.isArray(collection.fsrsParameterSets) && collection.fsrsParameterSets.length > 0
       ? collection.fsrsParameterSets.map((p) => ({ ...p, parameters: [...p.parameters] }))
       : [createDefaultFsrsParameterSet()];
 
-  // Include scoped hierarchical categorization metadata (preserving manual overrides & stable IDs)
+  // Include scoped hierarchical categorization metadata (with both Web flat fields AND Android hierarchy map)
   const reconciledCategorization = reconcileCategorizationMetadata(collection);
   const scopedCatRecords: Record<string, DeckCategorizationRecord> = {};
   for (const deck of scopedDecks) {
@@ -345,12 +501,14 @@ function selectScopedData(
       scopedCatRecords[deck.id] = {
         ...rec,
         categoryIds: { ...rec.categoryIds },
+        ...( { hierarchy: buildAndroidCompatHierarchyMap(rec) } as Record<string, unknown> ),
       };
     }
   }
-  const categorizationMetadata: HierarchicalCategorizationMetadata = {
+  const categorizationMetadata: HierarchicalCategorizationMetadata & { updatedAt?: number } = {
     schemaVersion: HIERARCHY_METADATA_SCHEMA_VERSION,
     generatedAt: reconciledCategorization.generatedAt,
+    updatedAt: reconciledCategorization.generatedAt,
     records: scopedCatRecords,
   };
 
@@ -362,6 +520,12 @@ function selectScopedData(
     cardImages,
     reviewHistory,
     deckNotes,
+    settings,
+    cramSessions,
+    cramQuestionStates,
+    diagnosticAssessments,
+    diagnosticQuestionResults,
+    activityLogs,
     fsrsParameterSets,
     categorizationMetadata,
   };
@@ -436,7 +600,8 @@ export async function buildRushFileArchive(params: {
 
   for (const fileName of noteAttachmentQueue) {
     checkAborted(signal);
-    const archivePath = `${RUSHFILE_MEDIA_PREFIX}${fileName}`;
+    const safeName = sanitizeArchiveFileName(fileName);
+    const archivePath = `${RUSHFILE_MEDIA_PREFIX}${safeName}`;
     const record = await readAttachment(fileName);
     processedMedia++;
     if (record) {
@@ -444,9 +609,9 @@ export async function buildRushFileArchive(params: {
       zip.file(archivePath, record.bytes, { compression: 'DEFLATE' });
       addedFileNames.add(fileName);
       attachmentManifests.push({
-        fileName,
+        fileName: safeName,
         archivePath,
-        displayName: record.displayName || fileName,
+        displayName: record.displayName || safeName,
         mimeType: record.mimeType || 'application/octet-stream',
         sizeBytes: record.bytes.byteLength,
         sha256: digest,
@@ -466,7 +631,8 @@ export async function buildRushFileArchive(params: {
 
   for (const img of cardImageQueue) {
     checkAborted(signal);
-    const archivePath = `${RUSHFILE_CARD_IMAGE_PREFIX}${img.fileName}`;
+    const safeName = sanitizeArchiveFileName(img.fileName);
+    const archivePath = `${RUSHFILE_CARD_IMAGE_PREFIX}${safeName}`;
     const record = await readAttachment(img.fileName);
     processedMedia++;
     if (record) {
@@ -474,9 +640,9 @@ export async function buildRushFileArchive(params: {
       zip.file(archivePath, record.bytes, { compression: 'STORE' });
       addedFileNames.add(img.fileName);
       attachmentManifests.push({
-        fileName: img.fileName,
+        fileName: safeName,
         archivePath,
-        displayName: record.displayName || img.fileName,
+        displayName: record.displayName || safeName,
         mimeType: img.mimeType || record.mimeType || 'image/png',
         sizeBytes: record.bytes.byteLength,
         sha256: digest,
@@ -533,6 +699,10 @@ export async function buildRushFileArchive(params: {
     reviewHistoryCount: payload.reviewHistory.length,
     historyCount: payload.reviewHistory.length,
     parameterSetCount: payload.fsrsParameterSets?.length ?? 0,
+    cramSessionCount: payload.cramSessions?.length ?? 0,
+    cramQuestionStateCount: payload.cramQuestionStates?.length ?? 0,
+    diagnosticAssessmentCount: payload.diagnosticAssessments?.length ?? 0,
+    diagnosticQuestionResultCount: payload.diagnosticQuestionResults?.length ?? 0,
     categorizationSchemaVersion:
       payload.categorizationMetadata?.schemaVersion ?? HIERARCHY_METADATA_SCHEMA_VERSION,
     classifiedDeckCount: Object.keys(payload.categorizationMetadata?.records ?? {}).length,
@@ -681,36 +851,66 @@ export async function inspectRushFileArchive(
     payload.deckNotes = [];
   }
 
-  // Validate and extract every attachment listed in the manifest
+  // Validate and extract every attachment listed in the manifest, accepting BOTH canonical
+  // (`images/`, `note_attachments/`) and legacy Web (`media/card_images/`, `media/note_attachments/`) paths.
   const attachments = new Map<string, BinaryAttachmentRecord>();
+  const consumedZipPaths = new Set<string>();
   const warnings: string[] = [];
   const list = Array.isArray(manifest.attachments) ? manifest.attachments : [];
+
+  const findAttachmentEntry = (
+    archivePath: string | undefined,
+    fileName: string,
+  ): { path: string; entry: JSZip.JSZipObject } | null => {
+    const cleanFileName = sanitizeArchiveFileName(fileName);
+    const candidates: string[] = [];
+    if (archivePath) candidates.push(archivePath);
+    candidates.push(
+      `${RUSHFILE_CARD_IMAGE_PREFIX}${fileName}`,
+      `${RUSHFILE_MEDIA_PREFIX}${fileName}`,
+      `${LEGACY_WEB_CARD_IMAGE_PREFIX}${fileName}`,
+      `${LEGACY_WEB_MEDIA_PREFIX}${fileName}`,
+      `${RUSHFILE_CARD_IMAGE_PREFIX}${cleanFileName}`,
+      `${RUSHFILE_MEDIA_PREFIX}${cleanFileName}`,
+      `${LEGACY_WEB_CARD_IMAGE_PREFIX}${cleanFileName}`,
+      `${LEGACY_WEB_MEDIA_PREFIX}${cleanFileName}`,
+    );
+    for (const p of candidates) {
+      const e = zip.file(p);
+      if (e && !e.dir) return { path: p, entry: e };
+    }
+    return null;
+  };
 
   for (let i = 0; i < list.length; i++) {
     checkAborted(signal);
     const meta = list[i];
-    const entry = zip.file(meta.archivePath);
-    if (!entry) {
+    const resolvedName =
+      meta.fileName ||
+      sanitizeArchiveFileName(meta.archivePath || `attachment_${i}`);
+    const found = findAttachmentEntry(meta.archivePath, resolvedName);
+    if (!found) {
       throw new RushFileError(
         'MISSING_ATTACHMENT',
-        `Archive is incomplete: missing embedded attachment "${meta.displayName || meta.fileName}".`,
+        `Archive is incomplete: missing embedded attachment "${meta.displayName || resolvedName}".`,
       );
     }
-    const bytes = await entry.async('uint8array');
+    const bytes = await found.entry.async('uint8array');
     const actualSha = await sha256Hex(bytes);
     if (meta.sha256 && actualSha !== meta.sha256) {
       throw new RushFileError(
         'CHECKSUM_MISMATCH',
-        `Integrity check failed for attachment "${meta.displayName || meta.fileName}".`,
+        `Integrity check failed for attachment "${meta.displayName || resolvedName}".`,
       );
     }
-    attachments.set(meta.fileName, {
-      fileName: meta.fileName,
-      displayName: meta.displayName || meta.fileName,
-      mimeType: meta.mimeType || guessMimeFromName(meta.fileName),
+    consumedZipPaths.add(found.path);
+    attachments.set(resolvedName, {
+      fileName: resolvedName,
+      displayName: meta.displayName || resolvedName,
+      mimeType: meta.mimeType || guessMimeFromName(resolvedName),
       bytes,
     });
-    const pct = 50 + ((i + 1) / list.length) * 44;
+    const pct = 50 + ((i + 1) / Math.max(1, list.length)) * 38;
     emitProgress(
       onProgress,
       'PROCESSING',
@@ -719,16 +919,71 @@ export async function inspectRushFileArchive(
     );
   }
 
+  // Also extract any unlisted media stored directly under canonical or legacy media directories
+  // (e.g., Android archives whose manifest.attachments omitted card images or note attachments).
+  const mediaPrefixes = [
+    RUSHFILE_CARD_IMAGE_PREFIX,
+    RUSHFILE_MEDIA_PREFIX,
+    LEGACY_WEB_CARD_IMAGE_PREFIX,
+    LEGACY_WEB_MEDIA_PREFIX,
+  ];
+  const unlistedMediaPaths = Object.keys(zip.files).filter((zipPath) => {
+    if (consumedZipPaths.has(zipPath)) return false;
+    const zEntry = zip.files[zipPath];
+    if (!zEntry || zEntry.dir) return false;
+    return mediaPrefixes.some((prefix) => zipPath.startsWith(prefix) && zipPath.length > prefix.length);
+  });
+  const cardImageShaByName = new Map<string, string>();
+  if (Array.isArray(payload.cardImages)) {
+    for (const img of payload.cardImages) {
+      if (img?.fileName && img.sha256) {
+        cardImageShaByName.set(img.fileName, img.sha256);
+      }
+    }
+  }
+  for (const zipPath of unlistedMediaPaths) {
+    checkAborted(signal);
+    const zEntry = zip.file(zipPath);
+    if (!zEntry || zEntry.dir) continue;
+    const prefix = mediaPrefixes.find((p) => zipPath.startsWith(p)) ?? '';
+    const fileName = sanitizeArchiveFileName(zipPath.slice(prefix.length));
+    if (attachments.has(fileName)) continue;
+    const bytes = await zEntry.async('uint8array');
+    const expectedSha = cardImageShaByName.get(fileName);
+    if (expectedSha) {
+      const actualSha = await sha256Hex(bytes);
+      if (actualSha !== expectedSha) {
+        throw new RushFileError(
+          'CHECKSUM_MISMATCH',
+          `Integrity check failed for embedded image "${fileName}".`,
+        );
+      }
+    }
+    attachments.set(fileName, {
+      fileName,
+      displayName: fileName,
+      mimeType: guessMimeFromName(fileName),
+      bytes,
+    });
+  }
+
   emitProgress(onProgress, 'FINALIZING', 96, 'Finalizing archive inspection...');
-  if (manifest.deckCount !== payload.decks.length) {
+  if (typeof manifest.deckCount === 'number' && manifest.deckCount !== payload.decks.length) {
     warnings.push(`Manifest lists ${manifest.deckCount} deck(s) but payload contains ${payload.decks.length}.`);
   }
-  if (manifest.cardCount !== payload.cards.length) {
+  if (typeof manifest.cardCount === 'number' && manifest.cardCount !== payload.cards.length) {
     warnings.push(`Manifest lists ${manifest.cardCount} card(s) but payload contains ${payload.cards.length}.`);
   }
 
   const normalizedCategories = payload.categories.map((cat) =>
     cat.level !== undefined ? { ...cat, level: normalizeCategoryLevel(cat.level) } : cat,
+  );
+
+  // Canonicalize MCQ metadata on imported cards so Android `correctAnswer` and Web `correctLabel` stay aligned
+  const normalizedCards = payload.cards.map((card) =>
+    card && card.typeMetadataJson
+      ? { ...card, typeMetadataJson: canonicalizeMcqTypeMetadataJson(card.typeMetadataJson, card.front) }
+      : card,
   );
 
   const normalizedReviewHistory = Array.isArray(payload.reviewHistory)
@@ -738,8 +993,32 @@ export async function inspectRushFileArchive(
           : h,
       )
     : [];
+
+  const computedBreakdown = {
+    basic: normalizedCards.filter((c) => c.cardType === 'BASIC' || !c.cardType).length,
+    cloze: normalizedCards.filter((c) => c.cardType === 'CLOZE').length,
+    multipleChoice: normalizedCards.filter((c) => c.cardType === 'MULTIPLE_CHOICE').length,
+  };
+  const rawBreakdown = (manifest as Partial<RushFileManifest>).cardTypeBreakdown;
+  const normalizedBreakdown =
+    rawBreakdown &&
+    typeof rawBreakdown === 'object' &&
+    typeof rawBreakdown.basic === 'number' &&
+    typeof rawBreakdown.cloze === 'number' &&
+    typeof rawBreakdown.multipleChoice === 'number'
+      ? rawBreakdown
+      : computedBreakdown;
+
   const normalizedManifest: RushFileManifest = {
     ...manifest,
+    deckCount: typeof manifest.deckCount === 'number' ? manifest.deckCount : payload.decks.length,
+    cardCount: typeof manifest.cardCount === 'number' ? manifest.cardCount : normalizedCards.length,
+    categoryCount:
+      typeof manifest.categoryCount === 'number' ? manifest.categoryCount : normalizedCategories.length,
+    noteCount: typeof manifest.noteCount === 'number' ? manifest.noteCount : payload.deckNotes.length,
+    attachmentCount:
+      typeof manifest.attachmentCount === 'number' ? manifest.attachmentCount : attachments.size,
+    cardTypeBreakdown: normalizedBreakdown,
     reviewHistoryCount:
       typeof manifest.reviewHistoryCount === 'number'
         ? manifest.reviewHistoryCount
@@ -748,50 +1027,138 @@ export async function inspectRushFileArchive(
           : normalizedReviewHistory.length,
   };
 
+  // Normalize BOTH Web flat categorizationMetadata AND Android `hierarchy` map format
+  const normalizeNodeRef = (
+    rawNode: unknown,
+    fallbackLevel: Exclude<HierarchyLevel, 'UNCLASSIFIED'>,
+  ): HierarchyNodeRef | null => {
+    if (!rawNode || typeof rawNode !== 'object') return null;
+    const obj = rawNode as Record<string, unknown>;
+    const label =
+      typeof obj.label === 'string' && obj.label.trim()
+        ? obj.label.trim()
+        : typeof obj.name === 'string' && obj.name.trim()
+          ? obj.name.trim()
+          : '';
+    if (!label) return null;
+    const rawNormalized = normalizeHierarchyLevel(
+      typeof obj.level === 'string' ? obj.level : fallbackLevel,
+    );
+    const level: Exclude<HierarchyLevel, 'UNCLASSIFIED'> =
+      rawNormalized === 'UNCLASSIFIED' ? fallbackLevel : rawNormalized;
+    const id =
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim()
+        : `${level.toLowerCase()}:${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+    const categoryId =
+      typeof obj.categoryId === 'string' && obj.categoryId.trim() ? obj.categoryId.trim() : null;
+    return { id, label, level, categoryId };
+  };
+
   let normalizedCategorizationMetadata: HierarchicalCategorizationMetadata | undefined;
-  if (
-    payload.categorizationMetadata &&
-    typeof payload.categorizationMetadata === 'object' &&
-    payload.categorizationMetadata.records &&
-    typeof payload.categorizationMetadata.records === 'object'
-  ) {
+  const rawCatMeta = payload.categorizationMetadata as
+    | (Partial<HierarchicalCategorizationMetadata> & { updatedAt?: number; records?: Record<string, Record<string, unknown>> })
+    | undefined;
+  if (rawCatMeta && typeof rawCatMeta === 'object' && rawCatMeta.records && typeof rawCatMeta.records === 'object') {
     const cleanRecords: Record<string, DeckCategorizationRecord> = {};
-    for (const [key, rawRec] of Object.entries(payload.categorizationMetadata.records)) {
+    for (const [key, rawRec] of Object.entries(rawCatMeta.records)) {
       if (!rawRec || typeof rawRec !== 'object') continue;
       const deckId = typeof rawRec.deckId === 'string' && rawRec.deckId ? rawRec.deckId : key;
+      const rawHierarchy =
+        rawRec.hierarchy && typeof rawRec.hierarchy === 'object'
+          ? (rawRec.hierarchy as Record<string, unknown>)
+          : undefined;
+
+      const program =
+        normalizeNodeRef(rawRec.program, 'PROGRAM') ??
+        normalizeNodeRef(rawHierarchy?.PROGRAM, 'PROGRAM');
+      const course =
+        normalizeNodeRef(rawRec.course, 'COURSE') ??
+        normalizeNodeRef(rawHierarchy?.COURSE, 'COURSE');
+      const majorTopic =
+        normalizeNodeRef(rawRec.majorTopic, 'MAJOR_TOPIC') ??
+        normalizeNodeRef(rawHierarchy?.MAJOR_TOPIC, 'MAJOR_TOPIC');
+      const subtopic =
+        normalizeNodeRef(rawRec.subtopic, 'SUBTOPIC') ??
+        normalizeNodeRef(rawHierarchy?.SUBTOPIC, 'SUBTOPIC');
+      const specificLearningArea =
+        normalizeNodeRef(rawRec.specificLearningArea, 'SPECIFIC_LEARNING_AREA') ??
+        normalizeNodeRef(rawHierarchy?.SPECIFIC_LEARNING_AREA, 'SPECIFIC_LEARNING_AREA');
+
+      const rawCatIds =
+        rawRec.categoryIds && typeof rawRec.categoryIds === 'object'
+          ? (rawRec.categoryIds as Record<string, unknown>)
+          : undefined;
+      const programCategoryId =
+        (typeof rawCatIds?.programCategoryId === 'string' ? rawCatIds.programCategoryId : null) ??
+        program?.categoryId ??
+        null;
+      const courseCategoryId =
+        (typeof rawCatIds?.courseCategoryId === 'string' ? rawCatIds.courseCategoryId : null) ??
+        course?.categoryId ??
+        null;
+      const topicCategoryId =
+        (typeof rawCatIds?.topicCategoryId === 'string' ? rawCatIds.topicCategoryId : null) ??
+        majorTopic?.categoryId ??
+        subtopic?.categoryId ??
+        specificLearningArea?.categoryId ??
+        null;
+      const categoryId =
+        (typeof rawCatIds?.categoryId === 'string' ? rawCatIds.categoryId : null) ??
+        topicCategoryId ??
+        courseCategoryId ??
+        programCategoryId ??
+        null;
+
+      const rawSource = typeof rawRec.source === 'string' ? rawRec.source.toUpperCase() : 'AUTO';
+      const source: DeckCategorizationRecord['source'] =
+        rawSource === 'MANUAL' ||
+        rawSource === 'CONFIRMED' ||
+        rawSource === 'UNCATEGORIZED' ||
+        rawSource === 'NORMAL'
+          ? rawSource
+          : 'AUTO';
+
       cleanRecords[deckId] = {
-        ...rawRec,
         deckId,
-        assignedLevel: normalizeHierarchyLevel(rawRec.assignedLevel),
-        parentDeckId: rawRec.parentDeckId ?? null,
-        source:
-          rawRec.source === 'MANUAL' || rawRec.source === 'CONFIRMED' ? rawRec.source : 'AUTO',
-        isManualOverride: Boolean(rawRec.isManualOverride || rawRec.source === 'MANUAL'),
+        assignedLevel: normalizeHierarchyLevel(
+          typeof rawRec.assignedLevel === 'string' ? rawRec.assignedLevel : undefined,
+        ),
+        parentDeckId: typeof rawRec.parentDeckId === 'string' ? rawRec.parentDeckId : null,
+        source,
+        isManualOverride: Boolean(rawRec.isManualOverride || source === 'MANUAL'),
         confidence: typeof rawRec.confidence === 'number' ? rawRec.confidence : 0.8,
         reason: typeof rawRec.reason === 'string' ? rawRec.reason : '',
-        program: rawRec.program ?? null,
-        course: rawRec.course ?? null,
-        majorTopic: rawRec.majorTopic ?? null,
-        subtopic: rawRec.subtopic ?? null,
-        specificLearningArea: rawRec.specificLearningArea ?? null,
+        program,
+        course,
+        majorTopic,
+        subtopic,
+        specificLearningArea,
         categoryIds: {
-          categoryId: rawRec.categoryIds?.categoryId ?? null,
-          programCategoryId: rawRec.categoryIds?.programCategoryId ?? null,
-          courseCategoryId: rawRec.categoryIds?.courseCategoryId ?? null,
-          topicCategoryId: rawRec.categoryIds?.topicCategoryId ?? null,
+          categoryId,
+          programCategoryId,
+          courseCategoryId,
+          topicCategoryId,
         },
-        updatedAt: typeof rawRec.updatedAt === 'number' ? rawRec.updatedAt : Date.now(),
+        updatedAt:
+          typeof rawRec.updatedAt === 'number'
+            ? rawRec.updatedAt
+            : typeof rawCatMeta.updatedAt === 'number'
+              ? rawCatMeta.updatedAt
+              : Date.now(),
       };
     }
     normalizedCategorizationMetadata = {
       schemaVersion:
-        typeof payload.categorizationMetadata.schemaVersion === 'number'
-          ? payload.categorizationMetadata.schemaVersion
+        typeof rawCatMeta.schemaVersion === 'number'
+          ? rawCatMeta.schemaVersion
           : HIERARCHY_METADATA_SCHEMA_VERSION,
       generatedAt:
-        typeof payload.categorizationMetadata.generatedAt === 'number'
-          ? payload.categorizationMetadata.generatedAt
-          : Date.now(),
+        typeof rawCatMeta.generatedAt === 'number'
+          ? rawCatMeta.generatedAt
+          : typeof rawCatMeta.updatedAt === 'number'
+            ? rawCatMeta.updatedAt
+            : Date.now(),
       records: cleanRecords,
     };
   }
@@ -802,8 +1169,17 @@ export async function inspectRushFileArchive(
     payload: {
       ...payload,
       categories: normalizedCategories,
+      cards: normalizedCards,
       cardImages: Array.isArray(payload.cardImages) ? payload.cardImages : [],
       reviewHistory: normalizedReviewHistory,
+      settings: Array.isArray(payload.settings) ? payload.settings : [],
+      cramSessions: Array.isArray(payload.cramSessions) ? payload.cramSessions : [],
+      cramQuestionStates: Array.isArray(payload.cramQuestionStates) ? payload.cramQuestionStates : [],
+      diagnosticAssessments: Array.isArray(payload.diagnosticAssessments) ? payload.diagnosticAssessments : [],
+      diagnosticQuestionResults: Array.isArray(payload.diagnosticQuestionResults)
+        ? payload.diagnosticQuestionResults
+        : [],
+      activityLogs: Array.isArray(payload.activityLogs) ? payload.activityLogs : [],
       fsrsParameterSets: Array.isArray(payload.fsrsParameterSets) ? payload.fsrsParameterSets : [],
       ...(normalizedCategorizationMetadata
         ? { categorizationMetadata: normalizedCategorizationMetadata }
@@ -1569,6 +1945,11 @@ export async function applyImportPayloadToCollection(params: {
           parentDeckId: dup.parentDeckId ?? resolvedParentId,
           isMainDeck: dup.isMainDeck || incomingDeck.isMainDeck,
           isPinned: Boolean(dup.isPinned || incomingDeck.isPinned),
+          isFavorite: Boolean(dup.isFavorite || incomingDeck.isFavorite),
+          lastStudiedAt:
+            dup.lastStudiedAt != null && incomingDeck.lastStudiedAt != null
+              ? Math.max(dup.lastStudiedAt, incomingDeck.lastStudiedAt)
+              : dup.lastStudiedAt ?? incomingDeck.lastStudiedAt ?? null,
           updatedAt: Math.max(dup.updatedAt, incomingDeck.updatedAt),
         };
         decks[idx] = mergedDeck;
@@ -1591,7 +1972,7 @@ export async function applyImportPayloadToCollection(params: {
       courseCategoryId: mappedCourseId,
       topicCategoryId: mappedTopicId,
       isPinned: Boolean(incomingDeck.isPinned),
-      isFavorite: false,
+      isFavorite: Boolean(incomingDeck.isFavorite),
       deletedAt: null,
     };
     deckIndexById.set(nextDeck.id, decks.length);
@@ -1604,20 +1985,32 @@ export async function applyImportPayloadToCollection(params: {
 
   // Merge cards using O(1) index maps so 100k+ card imports stay linear
   const cardIdMap = new Map<string, string>();
-  const existingCardKeys = new Set<string>();
+  const existingCardIndexByKey = new Map<string, number>();
   const cardIndexById = new Map<string, number>();
   for (let i = 0; i < cards.length; i++) {
     const c = cards[i];
     if (c.deletedAt) continue;
     cardIndexById.set(c.id, i);
-    existingCardKeys.add(`${c.deckId}::${c.front.trim().toLowerCase()}::${c.back.trim().toLowerCase()}`);
+    const key = `${c.deckId}::${c.front.trim().toLowerCase()}::${c.back.trim().toLowerCase()}`;
+    if (!existingCardIndexByKey.has(key)) {
+      existingCardIndexByKey.set(key, i);
+    }
   }
 
   const totalIncomingCards = payload.cards.length;
   emitProgress(onProgress, 'IMPORTING', 34, `Processing cards (0/${totalIncomingCards})...`);
 
   for (let cIdx = 0; cIdx < totalIncomingCards; cIdx++) {
-    const incomingCard = payload.cards[cIdx];
+    const rawIncomingCard = payload.cards[cIdx];
+    const incomingCard: CardEntity = rawIncomingCard.typeMetadataJson
+      ? {
+          ...rawIncomingCard,
+          typeMetadataJson: canonicalizeMcqTypeMetadataJson(
+            rawIncomingCard.typeMetadataJson,
+            rawIncomingCard.front,
+          ),
+        }
+      : rawIncomingCard;
     if (cIdx > 0 && cIdx % 500 === 0) {
       checkAborted(signal);
       emitProgress(
@@ -1633,21 +2026,89 @@ export async function applyImportPayloadToCollection(params: {
 
     const dupKey = `${targetDeckId}::${incomingCard.front.trim().toLowerCase()}::${incomingCard.back.trim().toLowerCase()}`;
     const existingIdx = cardIndexById.get(incomingCard.id);
-    const isDup = existingIdx !== undefined || existingCardKeys.has(dupKey);
+    const existingKeyIdx = existingCardIndexByKey.get(dupKey);
+    const matchedIdx = existingIdx !== undefined ? existingIdx : existingKeyIdx;
+    const isDup = matchedIdx !== undefined;
 
     if (isDup && strategy !== 'KEEP_BOTH') {
-      cardIdMap.set(incomingCard.id, incomingCard.id);
-      if (strategy === 'MERGE' && existingIdx !== undefined) {
-        const prevCard = cards[existingIdx];
-        cards[existingIdx] = {
+      const prevCard = cards[matchedIdx];
+      // Map incoming card ID to the retained local card ID (fixes broken FK remapping on content-matched duplicates)
+      cardIdMap.set(incomingCard.id, prevCard.id);
+      if (strategy === 'MERGE') {
+        // Non-destructive deterministic merge: never overwrite newer FSRS or Cram progress with older imported state
+        const prevReviewTs = prevCard.lastReviewedAt ?? 0;
+        const incReviewTs = incomingCard.lastReviewedAt ?? 0;
+        const prevHasFsrs = prevCard.reviewCount > 0 || prevCard.lastReviewedAt != null || prevCard.status !== 'NEW';
+        const incHasFsrs = incomingCard.reviewCount > 0 || incomingCard.lastReviewedAt != null || incomingCard.status !== 'NEW';
+        const useIncomingFsrs =
+          incHasFsrs &&
+          (!prevHasFsrs ||
+            incReviewTs > prevReviewTs ||
+            (incReviewTs === prevReviewTs && incomingCard.reviewCount > prevCard.reviewCount));
+
+        const prevCramTs = prevCard.lastCramStudiedAt ?? 0;
+        const incCramTs = incomingCard.lastCramStudiedAt ?? 0;
+        const prevHasCram = prevCard.cramReviewCount > 0 || prevCard.lastCramStudiedAt != null || prevCard.cramDifficulty !== 'NONE';
+        const incHasCram = incomingCard.cramReviewCount > 0 || incomingCard.lastCramStudiedAt != null || incomingCard.cramDifficulty !== 'NONE';
+        const useIncomingCram =
+          incHasCram &&
+          (!prevHasCram ||
+            incCramTs > prevCramTs ||
+            (incCramTs === prevCramTs && incomingCard.cramReviewCount > prevCard.cramReviewCount));
+
+        const useIncomingContent = (incomingCard.updatedAt ?? 0) > (prevCard.updatedAt ?? 0);
+
+        const nextLastReviewedAt = useIncomingFsrs ? incomingCard.lastReviewedAt : prevCard.lastReviewedAt;
+        const nextLastCramStudiedAt = useIncomingCram ? incomingCard.lastCramStudiedAt : prevCard.lastCramStudiedAt;
+
+        cards[matchedIdx] = {
           ...prevCard,
-          ...incomingCard,
+          ...(useIncomingContent
+            ? {
+                front: incomingCard.front,
+                back: incomingCard.back,
+                notes: incomingCard.notes,
+                cardType: incomingCard.cardType,
+                typeMetadataJson: incomingCard.typeMetadataJson ?? prevCard.typeMetadataJson,
+              }
+            : {
+                typeMetadataJson: prevCard.typeMetadataJson ?? incomingCard.typeMetadataJson,
+              }),
+          ...(useIncomingFsrs
+            ? {
+                status: incomingCard.status,
+                difficulty: incomingCard.difficulty,
+                stability: incomingCard.stability,
+                intervalDays: incomingCard.intervalDays,
+                previousIntervalDays: incomingCard.previousIntervalDays,
+                learningStepIndex: incomingCard.learningStepIndex,
+                reviewCount: incomingCard.reviewCount,
+                correctCount: incomingCard.correctCount,
+                lapses: incomingCard.lapses,
+                lastReviewedAt: incomingCard.lastReviewedAt,
+                dueAt: incomingCard.dueAt,
+              }
+            : {}),
+          ...(useIncomingCram
+            ? {
+                cramDifficulty: incomingCard.cramDifficulty,
+                cramReviewCount: incomingCard.cramReviewCount,
+                lastCramStudiedAt: incomingCard.lastCramStudiedAt,
+              }
+            : {}),
           id: prevCard.id,
           deckId: targetDeckId,
+          isFavorite: Boolean(prevCard.isFavorite || incomingCard.isFavorite),
           categoryId:
             includeCategorization && incomingCard.categoryId
               ? categoryIdMap.get(incomingCard.categoryId) ?? prevCard.categoryId
               : prevCard.categoryId,
+          updatedAt: Math.max(
+            prevCard.updatedAt ?? 0,
+            incomingCard.updatedAt ?? 0,
+            nextLastReviewedAt ?? 0,
+            nextLastCramStudiedAt ?? 0,
+          ),
           deletedAt: null,
         };
       }
@@ -1666,9 +2127,12 @@ export async function applyImportPayloadToCollection(params: {
           : null,
       deletedAt: null,
     };
-    cardIndexById.set(newCardId, cards.length);
+    const nextIdx = cards.length;
+    cardIndexById.set(newCardId, nextIdx);
     cards.push(nextCard);
-    existingCardKeys.add(dupKey);
+    if (!existingCardIndexByKey.has(dupKey)) {
+      existingCardIndexByKey.set(dupKey, nextIdx);
+    }
     cardIdMap.set(incomingCard.id, newCardId);
     summary.cardsAdded++;
   }
@@ -1719,20 +2183,214 @@ export async function applyImportPayloadToCollection(params: {
     summary.notesAdded++;
   }
 
-  // Merge review history (preserving existing fields and mapping legacy RECALL -> SCHEDULED)
-  const existingHistoryIds = new Set(reviewHistory.map((h) => h.id));
+  // Merge review history with stable ID preservation and deterministic tombstone (`deletedAt`) propagation.
+  // Policy: for an immutable review event ID, deletion tombstones propagate monotonically (deletedAt != null wins)
+  // so reverted reviews never resurrect on sync/re-import and repeated imports remain idempotent.
+  const existingHistoryIndexById = new Map<string, number>();
+  for (let i = 0; i < reviewHistory.length; i++) {
+    existingHistoryIndexById.set(reviewHistory[i].id, i);
+  }
   for (const h of payload.reviewHistory) {
     const targetDeckId = deckIdMap.get(h.deckId);
     const targetCardId = cardIdMap.get(h.cardId);
-    if (!targetDeckId || !targetCardId || existingHistoryIds.has(h.id)) continue;
+    if (!targetDeckId || !targetCardId) continue;
+
+    const existingIdx = existingHistoryIndexById.get(h.id);
+    if (existingIdx !== undefined) {
+      const existingRow = reviewHistory[existingIdx];
+      // Propagate tombstone if incoming carries a deletion timestamp and existing is still active (or older tombstone)
+      if (
+        h.deletedAt != null &&
+        (existingRow.deletedAt == null || h.deletedAt > existingRow.deletedAt)
+      ) {
+        reviewHistory[existingIdx] = {
+          ...existingRow,
+          deletedAt: h.deletedAt,
+        };
+      }
+      // Backfill additive reviewedLocalDate if missing on existing row
+      if (!existingRow.reviewedLocalDate && h.reviewedLocalDate) {
+        reviewHistory[existingIdx] = {
+          ...reviewHistory[existingIdx],
+          reviewedLocalDate: h.reviewedLocalDate,
+        };
+      }
+      continue;
+    }
+
+    existingHistoryIndexById.set(h.id, reviewHistory.length);
     reviewHistory.push({
       ...h,
       deckId: targetDeckId,
       cardId: targetCardId,
       ...(typeof h.reviewType === 'string' ? { reviewType: normalizeReviewType(h.reviewType) } : {}),
     });
-    existingHistoryIds.add(h.id);
-    summary.historyRestored++;
+    if (h.deletedAt == null) {
+      summary.historyRestored++;
+    }
+  }
+
+  // Merge Cram sessions & question states with ID remapping (deduplicated by ID, newer updatedAt wins)
+  const cramSessions: CramSessionEntity[] = [...(existing.cramSessions ?? [])];
+  const cramSessionIdxById = new Map<string, number>();
+  for (let i = 0; i < cramSessions.length; i++) cramSessionIdxById.set(cramSessions[i].id, i);
+  const cramSessionIdMap = new Map<string, string>();
+  for (const incomingSession of payload.cramSessions ?? []) {
+    const targetDeckId = deckIdMap.get(incomingSession.deckId);
+    if (!targetDeckId) continue;
+    const existingIdx = cramSessionIdxById.get(incomingSession.id);
+    if (existingIdx !== undefined) {
+      cramSessionIdMap.set(incomingSession.id, cramSessions[existingIdx].id);
+      if (
+        strategy === 'MERGE' &&
+        (incomingSession.updatedAt ?? 0) > (cramSessions[existingIdx].updatedAt ?? 0)
+      ) {
+        cramSessions[existingIdx] = {
+          ...incomingSession,
+          id: cramSessions[existingIdx].id,
+          deckId: targetDeckId,
+        };
+      }
+      continue;
+    }
+    const nextId = incomingSession.id;
+    cramSessionIdxById.set(nextId, cramSessions.length);
+    cramSessions.push({ ...incomingSession, id: nextId, deckId: targetDeckId });
+    cramSessionIdMap.set(incomingSession.id, nextId);
+  }
+
+  const cramQuestionStates: CramQuestionStateEntity[] = [...(existing.cramQuestionStates ?? [])];
+  const cramStateIdxById = new Map<string, number>();
+  for (let i = 0; i < cramQuestionStates.length; i++) cramStateIdxById.set(cramQuestionStates[i].id, i);
+  for (const incomingState of payload.cramQuestionStates ?? []) {
+    const targetSessionId = cramSessionIdMap.get(incomingState.sessionId) ?? (cramSessionIdxById.has(incomingState.sessionId) ? incomingState.sessionId : null);
+    const targetCardId = cardIdMap.get(incomingState.cardId);
+    if (!targetSessionId || !targetCardId) continue;
+    const existingIdx = cramStateIdxById.get(incomingState.id);
+    if (existingIdx !== undefined) {
+      if (
+        strategy === 'MERGE' &&
+        (incomingState.updatedAt ?? 0) > (cramQuestionStates[existingIdx].updatedAt ?? 0)
+      ) {
+        cramQuestionStates[existingIdx] = {
+          ...incomingState,
+          id: cramQuestionStates[existingIdx].id,
+          sessionId: targetSessionId,
+          cardId: targetCardId,
+        };
+      }
+      continue;
+    }
+    cramStateIdxById.set(incomingState.id, cramQuestionStates.length);
+    cramQuestionStates.push({
+      ...incomingState,
+      sessionId: targetSessionId,
+      cardId: targetCardId,
+    });
+  }
+
+  // Merge Diagnostic assessments & question results (deduplicated by ID)
+  const diagnosticAssessments: DiagnosticAssessmentEntity[] = [...(existing.diagnosticAssessments ?? [])];
+  const diagAssessmentIdxById = new Map<string, number>();
+  for (let i = 0; i < diagnosticAssessments.length; i++) {
+    diagAssessmentIdxById.set(diagnosticAssessments[i].id, i);
+  }
+  for (const incomingDiag of payload.diagnosticAssessments ?? []) {
+    const existingIdx = diagAssessmentIdxById.get(incomingDiag.id);
+    if (existingIdx !== undefined) {
+      if (
+        strategy === 'MERGE' &&
+        (incomingDiag.updatedAt ?? incomingDiag.completedAt ?? 0) >
+          (diagnosticAssessments[existingIdx].updatedAt ?? diagnosticAssessments[existingIdx].completedAt ?? 0)
+      ) {
+        diagnosticAssessments[existingIdx] = { ...incomingDiag };
+      }
+      continue;
+    }
+    diagAssessmentIdxById.set(incomingDiag.id, diagnosticAssessments.length);
+    diagnosticAssessments.push({ ...incomingDiag });
+  }
+
+  const diagnosticQuestionResults: DiagnosticQuestionResultEntity[] = [
+    ...(existing.diagnosticQuestionResults ?? []),
+  ];
+  const diagResultIds = new Set(diagnosticQuestionResults.map((r) => r.id));
+  for (const incomingRes of payload.diagnosticQuestionResults ?? []) {
+    if (diagResultIds.has(incomingRes.id)) continue;
+    const mappedDeckId = incomingRes.deckId
+      ? (deckIdMap.get(incomingRes.deckId) ?? incomingRes.deckId)
+      : null;
+    const mappedCardId = cardIdMap.get(incomingRes.cardId) ?? incomingRes.cardId;
+    diagnosticQuestionResults.push({
+      ...incomingRes,
+      deckId: mappedDeckId,
+      cardId: mappedCardId,
+    });
+    diagResultIds.add(incomingRes.id);
+  }
+
+  // Merge persistent Activity logs (deduplicated by ID)
+  const activityLogs: ActivityLogEntity[] = [...(existing.activityLogs ?? [])];
+  const activityLogIds = new Set(activityLogs.map((l) => l.id));
+  for (const incomingLog of payload.activityLogs ?? []) {
+    if (activityLogIds.has(incomingLog.id)) continue;
+    activityLogs.push({
+      ...incomingLog,
+      deckId: incomingLog.deckId ? (deckIdMap.get(incomingLog.deckId) ?? incomingLog.deckId) : null,
+    });
+    activityLogIds.add(incomingLog.id);
+  }
+
+  // Merge ONLY allowlisted portable settings (never overwriting receiving device's theme/textScale/timer/local config)
+  let nextSettings = { ...existing.settings };
+  if (Array.isArray(payload.settings) && payload.settings.length > 0) {
+    const incomingSettingsMap = new Map<string, string>();
+    for (const entry of payload.settings) {
+      if (entry && PORTABLE_SETTING_KEYS.has(entry.key) && typeof entry.value === 'string') {
+        const canonicalKey =
+          entry.key === LEGACY_PORTABLE_SETTING_KEY_SCHEDULING
+            ? PORTABLE_SETTING_KEY_SCHEDULING
+            : entry.key === LEGACY_PORTABLE_SETTING_KEY_SCHEDULING_UPDATED_AT
+              ? PORTABLE_SETTING_KEY_SCHEDULING_UPDATED_AT
+              : entry.key;
+        if (!incomingSettingsMap.has(canonicalKey) || entry.key === canonicalKey) {
+          incomingSettingsMap.set(canonicalKey, entry.value);
+        }
+      }
+    }
+    const rawSched = incomingSettingsMap.get(PORTABLE_SETTING_KEY_SCHEDULING);
+    if (rawSched) {
+      try {
+        const parsedSched = sanitizeRecallSchedulingSettings(JSON.parse(rawSched));
+        const incomingSchedUpdatedAt = Number(
+          incomingSettingsMap.get(PORTABLE_SETTING_KEY_SCHEDULING_UPDATED_AT) ?? 0,
+        );
+        const existingSchedUpdatedAt = existing.settings.schedulingSettingsUpdatedAt ?? 0;
+        const shouldAdoptScheduling =
+          !existing.settings.schedulingSettings ||
+          (strategy === 'MERGE' && incomingSchedUpdatedAt >= existingSchedUpdatedAt) ||
+          (existingSchedUpdatedAt === 0 && incomingSchedUpdatedAt > 0);
+        if (shouldAdoptScheduling) {
+          nextSettings = {
+            ...nextSettings,
+            schedulingSettings: parsedSched,
+            schedulingSettingsUpdatedAt: Math.max(
+              existingSchedUpdatedAt,
+              Number.isFinite(incomingSchedUpdatedAt) ? incomingSchedUpdatedAt : 0,
+            ),
+          };
+        }
+      } catch {
+        // Ignore malformed incoming scheduling JSON
+      }
+    }
+    const rawDiagAt = incomingSettingsMap.get(PORTABLE_SETTING_KEY_DIAGNOSTIC_LAST_AT);
+    if (rawDiagAt) {
+      const parsedDiagAt = Number(rawDiagAt);
+      if (Number.isFinite(parsedDiagAt) && parsedDiagAt > (nextSettings.lastDiagnosticAt ?? 0)) {
+        nextSettings = { ...nextSettings, lastDiagnosticAt: parsedDiagAt };
+      }
+    }
   }
 
   // Merge FSRS parameter sets non-destructively (never overwrite historical sets, single active set)
@@ -1854,12 +2512,18 @@ export async function applyImportPayloadToCollection(params: {
 
   const preReconciledCollection: RushCollection = {
     ...existing,
+    settings: nextSettings,
     categories,
     decks,
     cards,
     cardImages,
     deckNotes,
     reviewHistory,
+    cramSessions,
+    cramQuestionStates,
+    diagnosticAssessments,
+    diagnosticQuestionResults,
+    activityLogs,
     fsrsParameterSets,
     categorizationMetadata: {
       schemaVersion: HIERARCHY_METADATA_SCHEMA_VERSION,

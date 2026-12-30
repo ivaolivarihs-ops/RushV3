@@ -63,9 +63,10 @@ data class McqChoice(
 
 @Serializable
 data class McqMetadata(
-    val question: String,
-    val choices: List<McqChoice>,
+    val question: String = "",
+    val choices: List<McqChoice> = emptyList(),
     val correctAnswer: String? = null,
+    val correctLabel: String? = null,
     val rationale: String? = null,
     val importedCorrectAnswer: String? = null,
     val importedCorrectLabels: List<String> = emptyList(),
@@ -74,7 +75,11 @@ data class McqMetadata(
     val multiSelectOverride: Boolean? = null,
     val answerStatus: AnswerProvenance? = null,
     val studentEvidence: McqStudentEvidence? = null
-)
+) {
+    fun effectiveCorrectAnswer(): String? =
+        correctAnswer?.trim()?.takeIf { it.isNotEmpty() }
+            ?: correctLabel?.trim()?.takeIf { it.isNotEmpty() }
+}
 
 @Serializable
 private data class CardTypeMetadataEnvelope(
@@ -241,18 +246,82 @@ object CardTypeDetector {
         )
     }
 
+    private fun normalizeMcqCanonical(mcq: McqMetadata): McqMetadata {
+        val canonicalAnswer = mcq.effectiveCorrectAnswer()?.uppercase()
+        return mcq.copy(
+            correctAnswer = canonicalAnswer,
+            correctLabel = canonicalAnswer ?: mcq.correctLabel
+        )
+    }
+
     fun encodeMetadata(mcq: McqMetadata?, manualOverride: Boolean = false): String? {
         if (mcq == null && !manualOverride) return null
         return json.encodeToString(
             CardTypeMetadataEnvelope(
                 manualOverride = manualOverride,
-                mcq = mcq
+                mcq = mcq?.let { normalizeMcqCanonical(it) }
             )
         )
     }
 
     fun encodeMcqMetadata(meta: McqMetadata, manualOverride: Boolean = false): String {
-        return encodeMetadata(meta, manualOverride) ?: json.encodeToString(meta)
+        return encodeMetadata(meta, manualOverride) ?: json.encodeToString(normalizeMcqCanonical(meta))
+    }
+
+    /**
+     * Canonicalizes `correctAnswer` and `correctLabel` in raw `typeMetadataJson` while
+     * preserving all unknown JSON keys and never guessing missing answer keys.
+     */
+    fun canonicalizeMetadataJson(rawJson: String?): String? {
+        if (rawJson.isNullOrBlank()) return rawJson
+        return runCatching {
+            val el = json.parseToJsonElement(rawJson)
+            val obj = el as? JsonObject ?: return@runCatching rawJson
+            val mcqEl = obj["mcq"] as? JsonObject ?: return@runCatching rawJson
+            val rawAnswer = mcqEl["correctAnswer"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+            val rawLabel = mcqEl["correctLabel"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+            val canonical = (rawAnswer ?: rawLabel)?.uppercase()
+            val updatedMcq = LinkedHashMap(mcqEl)
+            if (!updatedMcq.containsKey("question")) {
+                updatedMcq["question"] = kotlinx.serialization.json.JsonPrimitive("")
+            }
+            if (canonical != null) {
+                updatedMcq["correctAnswer"] = kotlinx.serialization.json.JsonPrimitive(canonical)
+                updatedMcq["correctLabel"] = kotlinx.serialization.json.JsonPrimitive(canonical)
+            }
+            val updatedRoot = LinkedHashMap(obj)
+            updatedRoot["mcq"] = JsonObject(updatedMcq)
+            json.encodeToString(JsonObject.serializer(), JsonObject(updatedRoot))
+        }.getOrDefault(rawJson)
+    }
+
+    /**
+     * Strips user-specific `mcq.studentEvidence` for `includeProgress = false` exports while
+     * preserving educational content, choices, answer keys, rationales, manualOverride, and unknown fields.
+     */
+    fun stripStudentEvidence(rawJson: String?): String? {
+        if (rawJson.isNullOrBlank()) return rawJson
+        return runCatching {
+            val el = json.parseToJsonElement(rawJson)
+            val obj = el as? JsonObject ?: return@runCatching rawJson
+            val mcqEl = obj["mcq"] as? JsonObject ?: return@runCatching rawJson
+            if ("studentEvidence" !in mcqEl) return@runCatching canonicalizeMetadataJson(rawJson)
+            val updatedMcq = LinkedHashMap(mcqEl)
+            updatedMcq.remove("studentEvidence")
+            // Reset answerStatus derived solely from student evidence back to neutral provenance
+            val currentStatus = updatedMcq["answerStatus"]?.jsonPrimitive?.content
+            if (currentStatus == AnswerProvenance.STUDENT_EVIDENCE.name || currentStatus == AnswerProvenance.CONFLICTING.name) {
+                val hasKey = updatedMcq["correctAnswer"]?.jsonPrimitive?.content?.isNotBlank() == true ||
+                    updatedMcq["correctLabel"]?.jsonPrimitive?.content?.isNotBlank() == true ||
+                    updatedMcq["importedCorrectAnswer"]?.jsonPrimitive?.content?.isNotBlank() == true
+                updatedMcq["answerStatus"] = kotlinx.serialization.json.JsonPrimitive(
+                    if (hasKey) AnswerProvenance.IMPORTED_KEY.name else AnswerProvenance.UNRESOLVED.name
+                )
+            }
+            val updatedRoot = LinkedHashMap(obj)
+            updatedRoot["mcq"] = JsonObject(updatedMcq)
+            canonicalizeMetadataJson(json.encodeToString(JsonObject.serializer(), JsonObject(updatedRoot)))
+        }.getOrDefault(rawJson)
     }
 
     fun parseMcqMetadata(rawJson: String?): McqMetadata? {
@@ -262,10 +331,12 @@ object CardTypeDetector {
             val obj = el as? JsonObject
             if (obj != null && ("mcq" in obj || "manualOverride" in obj)) {
                 val env = json.decodeFromString<CardTypeMetadataEnvelope>(rawJson)
-                env.mcq?.takeIf { it.choices.isNotEmpty() || it.question.isNotBlank() || it.correctAnswer != null || it.rationale != null }
+                env.mcq
+                    ?.let { normalizeMcqCanonical(it) }
+                    ?.takeIf { it.choices.isNotEmpty() || it.question.isNotBlank() || it.effectiveCorrectAnswer() != null || it.rationale != null }
             } else {
-                val parsed = json.decodeFromString<McqMetadata>(rawJson)
-                if (parsed.choices.isNotEmpty() || parsed.question.isNotBlank() || parsed.correctAnswer != null || parsed.rationale != null) {
+                val parsed = normalizeMcqCanonical(json.decodeFromString<McqMetadata>(rawJson))
+                if (parsed.choices.isNotEmpty() || parsed.question.isNotBlank() || parsed.effectiveCorrectAnswer() != null || parsed.rationale != null) {
                     parsed
                 } else {
                     null

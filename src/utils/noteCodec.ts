@@ -1049,10 +1049,85 @@ export function resolveEffectiveCardType(card: Pick<CardEntity, 'front' | 'cardT
   return 'BASIC';
 }
 
+function resolveCanonicalMcqCorrectLabel(
+  mcq: Pick<NonNullable<CardTypeMetadata['mcq']>, 'correctLabel' | 'correctAnswer'> | null | undefined,
+): string {
+  if (!mcq) return '';
+  const fromLabel = typeof mcq.correctLabel === 'string' ? mcq.correctLabel.trim().toUpperCase() : '';
+  if (fromLabel) return fromLabel;
+  const fromAnswer = typeof mcq.correctAnswer === 'string' ? mcq.correctAnswer.trim().toUpperCase() : '';
+  if (fromAnswer) return fromAnswer;
+  return '';
+}
+
+/**
+ * Canonicalizes CardEntity.typeMetadataJson across Android (`correctAnswer`) and Web (`correctLabel`)
+ * schemas while preserving all unknown properties and never fabricating missing answer keys.
+ */
+export function canonicalizeMcqTypeMetadataJson(
+  rawJson: string | null | undefined,
+  fallbackQuestion = '',
+): string | null {
+  if (!rawJson || !rawJson.trim()) return rawJson ?? null;
+  try {
+    const parsed = JSON.parse(rawJson) as CardTypeMetadata & Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.mcq || typeof parsed.mcq !== 'object') {
+      return rawJson;
+    }
+    const rawMcq = parsed.mcq;
+    const canonicalCorrect = resolveCanonicalMcqCorrectLabel(rawMcq);
+    const question = typeof rawMcq.question === 'string' ? rawMcq.question : fallbackQuestion;
+    const nextMcq: NonNullable<CardTypeMetadata['mcq']> = {
+      ...rawMcq,
+      question,
+      correctLabel: canonicalCorrect,
+      correctAnswer: canonicalCorrect || (rawMcq.correctAnswer ?? null),
+    };
+    return JSON.stringify({
+      ...parsed,
+      mcq: nextMcq,
+    });
+  } catch {
+    return rawJson;
+  }
+}
+
+/**
+ * Removes user-specific MCQ student judgment evidence (`mcq.studentEvidence`) for
+ * `includeProgress = false` exports while preserving educational content, answer keys,
+ * rationales, manualOverride, and any unknown fields.
+ */
+export function stripMcqStudentEvidence(rawJson: string | null | undefined): string | null {
+  if (!rawJson || !rawJson.trim()) return rawJson ?? null;
+  try {
+    const parsed = JSON.parse(rawJson) as CardTypeMetadata & Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.mcq || typeof parsed.mcq !== 'object') {
+      return rawJson;
+    }
+    const { studentEvidence: _droppedEvidence, ...restMcq } = parsed.mcq;
+    const canonicalCorrect = resolveCanonicalMcqCorrectLabel(restMcq);
+    const normalizedMcq: NonNullable<CardTypeMetadata['mcq']> = {
+      ...restMcq,
+      question: typeof restMcq.question === 'string' ? restMcq.question : '',
+      correctLabel: canonicalCorrect,
+      correctAnswer: canonicalCorrect || (restMcq.correctAnswer ?? null),
+    };
+    const isMulti = resolveEffectiveMultiSelect(normalizedMcq.question ?? '', normalizedMcq);
+    normalizedMcq.answerStatus = resolveAnswerProvenance(normalizedMcq, isMulti);
+    return JSON.stringify({
+      ...parsed,
+      mcq: normalizedMcq,
+    });
+  } catch {
+    return rawJson;
+  }
+}
+
 export function resolveMcqMetadata(card: CardEntity): {
   question: string;
   choices: McqChoice[];
   correctLabel: string;
+  correctAnswer?: string | null;
   rationale: string;
   isMultiSelect: boolean;
   multiSelectOverride: boolean | null;
@@ -1066,21 +1141,25 @@ export function resolveMcqMetadata(card: CardEntity): {
   if (effective !== 'MULTIPLE_CHOICE') return null;
 
   const meta = parseCardTypeMetadata(card.typeMetadataJson);
-  if (meta?.mcq && meta.mcq.choices.length >= 2) {
-    const question = meta.mcq.question || card.front;
+  if (meta?.mcq && Array.isArray(meta.mcq.choices) && meta.mcq.choices.length >= 2) {
+    const question = (typeof meta.mcq.question === 'string' && meta.mcq.question.trim())
+      ? meta.mcq.question
+      : card.front;
     const stableChoices = ensureStableChoices(meta.mcq.choices);
     const isMultiSelect = resolveEffectiveMultiSelect(question, meta.mcq);
+    const canonicalCorrect = resolveCanonicalMcqCorrectLabel(meta.mcq);
     const importedCorrectAnswer =
       meta.mcq.importedCorrectAnswer !== undefined
         ? meta.mcq.importedCorrectAnswer
-        : meta.mcq.correctLabel?.trim() || null;
+        : canonicalCorrect || null;
     const importedCorrectLabels = meta.mcq.importedCorrectLabels ?? [];
     const manuallyVerifiedLabels = meta.mcq.manuallyVerifiedLabels ?? [];
     const normalizedMcq: NonNullable<CardTypeMetadata['mcq']> = {
       ...meta.mcq,
       question,
       choices: stableChoices,
-      correctLabel: (meta.mcq.correctLabel ?? '').trim().toUpperCase(),
+      correctLabel: canonicalCorrect,
+      correctAnswer: canonicalCorrect || null,
       importedCorrectAnswer,
       importedCorrectLabels,
       manuallyVerifiedLabels,
@@ -1090,6 +1169,7 @@ export function resolveMcqMetadata(card: CardEntity): {
       question,
       choices: stableChoices,
       correctLabel: normalizedMcq.correctLabel,
+      correctAnswer: normalizedMcq.correctAnswer,
       rationale: meta.mcq.rationale || '',
       isMultiSelect,
       multiSelectOverride: meta.mcq.multiSelectOverride ?? null,

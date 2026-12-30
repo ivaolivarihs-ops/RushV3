@@ -165,4 +165,11 @@ class FsrsSchedulerTest {
         )
         assertEquals(30.0, capped.intervalDays, 0.0)
     }
+
+    @Test
+    fun `shared 32-bit FNV-1a deterministicFuzzFactor matches Web TypeScript vectors bit-for-bit`() {
+        assertEquals(0.909543, FsrsScheduler.deterministicFuzzFactor("card-1", 0), 1e-12)
+        assertEquals(0.089382, FsrsScheduler.deterministicFuzzFactor("c-fuzz", 4), 1e-12)
+        assertEquals(0.323865, FsrsScheduler.deterministicFuzzFactor("neuro-42", 17), 1e-12)
+    }
 }

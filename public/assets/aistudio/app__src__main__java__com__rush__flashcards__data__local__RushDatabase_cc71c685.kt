@@ -28,7 +28,7 @@ import com.rush.flashcards.domain.HierarchyCategorizer
         FsrsParameterSetEntity::class,
         DeckCategorizationEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -520,6 +520,17 @@ abstract class RushDatabase : RoomDatabase() {
             db.execSQL("DELETE FROM app_settings WHERE key = ?", arrayOf(legacyKey))
         }
 
+        /**
+         * v16 -> v17: Adds nullable `reviewedLocalDate` (ISO-8601 `YYYY-MM-DD`) to `review_history`
+         * so Study Heatmap dates remain stable across timezone travel while legacy rows fall back
+         * to local timezone conversion of `reviewedAt`.
+         */
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE review_history ADD COLUMN reviewedLocalDate TEXT")
+            }
+        }
+
         private val DEFAULT_SEED_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -548,7 +559,8 @@ abstract class RushDatabase : RoomDatabase() {
                         MIGRATION_12_13,
                         MIGRATION_13_14,
                         MIGRATION_14_15,
-                        MIGRATION_15_16
+                        MIGRATION_15_16,
+                        MIGRATION_16_17
                     )
                     .addCallback(DEFAULT_SEED_CALLBACK)
                     .fallbackToDestructiveMigration()

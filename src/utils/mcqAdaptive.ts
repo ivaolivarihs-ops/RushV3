@@ -416,23 +416,29 @@ export function recordStudentJudgmentInMetadata(
     lastJudgedAt: nowMs,
   };
 
-  // Preserve original imported key separately from student evidence
+  // Preserve original imported key separately from student evidence (supporting both correctLabel and Android correctAnswer)
+  const existingCanonicalCorrect =
+    existingMcq?.correctLabel?.trim().toUpperCase() ||
+    existingMcq?.correctAnswer?.trim().toUpperCase() ||
+    '';
   const importedCorrectAnswer =
     existingMcq?.importedCorrectAnswer !== undefined
       ? existingMcq.importedCorrectAnswer
-      : existingMcq?.correctLabel?.trim() || null;
+      : existingCanonicalCorrect || null;
 
   const nextMcq: NonNullable<CardTypeMetadata['mcq']> = {
     ...(existingMcq ?? {
       question: fallbackQuestion,
       choices: stableChoices,
       correctLabel: '',
+      correctAnswer: null,
       rationale: '',
     }),
     question: existingMcq?.question || fallbackQuestion,
     choices: stableChoices,
-    // Keep legacy correctLabel untouched if present; never overwrite with student-learned evidence
-    correctLabel: existingMcq?.correctLabel ?? '',
+    // Keep legacy correctLabel & Android correctAnswer untouched if present; never overwrite with student-learned evidence
+    correctLabel: existingCanonicalCorrect,
+    correctAnswer: existingCanonicalCorrect || (existingMcq?.correctAnswer ?? null),
     importedCorrectAnswer,
     isMultiSelect,
     studentEvidence: nextEvidence,

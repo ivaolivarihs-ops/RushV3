@@ -275,4 +275,144 @@ class ApkjBackupManagerTest {
         assertEquals("MCQ", inspected.payload.cramSessions.single().cardFilterKey)
         assertFalse(inspected.payload.cramQuestionStates.single().isSkipped)
     }
+
+    @Test
+    fun `portable settings policy allowlists scheduling and diagnostics while excluding device-local keys`() {
+        val raw = listOf(
+            AppSettingsEntity(PortableSettingsPolicy.LEGACY_KEY_SCHEDULING_SETTINGS, """{"desiredRetention":0.92}"""),
+            AppSettingsEntity(PortableSettingsPolicy.KEY_DIAGNOSTIC_LAST_COMPLETED_AT, "1700000000000"),
+            AppSettingsEntity("theme_mode", "dark"),
+            AppSettingsEntity("gdrive_refresh_token", "secret"),
+            AppSettingsEntity("rush_undo_redo_state_v1", "{}"),
+            AppSettingsEntity("daily_review_recommendations_v1", "{}")
+        )
+        val withProgress = PortableSettingsPolicy.filterPortable(raw, includeProgress = true)
+        assertEquals(
+            setOf(
+                PortableSettingsPolicy.KEY_SCHEDULING_SETTINGS,
+                PortableSettingsPolicy.KEY_DIAGNOSTIC_LAST_COMPLETED_AT
+            ),
+            withProgress.map { it.key }.toSet()
+        )
+        val withoutProgress = PortableSettingsPolicy.filterPortable(raw, includeProgress = false)
+        assertEquals(
+            listOf(PortableSettingsPolicy.KEY_SCHEDULING_SETTINGS),
+            withoutProgress.map { it.key }
+        )
+    }
+
+    @Test
+    fun `includeProgress false strips deck lastStudiedAt, mcq studentEvidence, activityLogs, and progress settings`() {
+        val payload = ApkjPayload(
+            decks = listOf(DeckEntity(id = "d1", title = "Neuro", lastStudiedAt = 1_700_000_000L)),
+            cards = listOf(
+                CardEntity(
+                    id = "c1",
+                    deckId = "d1",
+                    front = "Q",
+                    back = "A",
+                    cardType = CardType.MULTIPLE_CHOICE,
+                    typeMetadataJson = """{"mcq":{"question":"Q","choices":[{"label":"A","text":"Ans"}],"correctLabel":"A","studentEvidence":{"selectedHistory":["A"]}}}""",
+                    status = CardStatus.REVIEW,
+                    difficulty = 8.1,
+                    stability = 14.0,
+                    cramDifficulty = CramDifficulty.HARD,
+                    cramReviewCount = 3,
+                    lastCramStudiedAt = 1_700_000_500L
+                )
+            ),
+            settings = listOf(
+                AppSettingsEntity(PortableSettingsPolicy.KEY_SCHEDULING_SETTINGS, """{"desiredRetention":0.9}"""),
+                AppSettingsEntity(PortableSettingsPolicy.KEY_DIAGNOSTIC_LAST_COMPLETED_AT, "1700000000000"),
+                AppSettingsEntity("theme_mode", "dark")
+            ),
+            activityLogs = listOf(ActivityLogEntity(id = "a1", type = ActivityType.STUDY_SESSION, itemName = "Neuro")),
+            cramSessions = listOf(CramSessionEntity(id = "cs1", deckId = "d1")),
+            cramQuestionStates = listOf(CramQuestionStateEntity(id = "cqs1", sessionId = "cs1", cardId = "c1", orderIndex = 0))
+        )
+
+        val bytes = manager.writeToByteArray(payload, ExportScope.FULL, includeProgress = false)
+        val inspected = manager.readFromByteArray(bytes)
+
+        assertNull(inspected.payload.decks.single().lastStudiedAt)
+        val card = inspected.payload.cards.single()
+        assertEquals(CardStatus.NEW, card.status)
+        assertEquals(5.0, card.difficulty, 0.0)
+        assertEquals(CramDifficulty.NONE, card.cramDifficulty)
+        assertEquals(0, card.cramReviewCount)
+        assertNull(card.lastCramStudiedAt)
+        assertFalse(card.typeMetadataJson.orEmpty().contains("studentEvidence"))
+        assertTrue(card.typeMetadataJson.orEmpty().contains("\"correctAnswer\":\"A\""))
+        assertTrue(card.typeMetadataJson.orEmpty().contains("\"correctLabel\":\"A\""))
+        assertTrue(inspected.payload.activityLogs.isEmpty())
+        assertTrue(inspected.payload.cramSessions.isEmpty())
+        assertTrue(inspected.payload.cramQuestionStates.isEmpty())
+        assertEquals(listOf(PortableSettingsPolicy.KEY_SCHEDULING_SETTINGS), inspected.payload.settings.map { it.key })
+        assertEquals(1, inspected.manifest.cardTypeBreakdown.multipleChoice)
+    }
+
+    @Test
+    fun `readFromByteArray normalizes Web flat categorizationMetadata and Web MCQ correctLabel`() {
+        val webPayloadJson = """
+            {
+              "decks": [{"id": "d-web", "title": "Cardiology", "isFavorite": true}],
+              "cards": [{
+                "id": "c-web",
+                "deckId": "d-web",
+                "front": "Normal PR?",
+                "back": "120-200ms",
+                "cardType": "MULTIPLE_CHOICE",
+                "typeMetadataJson": "{\"mcq\":{\"choices\":[{\"label\":\"A\",\"text\":\"120-200ms\"}],\"correctLabel\":\"A\"}}"
+              }],
+              "categorizationMetadata": {
+                "schemaVersion": 1,
+                "generatedAt": 1700000000000,
+                "records": {
+                  "d-web": {
+                    "deckId": "d-web",
+                    "assignedLevel": "COURSE",
+                    "isManualOverride": true,
+                    "program": {"id": "p1", "level": "PROGRAM", "label": "Medicine", "categoryId": "cat-p1"},
+                    "course": {"id": "c1", "level": "COURSE", "label": "Cardiology", "categoryId": "cat-c1"}
+                  }
+                }
+              }
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val sha = MessageDigest.getInstance("SHA-256")
+            .digest(webPayloadJson)
+            .joinToString("") { "%02x".format(it) }
+        val webManifestJson = """
+            {
+              "format": "RUSH_FULL_ARCHIVE",
+              "formatVersion": 4,
+              "minReaderVersion": 1,
+              "scope": "FULL",
+              "deckCount": 1,
+              "cardCount": 1,
+              "payloadSha256": "$sha"
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry(ApkjManifest.MANIFEST_ENTRY))
+            zos.write(webManifestJson)
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry(ApkjManifest.PAYLOAD_ENTRY))
+            zos.write(webPayloadJson)
+            zos.closeEntry()
+        }
+
+        val inspected = manager.readFromByteArray(baos.toByteArray())
+        assertTrue(inspected.payload.decks.single().isFavorite)
+        val rec = inspected.payload.categorizationMetadata?.records?.get("d-web")
+        assertNotNull(rec)
+        assertEquals("MANUAL", rec!!.source)
+        assertEquals("Medicine", rec.hierarchy["PROGRAM"]?.name)
+        assertEquals("Cardiology", rec.hierarchy["COURSE"]?.name)
+        val mcqMeta = inspected.payload.cards.single().typeMetadataJson.orEmpty()
+        assertTrue(mcqMeta.contains("\"correctAnswer\":\"A\""))
+        assertTrue(mcqMeta.contains("\"correctLabel\":\"A\""))
+    }
 }

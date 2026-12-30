@@ -16,7 +16,7 @@ app/
     │   │   │   ├── drive/            # GoogleDriveApiClient, AuthHelper, BackupCoordinator (staged RUSH/Sync + RUSH/Backups), LinkParser, Models, RushSyncMetadata
     │   │   │   ├── export/           # ApkgPackageManager.kt (.rush/.apkg routing + anki2/anki21b), DeckExporter.kt (.rush/.apkg/CSV/TSV/TXT)
     │   │       │   ├── importer/         # QuizletImporter.kt, BulkImporter.kt, NoteDocumentParser.kt (DOCX/DOC/PDF)
-    │   │       │   ├── local/            # RushDatabase.kt (v16), CardImageStorage.kt, NoteAttachmentStorage.kt, dao/* (incl. DeckCategorizationDao), entity/* (incl. DeckCategorizationEntity)
+    │   │       │   ├── local/            # RushDatabase.kt (v17), CardImageStorage.kt, NoteAttachmentStorage.kt, dao/* (incl. DeckCategorizationDao), entity/* (incl. DeckCategorizationEntity)
     │   │       │   └── repository/       # RushRepository.kt (Room transactions, flows, normalized deck_categorization chunked reads/writes, tracked batch category delete/restore, undo/redo, Cram/Diagnostic, notes, validateRushArchiveFile)
     │   │       ├── domain/
     │   │       │   ├── AnalyticsEngine.kt        # Dashboard, heatmap, retention & per-deck mastery calculations
@@ -44,7 +44,7 @@ app/
 
 ---
 
-## 2. Database Schema (`RushDatabase`, Version 16) & Migrations
+## 2. Database Schema (`RushDatabase`, Version 17) & Migrations
 Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enums (`DeckSourceType`, `CardStatus`, `ReviewRating`, `CramDifficulty`, `StudyMode`, `CardType`, `ActivityType`, `DiagnosticAssessmentStatus`, `DiagnosticClassification`, `CategoryLevel`, `CramSessionStatus`, `CramEvaluation`) to `String` (with `StudyCardFilter` also defined in `Converters.kt` for study-format filtering: `FLASHCARDS`, `MCQ`).
 
 ### Entities & Relationships
@@ -52,7 +52,7 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
 2. **`decks` (`DeckEntity`)**: `id` (PK), `title`, `description`, `categoryId` (FK -> `categories.id` `SET_NULL`), `programCategoryId` (indexed), `courseCategoryId` (indexed), `topicCategoryId` (indexed), `parentDeckId` (indexed nullable self-ref), `isMainDeck`, `coverIcon`, `sourceType` (`LOCAL`/`QUIZLET`/`BACKUP`), `sourceUrl`, `isPinned`, `isFavorite`, `isArchived`, `sortOrder`, `activityClearedAt`, `createdAt`, `updatedAt`, `lastStudiedAt`, `deletedAt`.
 3. **`cards` (`CardEntity`)**: `id` (PK), `deckId` (FK -> `decks.id` `CASCADE`), `front`, `back`, `notes`, `categoryId` (FK -> `categories.id` `SET_NULL`), `cardType` (`BASIC`/`CLOZE`/`MULTIPLE_CHOICE`), `typeMetadataJson` (JSON envelope for `manualOverride` and `McqMetadata`), `isFavorite`, `cramDifficulty` (`NONE`/`EASY`/`MODERATE`/`DIFFICULT`), `cramReviewCount`, `lastCramStudiedAt`, `status` (`NEW`/`LEARNING`/`REVIEW`/`RELEARNING`), `difficulty`, `stability`, `intervalDays`, `previousIntervalDays`, `learningStepIndex`, `reviewCount`, `correctCount`, `lapses`, `lastReviewedAt`, `dueAt`, `sortOrder`, `createdAt`, `updatedAt`, `deletedAt`.
 4. **`card_images` (`CardImageEntity`)**: `id` (PK), `cardId` (FK -> `cards.id` `CASCADE`), `side` (`FRONT`/`BACK`), `fileName` (stored via `CardImageStorage`), `mimeType`, `sortOrder`, `createdAt`.
-5. **`review_history` (`ReviewHistoryEntity`)**: `id` (PK), `cardId` (FK -> `cards.id` `CASCADE`), `deckId` (FK -> `decks.id` `CASCADE`), `rating` (`AGAIN`/`HARD`/`GOOD`/`EASY`), `previousIntervalDays`, `newIntervalDays`, `dueAt`, `difficultyAfter`, `stabilityAfter`, `reviewedAt`, `sessionId`, `durationMs`, `reviewType`, `schedulerVersion`, `parameterSetId`, `deletedAt`.
+5. **`review_history` (`ReviewHistoryEntity`)**: `id` (PK), `cardId` (FK -> `cards.id` `CASCADE`), `deckId` (FK -> `decks.id` `CASCADE`), `rating` (`AGAIN`/`HARD`/`GOOD`/`EASY`), `previousIntervalDays`, `newIntervalDays`, `dueAt` (default `0L`), `difficultyAfter`, `stabilityAfter`, `reviewedAt`, `reviewedLocalDate` (nullable `YYYY-MM-DD` local calendar date for timezone-stable heatmaps/trends), `sessionId`, `durationMs`, `reviewType`, `schedulerVersion`, `parameterSetId`, `deletedAt`.
 6. **`app_settings` (`AppSettingsEntity`)**: `key` (PK), `value` (`theme_mode`, `text_scale`, `timer_flashcard_enabled`, `timer_flashcard_seconds`, `timer_mcq_enabled`, `timer_mcq_seconds`, `diagnostic_last_completed_at`, Drive sync keys).
 7. **`activity_logs` (`ActivityLogEntity`)**: `id` (PK), `type` (`ActivityType`), `itemName`, `deckId`, `deckPath`, `details`, `timestamp`.
 8. **`diagnostic_assessments` (`DiagnosticAssessmentEntity`)**: `id` (PK), `startedAt`, `completedAt`, `status` (`IN_PROGRESS`/`COMPLETED`/`ABANDONED`), `currentQuestionIndex`, `totalQuestions`, `correctCount`, `incorrectCount`, `unansweredCount`, `accuracyPercent`, `difficultCount`, `moderateCount`, `neverTakenCount`, `discoveredCategorizedCount`, `discoveredUncategorizedCount`, `totalDurationMs`, `updatedAt`.
@@ -65,7 +65,7 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
 ### Registered DAOs on `RushDatabase`
 `CategoryDao`, `DeckDao`, `DeckCategorizationDao`, `CardDao`, `CardImageDao`, `ReviewHistoryDao`, `SettingsDao`, `ActivityLogDao`, `DiagnosticDao`, `NoteDao`, `CramSessionDao`, `FsrsParameterSetDao`.
 
-### Migration Chain (`MIGRATION_2_3` -> `MIGRATION_15_16`)
+### Migration Chain (`MIGRATION_2_3` -> `MIGRATION_16_17`)
 - **`2 -> 3`**: Adds `decks.parentDeckId` (indexed) and `decks.isMainDeck`.
 - **`3 -> 4`**: Adds `cards.cramDifficulty` (indexed).
 - **`4 -> 5`**: Adds `cards.cramReviewCount` and `cards.lastCramStudiedAt`.
@@ -80,6 +80,7 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
 - **`13 -> 14`**: Adds `categories.level` (default `'GENERAL'`), `decks.{programCategoryId, courseCategoryId, topicCategoryId}` with indexes, and `cram_question_states.isSkipped` (default `0`).
 - **`14 -> 15`**: Adds `categories.isPinned` (default `0`).
 - **`15 -> 16`**: Creates normalized `deck_categorization` table + 6 indexes; repository performs safe 512 KB `SUBSTR`-chunked migration from any legacy `app_settings` (`rush_hierarchy_categorization_v1`) blob into `deck_categorization` and removes the legacy blob.
+- **`16 -> 17`**: Adds nullable `reviewedLocalDate TEXT` column to `review_history` for timezone-stable study heatmaps and daily analytics trends (legacy rows safely fall back to `reviewedAt`).
 
 ---
 
@@ -113,7 +114,7 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
 ## 4. Core Workflows & Component Dependencies
 ```text
 RushApplication
- ├── RushDatabase (Room v11) & CardImageStorage + NoteAttachmentStorage
+ ├── RushDatabase (Room v17) & CardImageStorage + NoteAttachmentStorage
  ├── RushRepository (transactions, Flow aggregation, tracked batch ops, applyUndo/applyRedo, diagnostic lifecycle, notes CRUD, import/export)
  └── GoogleDriveBackupCoordinator (connectivity/mutation observer, Drive REST v3 sync)
        └── RushViewModel (StateFlows, paging, UndoRedoManager, InteractiveMoveSession, Deck Notes)
@@ -141,7 +142,8 @@ RushApplication
 - **Interactive Move Mode (`InteractiveMoveSession`, `DestinationSearchIndex`, `LightweightDestinationPicker`):**
   - Users initiate `startMoveDecks` or `startMoveCards` in `RushViewModel`, navigate freely across `Home`, `AllDecks`, or `DeckDetail` (or pick directly via `LightweightDestinationPickerSheet`), and commit atomically via `RushRepository.moveDecksToParentTracked` / `moveCardsToDeckTracked` with cycle prevention (`DeckOrganizer.collectDescendantDeckIdsIndexed`).
 - **Import, Export & Google Drive Sync:**
-  - `ApkjBackupManager` writes/restores native `.rush` (`RUSH_NATIVE_ARCHIVE` v4) ZIP archives (`manifest.json` including `categoryCount`, `categorizedDeckCount`, `programCount`, `courseCount`, `topicCount`, `categorizationSchemaVersion`, `classifiedDeckCount`, `manualOverrideCount`; `payload.json` embedding full `CategoryEntity` definitions + deck `programCategoryId`/`courseCategoryId`/`topicCategoryId` + legacy `categoryId` + portable 5-tier `categorizationMetadata` (`Program -> Course -> Major Topic -> Subtopic -> Specific Learning Area`, preserving manual overrides) + `cramQuestionStates.isSkipped`; `images/*`; `note_attachments/*`) with SHA-256 verification and lightweight `readManifest(...)` inspection, while continuing to read legacy v1–v3 `.rush`, `.apkj` (`RUSH_APKJ_ARCHIVE`), and `.rushfile` (`RUSH_FULL_ARCHIVE`) packages.
+  - `ApkjBackupManager` writes/restores native `.rush` (`RUSH_NATIVE_ARCHIVE` v4, `MIN_SUPPORTED_VERSION = 1`) ZIP archives (`manifest.json` including `cardTypeBreakdown`, `reviewHistoryCount`, `cramSessionCount`, `diagnosticAssessmentCount`, `categoryCount`, `categorizedDeckCount`, `programCount`, `courseCount`, `topicCount`, `categorizationSchemaVersion`, `classifiedDeckCount`, `manualOverrideCount`; `payload.json` embedding full `CategoryEntity` definitions, deck hierarchy & tier links, dual-compatible 5-tier `categorizationMetadata`, canonicalized MCQ metadata syncing `correctAnswer` + `correctLabel`, `reviewHistory` including `deletedAt` tombstones and `reviewedLocalDate`, `cramSessions`/`cramQuestionStates`, diagnostics, activity logs, and allowlist-filtered portable settings via `PortableSettingsPolicy`; canonical `images/*` and `note_attachments/*` binary prefixes with read compatibility for legacy Web `media/card_images/*` and `media/note_attachments/*`) with SHA-256 verification and lightweight `readManifest(...)` inspection, while continuing to read legacy v1–v3 `.rush`, `.apkj` (`RUSH_APKJ_ARCHIVE`), and `.rushfile` (`RUSH_FULL_ARCHIVE`) packages.
+  - Cross-platform integrity guarantees: `FsrsScheduler.deterministicFuzzFactor` shares the exact 32-bit FNV-1a UTF-16 algorithm with Web/Desktop; `RushRepository` merges cards independently across content (`updatedAt`), FSRS (`lastReviewedAt`), and Cram (`lastCramStudiedAt`), preserves `DeckEntity.isFavorite`, propagates `reviewHistory` tombstones monotonically (tombstone-wins), merges portable scheduling settings by timestamp (`rush_scheduling_settings_v1` / `rush_scheduling_settings_updated_at`), and remaps `categorizationMetadata` via `deckIdRemap` across both local imports and Google Drive sync.
   - `RushRepository.mergeCategoriesInTransaction(...)` (used across `importRushArchive`, `restoreFromPayload`, `restoreFromRushSyncPayload`, and `restoreFullBackup`) reads `CategoryDao.getAllIncludingDeletedOnce()`, merges topologically parent-first with level preservation, prevents duplicate creation per `(parentCategoryId, level)`, restores soft-deleted local categories in-place when referenced, remaps deck/card category links, and backfills missing links so `AnalyticsEngine.buildCategoryProgress()` stays accurate.
   - `ApkgPackageManager` detects and routes `.rush` vs `.apkg` packages (`DetectedPackageType.RUSH` / `APKG` / `APKJ`), reads/writes Anki `.apkg` archives (supporting legacy SQLite `collection.anki2` and Zstd-compressed `collection.anki21b` via `zstd-jni`), bundles `rush_apkg_icon.webp`, automatically exports RUSH categorization (`rush_categories_meta.json`) and deck-scoped notes (`rush_notes_meta.json` + `rush_notes_media/*`), and surfaces `Include Categorization` vs `Skip Categorization` on APKG import when metadata is present.
   - `GoogleDriveBackupCoordinator` validates `.rush` archives locally (`RushRepository.validateRushArchiveFile`) before Drive upload, stages auto-sync uploads to a hidden `.rush_sync_staging_*.tmp` file inside `RUSH/Sync`, verifies size and MD5 checksum, and atomically promotes to `RUSH/Sync/rush_sync_latest.rush` while keeping manual `RUSH/Backups/HH-mm-ss_DD-MM-YYYY RUSH Backup.rush` snapshots isolated. Legacy `.apkg` companion `.rushmeta.json` handling remains intact strictly for backward compatibility.

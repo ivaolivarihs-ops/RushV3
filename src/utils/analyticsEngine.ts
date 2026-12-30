@@ -302,10 +302,20 @@ export function computeScopeMetrics(params: {
   const uniqueCards = Array.from(uniqueCardsMap.values());
   const cardIdSet = new Set(uniqueCardsMap.keys());
 
-  // Filter and sort history for these cards chronologically
-  const scopedHistory = reviewHistory
-    .filter((h) => !h.deletedAt && h.reviewType !== 'CRAM' && cardIdSet.has(h.cardId) && Number.isFinite(h.reviewedAt))
-    .sort((a, b) => a.reviewedAt - b.reviewedAt);
+  // Deduplicate by ID, exclude soft-deleted tombstones and non-destructive CRAM practice, then sort chronologically
+  const seenHistoryIds = new Set<string>();
+  const scopedHistory: ReviewHistoryEntity[] = [];
+  for (const h of reviewHistory) {
+    if (!h || h.deletedAt || h.reviewType === 'CRAM' || !cardIdSet.has(h.cardId) || !Number.isFinite(h.reviewedAt)) {
+      continue;
+    }
+    if (h.id) {
+      if (seenHistoryIds.has(h.id)) continue;
+      seenHistoryIds.add(h.id);
+    }
+    scopedHistory.push(h);
+  }
+  scopedHistory.sort((a, b) => a.reviewedAt - b.reviewedAt);
 
   const historyCountByCard = new Map<string, number>();
   for (const h of scopedHistory) {
