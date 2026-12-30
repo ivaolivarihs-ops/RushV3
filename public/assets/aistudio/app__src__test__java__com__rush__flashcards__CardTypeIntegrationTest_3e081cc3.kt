@@ -169,4 +169,59 @@ class CardTypeIntegrationTest {
         assertEquals("Gamma is the third letter.", meta.rationale)
         assertEquals(3, meta.choices.size)
     }
+
+    @Test
+    fun flexibleFormats_lowercaseNoPunctuationNoSpaceAndTwoColumnIcpDetectedAsMcq() {
+        val cases = listOf(
+            "Which of the following is a sign of hypoglycemia?\n\na. Bradycardia\nb. Sweating\nc. Increased blood glucose",
+            "Stem:\nA Sample choice\nB Sample choice\nC Sample choice",
+            "Stem:\na Sample choice\nb Sample choice\nc Sample choice",
+            "Stem:\nA.Sample\nB.Sample\nC.Sample",
+            "Stem:\na.Sample\nb.Sample\nc.Sample",
+            "Stem:\nA)Sample\nB)Sample\nC)Sample",
+            "Stem:\nA: Sample\nB: Sample\nC: Sample",
+            "Stem:\naSample choice\nbSample choice\ncSample choice",
+            "Which is correct? A. First B. Second C. Third",
+            "Q?\nA. 1\nB. 2\nC. 3\nD. 4\nE. 5\nF. 6\nG. 7\nH. 8\nI. 9\nJ. 10"
+        )
+        for (front in cases) {
+            val res = CardTypeDetector.detect(front = front, back = "a")
+            assertEquals("Expected MCQ for: $front", CardType.MULTIPLE_CHOICE, res.cardType)
+        }
+
+        val icp = """
+            The nurse is monitoring a patient for increased ICP following a head injury. What are manifestations of increased
+            ICP (select all that apply)?
+            a. Fever d. Right pupil dilated greater than left pupil
+            b. Oriented to name only e. Decorticate posturing to painful stimulus
+            c. Narrowing pulse pressure
+        """.trimIndent()
+        val icpRes = CardTypeDetector.detect(front = icp, back = "a, d, e")
+        assertEquals(CardType.MULTIPLE_CHOICE, icpRes.cardType)
+        val icpMeta = icpRes.mcqMetadata as McqMetadata
+        assertEquals(listOf("A", "B", "C", "D", "E"), icpMeta.choices.map { it.label })
+        assertEquals("Fever", icpMeta.choices[0].text)
+        assertEquals("Oriented to name only", icpMeta.choices[1].text)
+        assertEquals("Narrowing pulse pressure", icpMeta.choices[2].text)
+        assertEquals("Right pupil dilated greater than left pupil", icpMeta.choices[3].text)
+        assertEquals("Decorticate posturing to painful stimulus", icpMeta.choices[4].text)
+    }
+
+    @Test
+    fun falsePositiveGuards_rejectProseWordsAcronymsAndAbbreviations() {
+        val nonMcqs = listOf(
+            "What are vitamins A, B, and C known for in nutrition?",
+            "Patients may exhibit (a) fever, (b) cough, and (c) dyspnea during infection.",
+            "In section a. review anatomy. In section b. review physiology. In section c. review pharmacology.",
+            "Name three vitamins: A. B. C.",
+            "Apple\nBanana\nCherry",
+            "ARDS\nBNP\nCOPD",
+            "A patient has chest pain.\nBeta blockers lower heart rate.\nCardiac output depends on preload.",
+            "Give meds at 8 a.m. and b.i.d. per protocol."
+        )
+        for (front in nonMcqs) {
+            val res = CardTypeDetector.detect(front = front, back = "Normal answer")
+            assertEquals("Expected BASIC for: $front", CardType.BASIC, res.cardType)
+        }
+    }
 }

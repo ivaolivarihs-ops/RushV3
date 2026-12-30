@@ -712,20 +712,317 @@ export function parseCardTypeMetadata(rawJson: string | null | undefined): CardT
   }
 }
 
-export function detectMcqChoicesFromFront(front: string): { question: string; choices: McqChoice[] } | null {
-  const lines = front.split(/\r?\n/);
-  const choiceStart = lines.findIndex((l) => /^\s*A[.)]\s+.+/i.test(l));
-  if (choiceStart === -1) return null;
-  const choices: McqChoice[] = [];
-  for (let i = choiceStart; i < lines.length; i++) {
-    const m = lines[i].match(/^\s*([A-H])[.)]\s+(.+)/i);
-    if (m) {
-      choices.push({ label: m[1].toUpperCase(), text: m[2].trim() });
+const MCQ_LABELS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'] as const;
+
+interface RawMcqMarker {
+  label: string;
+  rawLabel: string;
+  delimiter: string;
+  start: number;
+  contentStart: number;
+  atLineStart: boolean;
+}
+
+function isConsecutiveLabelsFromA(labels: readonly string[]): boolean {
+  if (labels.length < 3 || labels.length > MCQ_LABELS.length) return false;
+  for (let i = 0; i < labels.length; i++) {
+    if (labels[i].trim().toUpperCase() !== MCQ_LABELS[i]) return false;
+  }
+  return true;
+}
+
+function cleanMcqChoiceText(raw: string): string {
+  return raw
+    .replace(/[ \t]*\n[ \t]*/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim()
+    .replace(/[,;]+$/, '')
+    .trim();
+}
+
+function buildValidatedRun(
+  text: string,
+  markers: readonly RawMcqMarker[],
+): { question: string; choices: McqChoice[] } | null {
+  if (markers.length < 3) return null;
+
+  // Prefer line-start A anchors, then earliest A that yields the longest valid A..X run (>= 3).
+  const candidateStarts: number[] = [];
+  for (let i = 0; i < markers.length; i++) {
+    if (markers[i].label === 'A') candidateStarts.push(i);
+  }
+  candidateStarts.sort((ia, ib) => {
+    const lineDiff = Number(markers[ib].atLineStart) - Number(markers[ia].atLineStart);
+    return lineDiff !== 0 ? lineDiff : ia - ib;
+  });
+
+  let bestResult: { question: string; choices: McqChoice[] } | null = null;
+  let bestCount = 0;
+
+  for (const startIdx of candidateStarts) {
+    const slice = markers.slice(startIdx);
+    const byLabel = new Map<string, McqChoice>();
+    let valid = true;
+
+    for (let i = 0; i < slice.length; i++) {
+      const m = slice[i];
+      if (byLabel.has(m.label)) break;
+      const end = i + 1 < slice.length ? slice[i + 1].start : text.length;
+      const choiceText = cleanMcqChoiceText(text.slice(m.contentStart, end));
+      if (!choiceText || !/[A-Za-z0-9]/.test(choiceText)) {
+        valid = false;
+        break;
+      }
+      byLabel.set(m.label, { label: m.label, text: choiceText });
+    }
+
+    if (!valid || byLabel.size < 3) continue;
+    const sortedLabels = Array.from(byLabel.keys()).sort(
+      (a, b) => MCQ_LABELS.indexOf(a as (typeof MCQ_LABELS)[number]) - MCQ_LABELS.indexOf(b as (typeof MCQ_LABELS)[number]),
+    );
+
+    // Handle column-ordered layouts (e.g., a/d, b/e, c) by requiring consecutive A..X after sorting.
+    if (!isConsecutiveLabelsFromA(sortedLabels)) continue;
+
+    // Guard inline lowercase prose (e.g. "In section a. review... in section b. review... in section c. review...")
+    const first = slice[0];
+    if (!first.atLineStart && first.rawLabel === first.rawLabel.toLowerCase()) {
+      const before = text.slice(0, first.start).trimEnd();
+      if (/[a-z]$/.test(before)) continue;
+    }
+
+    if (sortedLabels.length > bestCount) {
+      bestCount = sortedLabels.length;
+      const stem = text.slice(0, first.start).trim();
+      bestResult = {
+        question: stem || text.trim(),
+        choices: sortedLabels.map((lbl) => byLabel.get(lbl)!),
+      };
     }
   }
-  if (choices.length < 2) return null;
-  const question = lines.slice(0, choiceStart).join('\n').trim();
-  return { question: question || front.trim(), choices };
+
+  return bestResult;
+}
+
+function tryDelimitedMcq(text: string): { question: string; choices: McqChoice[] } | null {
+  const regex = /([A-Ja-j])([.):])/g;
+  const markers: RawMcqMarker[] = [];
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(text)) !== null) {
+    const idx = match.index;
+    const rawLabel = match[1];
+    const delim = match[2];
+    const prev = idx > 0 ? text[idx - 1] : '';
+    const lineStart = idx === 0 || text.slice(text.lastIndexOf('\n', idx - 1) + 1, idx).trim().length === 0;
+
+    // Must sit at start of text/line or follow whitespace (never inside words, URLs, or "(a)" prose).
+    if (idx > 0 && !/\s/.test(prev)) continue;
+    if (delim === ')' && prev === '(') continue;
+
+    const afterIdx = idx + match[0].length;
+    const after = text.slice(afterIdx);
+    // Reject abbreviations like "a.m.", "p.m.", "e.g.", "i.e.", "b.i.d."
+    if (delim === '.' && /^[A-Za-z]\./.test(after)) continue;
+    // Require non-whitespace content to start after optional spaces (so "A.Sample" and "A. Sample" both pass)
+    const wsLen = (after.match(/^[ \t]*/) ?? [''])[0].length;
+    const restStart = afterIdx + wsLen;
+    if (restStart >= text.length || text[restStart] === '\n') continue;
+
+    markers.push({
+      label: rawLabel.toUpperCase(),
+      rawLabel,
+      delimiter: delim,
+      start: idx,
+      contentStart: restStart,
+      atLineStart: lineStart,
+    });
+  }
+
+  return buildValidatedRun(text, markers);
+}
+
+function tryBareOrMultiColumnMcq(text: string): { question: string; choices: McqChoice[] } | null {
+  const lines = text.split('\n');
+  let offset = 0;
+  let blockStartLine = -1;
+  let blockStartOffset = 0;
+  const markers: RawMcqMarker[] = [];
+  let expectedCase: 'upper' | 'lower' | null = null;
+
+  const flushBlock = (): { question: string; choices: McqChoice[] } | null => {
+    if (markers.length < 3) return null;
+    const res = buildValidatedRun(text, markers);
+    if (res) {
+      const stem = text.slice(0, blockStartOffset).trim();
+      return { question: stem || text.trim(), choices: res.choices };
+    }
+    return null;
+  };
+
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    if (line.trim().length === 0) {
+      offset += line.length + 1;
+      continue;
+    }
+
+    // Match line-start bare label "A text" / "a text" plus optional multi-column "  d text" / "\td text"
+    const colMatches: RawMcqMarker[] = [];
+    const colRegex = /(?:^|\t|[ \t]{2,})([A-Ja-j])[ \t]+(?=\S)/g;
+    let m: RegExpExecArray | null;
+    while ((m = colRegex.exec(line)) !== null) {
+      const full = m[0];
+      const labelPosInMatch = full.length - full.trimStart().length;
+      const labelStartInLine = m.index + labelPosInMatch;
+      const rawLabel = m[1];
+      const contentStartInLine = m.index + full.length;
+      colMatches.push({
+        label: rawLabel.toUpperCase(),
+        rawLabel,
+        delimiter: '',
+        start: offset + labelStartInLine,
+        contentStart: offset + contentStartInLine,
+        atLineStart: labelStartInLine === line.search(/\S/),
+      });
+    }
+
+    if (colMatches.length > 0 && colMatches[0].atLineStart) {
+      const firstIsUpper = colMatches[0].rawLabel === colMatches[0].rawLabel.toUpperCase();
+      const lineConsistentCase = colMatches.every(
+        (cm) => (cm.rawLabel === cm.rawLabel.toUpperCase()) === firstIsUpper,
+      );
+      const lineCase: 'upper' | 'lower' = firstIsUpper ? 'upper' : 'lower';
+
+      if (lineConsistentCase) {
+        if (markers.length === 0) {
+          if (colMatches[0].label === 'A') {
+            blockStartLine = li;
+            blockStartOffset = offset;
+            expectedCase = lineCase;
+            markers.push(...colMatches);
+          }
+        } else if (expectedCase === lineCase) {
+          markers.push(...colMatches);
+        } else {
+          const flushed = flushBlock();
+          if (flushed) return flushed;
+          markers.length = 0;
+          expectedCase = null;
+          if (colMatches[0].label === 'A') {
+            blockStartLine = li;
+            blockStartOffset = offset;
+            expectedCase = lineCase;
+            markers.push(...colMatches);
+          }
+        }
+      } else if (markers.length > 0) {
+        const flushed = flushBlock();
+        if (flushed) return flushed;
+        markers.length = 0;
+        expectedCase = null;
+      }
+    } else if (markers.length > 0 && blockStartLine !== -1) {
+      const flushed = flushBlock();
+      if (flushed) return flushed;
+      markers.length = 0;
+      expectedCase = null;
+      blockStartLine = -1;
+    }
+
+    offset += line.length + 1;
+  }
+
+  return flushBlock();
+}
+
+function tryCompactGluedMcq(text: string): { question: string; choices: McqChoice[] } | null {
+  // Recognizes glued formats like:
+  //   aSample choice / bSample choice / cSample choice
+  //   ASample choice / BSample choice / CSample choice
+  // Rejects ordinary words ("Apple/Banana/Cherry") and acronyms ("ARDS/BNP/COPD").
+  const lines = text.split('\n');
+  let offset = 0;
+  let blockStartOffset = 0;
+  const markers: RawMcqMarker[] = [];
+  let expectedMode: 'lowerCamel' | 'upperCamel' | null = null;
+
+  const flush = (): { question: string; choices: McqChoice[] } | null => {
+    if (markers.length < 3) return null;
+    const labels = markers.map((m) => m.label);
+    if (!isConsecutiveLabelsFromA(labels)) return null;
+    const choices: McqChoice[] = markers.map((m, i) => {
+      const end = i + 1 < markers.length ? markers[i + 1].start : text.length;
+      return { label: m.label, text: cleanMcqChoiceText(text.slice(m.contentStart, end)) };
+    });
+    if (choices.some((c) => !c.text)) return null;
+    const stem = text.slice(0, blockStartOffset).trim();
+    return { question: stem || text.trim(), choices };
+  };
+
+  for (const line of lines) {
+    const trimmedStart = line.search(/\S/);
+    if (trimmedStart === -1) {
+      offset += line.length + 1;
+      continue;
+    }
+    const content = line.slice(trimmedStart).trimEnd();
+    const lowerCamel = content.match(/^([a-j])([A-Z][A-Za-z0-9].*)$/);
+    const upperCamel = content.match(/^([A-J])([A-Z][a-z].*)$/);
+    const matched = lowerCamel
+      ? { mode: 'lowerCamel' as const, rawLabel: lowerCamel[1] }
+      : upperCamel
+        ? { mode: 'upperCamel' as const, rawLabel: upperCamel[1] }
+        : null;
+
+    if (matched) {
+      const marker: RawMcqMarker = {
+        label: matched.rawLabel.toUpperCase(),
+        rawLabel: matched.rawLabel,
+        delimiter: '',
+        start: offset + trimmedStart,
+        contentStart: offset + trimmedStart + 1,
+        atLineStart: true,
+      };
+      if (markers.length === 0) {
+        if (marker.label === 'A') {
+          blockStartOffset = offset;
+          expectedMode = matched.mode;
+          markers.push(marker);
+        }
+      } else if (expectedMode === matched.mode && marker.label === MCQ_LABELS[markers.length]) {
+        markers.push(marker);
+      } else {
+        const flushed = flush();
+        if (flushed) return flushed;
+        markers.length = 0;
+        expectedMode = null;
+        if (marker.label === 'A') {
+          blockStartOffset = offset;
+          expectedMode = matched.mode;
+          markers.push(marker);
+        }
+      }
+    } else if (markers.length > 0) {
+      const flushed = flush();
+      if (flushed) return flushed;
+      markers.length = 0;
+      expectedMode = null;
+    }
+    offset += line.length + 1;
+  }
+
+  return flush();
+}
+
+export function detectMcqChoicesFromFront(front: string): { question: string; choices: McqChoice[] } | null {
+  const normalized = front.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!normalized.trim()) return null;
+  return (
+    tryDelimitedMcq(normalized) ??
+    tryBareOrMultiColumnMcq(normalized) ??
+    tryCompactGluedMcq(normalized)
+  );
 }
 
 export function resolveEffectiveCardType(card: Pick<CardEntity, 'front' | 'cardType' | 'typeMetadataJson'>): CardType {
@@ -766,7 +1063,8 @@ export function resolveMcqMetadata(card: CardEntity): {
 
   const detected = detectMcqChoicesFromFront(card.front);
   if (!detected) return null;
-  const backLabelMatch = card.back.trim().match(/^([A-H])(?:\b|[.)])/i);
+  const backCleaned = card.back.trim().replace(/^(?:correct\s+answer|answer)\s*[:\-]\s*/i, '').trim();
+  const backLabelMatch = backCleaned.match(/^([A-J])(?:[.):\s]|$)/i);
   return {
     question: detected.question,
     choices: detected.choices,

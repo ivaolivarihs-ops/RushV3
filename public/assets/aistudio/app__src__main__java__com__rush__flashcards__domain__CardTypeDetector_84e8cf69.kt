@@ -42,9 +42,21 @@ data class CardDetectionResult(
 object CardTypeDetector {
     private val json = RushJson.defaults
 
-    private val allowedLabels = listOf("A", "B", "C", "D", "E", "F", "G", "H")
-    private val optionLineRegex = Regex("""^\s*([A-H])\.\s+(.+?)\s*$""")
-    private val inlineOptionRegex = Regex("""(?<!\w)([A-H])\.\s+""")
+    private val allowedLabels = listOf("A", "B", "C", "D", "E", "F", "G", "H", "I", "J")
+    private val delimitedOptionRegex = Regex("""([A-Ja-j])([.):])""")
+    private val multiColumnBareRegex = Regex("""(?:^|\t|[ \t]{2,})([A-Ja-j])[ \t]+(?=\S)""")
+    private val lowerCamelGluedRegex = Regex("""^([a-j])([A-Z][A-Za-z0-9].*)$""")
+    private val upperCamelGluedRegex = Regex("""^([A-J])([A-Z][a-z].*)$""")
+    private val abbreviationAfterDotRegex = Regex("""^[A-Za-z]\.""")
+
+    private data class RawMcqMarker(
+        val label: String,
+        val rawLabel: String,
+        val delimiter: String,
+        val start: Int,
+        val contentStart: Int,
+        val atLineStart: Boolean
+    )
 
     fun isManualOverride(rawJson: String?): Boolean {
         if (rawJson.isNullOrBlank()) return false
@@ -123,7 +135,7 @@ object CardTypeDetector {
             )
         }
 
-        // 2. Strict automatic MCQ detection: consecutive uppercase A., B., C. (optional D.-H.)
+        // 2. Flexible automatic MCQ detection: >=3 consecutive A..J labels (case/punctuation/space/column tolerant)
         val detectedMcq = parseInlineOrLineMcq(front, back, notes, existingMeta)
         if (detectedMcq != null && hasConsecutiveLabelsFromA(detectedMcq.choices.map { it.label })) {
             val resolvedMeta = overrideMcqMetadata ?: detectedMcq
@@ -270,7 +282,7 @@ object CardTypeDetector {
                 v.isNotBlank() && k !in setOf(
                     "answer", "correct", "correctanswer", "correct_answer", "key",
                     "rationale", "explanation", "explain", "notes", "options", "choices"
-                ) && !Regex("""^(option|choice)_?[a-h]$""").matches(k)
+                ) && !Regex("""^(option|choice)_?[a-j]$""").matches(k)
             }?.value?.trim().orEmpty()
         }
 
@@ -288,89 +300,269 @@ object CardTypeDetector {
         notes: String,
         existingMeta: McqMetadata?
     ): McqMetadata? {
-        val extracted = extractChoicesFromText(front)
-        if (extracted.isEmpty() || !hasConsecutiveLabelsFromA(extracted.map { it.label })) {
-            return null
-        }
-
-        val firstLabelPattern = Regex("""(?m)^\s*A\.\s+""")
-        val firstMatch = firstLabelPattern.find(front)
-        val stem = if (firstMatch != null) {
-            front.substring(0, firstMatch.range.first).trim()
-        } else {
-            val inlineMatch = Regex("""(?<!\w)A\.\s+""").find(front)
-            if (inlineMatch != null) front.substring(0, inlineMatch.range.first).trim() else ""
-        }
+        val normalized = front.replace("\r\n", "\n").replace("\r", "\n")
+        val extracted = extractParsedMcqFromText(normalized) ?: return null
+        val (stem, choices) = extracted
+        if (!hasConsecutiveLabelsFromA(choices.map { it.label })) return null
 
         val answer = back.trim().takeIf { it.isNotEmpty() } ?: existingMeta?.correctAnswer
         val rationale = notes.trim().takeIf { it.isNotEmpty() } ?: existingMeta?.rationale
 
         return McqMetadata(
             question = stem.ifBlank { existingMeta?.question.orEmpty() },
-            choices = extracted,
+            choices = choices,
             correctAnswer = answer,
             rationale = rationale
         )
     }
 
-    private fun extractChoicesFromText(text: String): List<McqChoice> {
-        if (text.isBlank()) return emptyList()
+    private fun extractChoicesFromText(text: String): List<McqChoice> =
+        extractParsedMcqFromText(text.replace("\r\n", "\n").replace("\r", "\n"))?.second.orEmpty()
 
-        val lines = text.lines()
-        val lineMatches = mutableListOf<Pair<String, String>>()
-        var expectedIdx = 0
+    private fun extractParsedMcqFromText(text: String): Pair<String, List<McqChoice>>? {
+        if (text.isBlank()) return null
+        return tryDelimitedMcq(text)
+            ?: tryBareOrMultiColumnMcq(text)
+            ?: tryCompactGluedMcq(text)
+    }
+
+    private fun cleanMcqChoiceText(raw: String): String {
+        return raw
+            .replace(Regex("[ \t]*\n[ \t]*"), " ")
+            .replace(Regex("[ \t]{2,}"), " ")
+            .trim()
+            .trimEnd(',', ';')
+            .trim()
+    }
+
+    private fun buildValidatedRun(
+        text: String,
+        markers: List<RawMcqMarker>
+    ): Pair<String, List<McqChoice>>? {
+        if (markers.size < 3) return null
+        val candidateStarts = markers.indices
+            .filter { markers[it].label == "A" }
+            .sortedWith(compareByDescending<Int> { markers[it].atLineStart }.thenBy { it })
+
+        var bestResult: Pair<String, List<McqChoice>>? = null
+        var bestCount = 0
+
+        for (startIdx in candidateStarts) {
+            val slice = markers.subList(startIdx, markers.size)
+            val byLabel = LinkedHashMap<String, McqChoice>()
+            var valid = true
+            for (i in slice.indices) {
+                val m = slice[i]
+                if (m.label in byLabel) break
+                val end = if (i + 1 < slice.size) slice[i + 1].start else text.length
+                val choiceText = cleanMcqChoiceText(text.substring(m.contentStart, end))
+                if (choiceText.isEmpty() || !choiceText.any { it.isLetterOrDigit() }) {
+                    valid = false
+                    break
+                }
+                byLabel[m.label] = McqChoice(m.label, choiceText)
+            }
+            if (!valid || byLabel.size < 3) continue
+            val sortedLabels = byLabel.keys.sortedBy { allowedLabels.indexOf(it) }
+            if (!hasConsecutiveLabelsFromA(sortedLabels)) continue
+
+            val first = slice.first()
+            if (!first.atLineStart && first.rawLabel == first.rawLabel.lowercase()) {
+                val before = text.substring(0, first.start).trimEnd()
+                if (before.isNotEmpty() && before.last() in 'a'..'z') continue
+            }
+
+            if (sortedLabels.size > bestCount) {
+                bestCount = sortedLabels.size
+                val stem = text.substring(0, first.start).trim()
+                bestResult = stem to sortedLabels.map { byLabel.getValue(it) }
+            }
+        }
+        return bestResult
+    }
+
+    private fun tryDelimitedMcq(text: String): Pair<String, List<McqChoice>>? {
+        val markers = mutableListOf<RawMcqMarker>()
+        for (match in delimitedOptionRegex.findAll(text)) {
+            val idx = match.range.first
+            val rawLabel = match.groupValues[1]
+            val delim = match.groupValues[2]
+            val prev = if (idx > 0) text[idx - 1] else '\u0000'
+            val prevNewline = if (idx > 0) text.lastIndexOf('\n', idx - 1) else -1
+            val linePrefix = if (idx == 0) "" else if (prevNewline >= 0) text.substring(prevNewline + 1, idx) else text.substring(0, idx)
+            val atLineStart = idx == 0 || linePrefix.isBlank()
+
+            if (idx > 0 && !prev.isWhitespace()) continue
+            if (delim == ")" && prev == '(') continue
+
+            val afterIdx = match.range.last + 1
+            if (afterIdx >= text.length) continue
+            val after = text.substring(afterIdx)
+            if (delim == "." && abbreviationAfterDotRegex.containsMatchIn(after)) continue
+
+            var wsLen = 0
+            while (wsLen < after.length && (after[wsLen] == ' ' || after[wsLen] == '\t')) wsLen++
+            val restStart = afterIdx + wsLen
+            if (restStart >= text.length || text[restStart] == '\n') continue
+
+            markers.add(
+                RawMcqMarker(
+                    label = rawLabel.uppercase(),
+                    rawLabel = rawLabel,
+                    delimiter = delim,
+                    start = idx,
+                    contentStart = restStart,
+                    atLineStart = atLineStart
+                )
+            )
+        }
+        return buildValidatedRun(text, markers)
+    }
+
+    private fun tryBareOrMultiColumnMcq(text: String): Pair<String, List<McqChoice>>? {
+        val lines = text.split('\n')
+        var offset = 0
+        var blockStartOffset = 0
+        val markers = mutableListOf<RawMcqMarker>()
+        var expectedUpper: Boolean? = null
+
+        fun flush(): Pair<String, List<McqChoice>>? {
+            if (markers.size < 3) return null
+            val res = buildValidatedRun(text, markers) ?: return null
+            val stem = text.substring(0, blockStartOffset).trim()
+            return stem to res.second
+        }
 
         for (line in lines) {
-            val m = optionLineRegex.matchEntire(line)
-            if (m != null) {
-                val label = m.groupValues[1].uppercase()
-                val optText = m.groupValues[2].trim()
-                if (expectedIdx < allowedLabels.size && label == allowedLabels[expectedIdx] && optText.isNotEmpty()) {
-                    lineMatches.add(label to optText)
-                    expectedIdx++
-                } else if (lineMatches.size >= 3) {
-                    break
-                } else if (label == "A" && optText.isNotEmpty()) {
-                    lineMatches.clear()
-                    lineMatches.add("A" to optText)
-                    expectedIdx = 1
-                } else if (lineMatches.isNotEmpty()) {
-                    break
-                }
-            } else if (lineMatches.isNotEmpty() && line.isBlank()) {
+            if (line.isBlank()) {
+                offset += line.length + 1
                 continue
-            } else if (lineMatches.isNotEmpty()) {
-                if (lineMatches.size >= 3) break
             }
-        }
+            val firstNonWs = line.indexOfFirst { !it.isWhitespace() }
+            val colMatches = multiColumnBareRegex.findAll(line).map { m ->
+                val full = m.value
+                val trimmedStart = full.indexOfFirst { !it.isWhitespace() }
+                val labelStartInLine = m.range.first + trimmedStart
+                val rawLabel = m.groupValues[1]
+                val contentStartInLine = m.range.last + 1
+                RawMcqMarker(
+                    label = rawLabel.uppercase(),
+                    rawLabel = rawLabel,
+                    delimiter = "",
+                    start = offset + labelStartInLine,
+                    contentStart = offset + contentStartInLine,
+                    atLineStart = labelStartInLine == firstNonWs
+                )
+            }.toList()
 
-        if (lineMatches.size >= 3 && hasConsecutiveLabelsFromA(lineMatches.map { it.first })) {
-            return lineMatches.map { (l, t) -> McqChoice(l, t) }
-        }
-
-        val matches = inlineOptionRegex.findAll(text).toList()
-        if (matches.size >= 3) {
-            val inlineChoices = mutableListOf<McqChoice>()
-            var nextExpected = 0
-            for (i in matches.indices) {
-                val label = matches[i].groupValues[1].uppercase()
-                if (nextExpected >= allowedLabels.size || label != allowedLabels[nextExpected]) {
-                    if (inlineChoices.size >= 3) break
-                    continue
+            if (colMatches.isNotEmpty() && colMatches.first().atLineStart) {
+                val firstUpper = colMatches.first().rawLabel[0].isUpperCase()
+                val sameCase = colMatches.all { it.rawLabel[0].isUpperCase() == firstUpper }
+                if (sameCase) {
+                    if (markers.isEmpty()) {
+                        if (colMatches.first().label == "A") {
+                            blockStartOffset = offset
+                            expectedUpper = firstUpper
+                            markers.addAll(colMatches)
+                        }
+                    } else if (expectedUpper == firstUpper) {
+                        markers.addAll(colMatches)
+                    } else {
+                        flush()?.let { return it }
+                        markers.clear()
+                        expectedUpper = null
+                        if (colMatches.first().label == "A") {
+                            blockStartOffset = offset
+                            expectedUpper = firstUpper
+                            markers.addAll(colMatches)
+                        }
+                    }
+                } else if (markers.isNotEmpty()) {
+                    flush()?.let { return it }
+                    markers.clear()
+                    expectedUpper = null
                 }
-                val startIdx = matches[i].range.last + 1
-                val endIdx = if (i + 1 < matches.size) matches[i + 1].range.first else text.length
-                val slice = text.substring(startIdx, endIdx).trim().trimEnd(',', ';')
-                if (slice.isEmpty()) break
-                inlineChoices.add(McqChoice(label, slice))
-                nextExpected++
+            } else if (markers.isNotEmpty()) {
+                flush()?.let { return it }
+                markers.clear()
+                expectedUpper = null
             }
-            if (inlineChoices.size >= 3 && hasConsecutiveLabelsFromA(inlineChoices.map { it.label })) {
-                return inlineChoices
+            offset += line.length + 1
+        }
+        return flush()
+    }
+
+    private fun tryCompactGluedMcq(text: String): Pair<String, List<McqChoice>>? {
+        val lines = text.split('\n')
+        var offset = 0
+        var blockStartOffset = 0
+        val markers = mutableListOf<RawMcqMarker>()
+        var expectedMode: Int? = null
+
+        fun flush(): Pair<String, List<McqChoice>>? {
+            if (markers.size < 3) return null
+            if (!hasConsecutiveLabelsFromA(markers.map { it.label })) return null
+            val choices = markers.mapIndexed { i, m ->
+                val end = if (i + 1 < markers.size) markers[i + 1].start else text.length
+                McqChoice(m.label, cleanMcqChoiceText(text.substring(m.contentStart, end)))
             }
+            if (choices.any { it.text.isEmpty() }) return null
+            val stem = text.substring(0, blockStartOffset).trim()
+            return stem to choices
         }
 
-        return emptyList()
+        for (line in lines) {
+            val firstNonWs = line.indexOfFirst { !it.isWhitespace() }
+            if (firstNonWs == -1) {
+                offset += line.length + 1
+                continue
+            }
+            val content = line.substring(firstNonWs).trimEnd()
+            val lowerMatch = lowerCamelGluedRegex.matchEntire(content)
+            val upperMatch = if (lowerMatch == null) upperCamelGluedRegex.matchEntire(content) else null
+            val mode = when {
+                lowerMatch != null -> 1
+                upperMatch != null -> 2
+                else -> null
+            }
+            val rawLabel = lowerMatch?.groupValues?.get(1) ?: upperMatch?.groupValues?.get(1)
+
+            if (mode != null && rawLabel != null) {
+                val label = rawLabel.uppercase()
+                val marker = RawMcqMarker(
+                    label = label,
+                    rawLabel = rawLabel,
+                    delimiter = "",
+                    start = offset + firstNonWs,
+                    contentStart = offset + firstNonWs + 1,
+                    atLineStart = true
+                )
+                if (markers.isEmpty()) {
+                    if (label == "A") {
+                        blockStartOffset = offset
+                        expectedMode = mode
+                        markers.add(marker)
+                    }
+                } else if (expectedMode == mode && markers.size < allowedLabels.size && label == allowedLabels[markers.size]) {
+                    markers.add(marker)
+                } else {
+                    flush()?.let { return it }
+                    markers.clear()
+                    expectedMode = null
+                    if (label == "A") {
+                        blockStartOffset = offset
+                        expectedMode = mode
+                        markers.add(marker)
+                    }
+                }
+            } else if (markers.isNotEmpty()) {
+                flush()?.let { return it }
+                markers.clear()
+                expectedMode = null
+            }
+            offset += line.length + 1
+        }
+        return flush()
     }
 
     private fun fallbackMcqFromCard(front: String, back: String, notes: String): McqMetadata {
