@@ -512,28 +512,26 @@ fun RushAppShell(vm: RushViewModel) {
                                     onClick = { showSyncStatusDialog = true }
                                 )
                             }
-                            IconButton(
-                                onClick = {
-                                    when {
-                                        isOnReviewerRoute -> reviewerGoPreviousAction?.invoke()
-                                        canUndo -> vm.undo()
-                                        isOnCategoriesRoute && hasDeletedCategories -> vm.restoreLatestDeletedCategories()
-                                    }
-                                },
-                                enabled = when {
-                                    isOnReviewerRoute -> reviewerCanGoPrevious && reviewerGoPreviousAction != null
-                                    else -> canUndo || (isOnCategoriesRoute && hasDeletedCategories)
-                                },
-                                modifier = Modifier.guideTarget(GuideTargets.TOP_UNDO)
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.Undo,
-                                    contentDescription = when {
-                                        isOnReviewerRoute -> "Reverse to Previous Card"
-                                        isOnCategoriesRoute && !canUndo && hasDeletedCategories -> "Restore Deleted Categories"
-                                        else -> "Undo"
-                                    }
-                                )
+                            if (!isOnReviewerRoute) {
+                                IconButton(
+                                    onClick = {
+                                        when {
+                                            canUndo -> vm.undo()
+                                            isOnCategoriesRoute && hasDeletedCategories -> vm.restoreLatestDeletedCategories()
+                                        }
+                                    },
+                                    enabled = canUndo || (isOnCategoriesRoute && hasDeletedCategories),
+                                    modifier = Modifier.guideTarget(GuideTargets.TOP_UNDO)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.Undo,
+                                        contentDescription = if (isOnCategoriesRoute && !canUndo && hasDeletedCategories) {
+                                            "Restore Deleted Categories"
+                                        } else {
+                                            "Undo"
+                                        }
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = vm::redo,

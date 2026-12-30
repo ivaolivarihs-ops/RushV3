@@ -444,88 +444,124 @@ export function ReviewerView({
     setIndex((i) => i + 1);
   };
 
+  const headerBar = (
+    <div className="flex items-center gap-3">
+      <button
+        type="button"
+        onClick={onExit}
+        aria-label="Exit study session"
+        className="min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center hover:opacity-80"
+      >
+        <ArrowLeft className="w-5 h-5" />
+      </button>
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-semibold leading-snug">{deck.title}</div>
+        <div className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+          {mode === 'RECALL' ? 'Recall' : 'Cram'} · {filter === 'MCQ' ? 'Multiple Choice' : 'Flashcards'}
+          {!isCompletionScreen && (
+            <>
+              {' '}
+              · {index + 1} / {queue.length}
+            </>
+          )}
+          {mode === 'CRAM' && filter === 'MCQ' && (
+            <span data-testid="cram-score-summary">
+              {' '}
+              · {cramRightCount}R · {cramWrongCount}W
+            </span>
+          )}
+        </div>
+      </div>
+      {onRevertLastReview && (
+        <button
+          type="button"
+          data-testid="revert-review-btn"
+          disabled={!canRevertLastReview}
+          onClick={onRevertLastReview}
+          title={canRevertLastReview ? 'Revert last card action' : 'Nothing to revert'}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-opacity disabled:opacity-40 disabled:cursor-not-allowed hover:opacity-85 shrink-0"
+          style={{ borderColor: 'var(--rush-border)', backgroundColor: 'var(--rush-surface)' }}
+        >
+          <Undo2 className="w-3.5 h-3.5" />
+          <span>Revert</span>
+        </button>
+      )}
+    </div>
+  );
+
   if (isCompletionScreen) {
     return (
-      <div className="px-4 py-16 max-w-lg mx-auto text-center space-y-5">
-        <div
-          className="rounded-2xl p-8 rush-card space-y-4"
-          data-testid={showingEmptyDayLock ? 'session-day-locked' : 'session-complete'}
-        >
-          {showingEmptyDayLock ? (
-            <Clock className="w-12 h-12 mx-auto" style={{ color: 'var(--rush-primary)' }} />
-          ) : (
-            <CheckCircle2 className="w-12 h-12 mx-auto text-emerald-500" />
-          )}
+      <div className="px-4 sm:px-6 py-5 max-w-3xl mx-auto space-y-5 pb-24">
+        {headerBar}
+        <div className="py-10 max-w-lg mx-auto text-center space-y-5">
+          <div
+            className="rounded-2xl p-8 rush-card space-y-4"
+            data-testid={showingEmptyDayLock ? 'session-day-locked' : 'session-complete'}
+          >
+            {showingEmptyDayLock ? (
+              <Clock className="w-12 h-12 mx-auto" style={{ color: 'var(--rush-primary)' }} />
+            ) : (
+              <CheckCircle2 className="w-12 h-12 mx-auto text-emerald-500" />
+            )}
 
-          <h1 className="text-xl font-bold">
-            {showingEmptyDayLock
-              ? 'No cards due right now'
-              : queue.length === 0
-                ? 'No cards to study'
-                : 'Session Complete'}
-          </h1>
+            <h1 className="text-xl font-bold">
+              {showingEmptyDayLock
+                ? 'No cards due right now'
+                : queue.length === 0
+                  ? 'No cards to study'
+                  : 'Session Complete'}
+            </h1>
 
-          {mode === 'RECALL' && earliestDayDueAtMs !== null ? (
-            <div className="space-y-1.5">
-              {completed > 0 && (
-                <p className="text-sm tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-                  Reviewed {completed} card{completed === 1 ? '' : 's'} in {deck.title}.
+            {mode === 'RECALL' && earliestDayDueAtMs !== null ? (
+              <div className="space-y-1.5">
+                {completed > 0 && (
+                  <p className="text-sm tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+                    Reviewed {completed} card{completed === 1 ? '' : 's'} in {deck.title}.
+                  </p>
+                )}
+                <p
+                  className="text-sm font-semibold tabular-nums"
+                  style={{ color: 'var(--rush-primary)' }}
+                  data-testid="next-day-review-date"
+                >
+                  Next review due {formatScheduledDate(earliestDayDueAtMs)} ({formatCountdown(dayRemainingSec)})
                 </p>
-              )}
-              <p
-                className="text-sm font-semibold tabular-nums"
-                style={{ color: 'var(--rush-primary)' }}
-                data-testid="next-day-review-date"
-              >
-                Next review due {formatScheduledDate(earliestDayDueAtMs)} ({formatCountdown(dayRemainingSec)})
+                <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
+                  Day-based review cards remain locked until their scheduled due date.
+                </p>
+              </div>
+            ) : (
+              <p className="text-sm tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
+                Reviewed {completed} card{completed === 1 ? '' : 's'} in {deck.title}.
               </p>
-              <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
-                Day-based review cards remain locked until their scheduled due date.
-              </p>
-            </div>
-          ) : (
-            <p className="text-sm tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-              Reviewed {completed} card{completed === 1 ? '' : 's'} in {deck.title}.
-            </p>
-          )}
+            )}
 
-          <div className="flex flex-wrap justify-center gap-2.5 pt-2">
-            {canRevertLastReview && onRevertLastReview && (
+            <div className="flex flex-wrap justify-center gap-2.5 pt-2">
+              {!showingEmptyDayLock && queue.length > 0 && mode === 'CRAM' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIndex(0);
+                    setCompleted(0);
+                    setCramEvaluationsByCardId({});
+                    resetCardInteractionState();
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium"
+                  style={{ backgroundColor: 'var(--rush-surface-2)' }}
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Study Again</span>
+                </button>
+              )}
               <button
                 type="button"
-                data-testid="revert-review-btn"
-                onClick={onRevertLastReview}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium border"
-                style={{ borderColor: 'var(--rush-border)', backgroundColor: 'var(--rush-surface)' }}
+                onClick={onExit}
+                className="px-4 py-2.5 rounded-xl text-sm font-semibold"
+                style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
               >
-                <Undo2 className="w-4 h-4" />
-                <span>Revert Last</span>
+                Back to Deck
               </button>
-            )}
-            {!showingEmptyDayLock && queue.length > 0 && mode === 'CRAM' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setIndex(0);
-                  setCompleted(0);
-                  setCramEvaluationsByCardId({});
-                  resetCardInteractionState();
-                }}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium"
-                style={{ backgroundColor: 'var(--rush-surface-2)' }}
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span>Study Again</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onExit}
-              className="px-4 py-2.5 rounded-xl text-sm font-semibold"
-              style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
-            >
-              Back to Deck
-            </button>
+            </div>
           </div>
         </div>
       </div>
@@ -548,43 +584,7 @@ export function ReviewerView({
 
   return (
     <div className="px-4 sm:px-6 py-5 max-w-3xl mx-auto space-y-5 pb-24">
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onExit}
-          aria-label="Exit study session"
-          className="min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center hover:opacity-80"
-        >
-          <ArrowLeft className="w-5 h-5" />
-        </button>
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-semibold leading-snug">{deck.title}</div>
-          <div className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-            {mode === 'RECALL' ? 'Recall' : 'Cram'} · {filter === 'MCQ' ? 'Multiple Choice' : 'Flashcards'} ·{' '}
-            {index + 1} / {queue.length}
-            {mode === 'CRAM' && filter === 'MCQ' && (
-              <span data-testid="cram-score-summary">
-                {' '}
-                · {cramRightCount}R · {cramWrongCount}W
-              </span>
-            )}
-          </div>
-        </div>
-        {onRevertLastReview && (
-          <button
-            type="button"
-            data-testid="revert-review-btn"
-            disabled={!canRevertLastReview}
-            onClick={onRevertLastReview}
-            title={canRevertLastReview ? 'Revert last card action' : 'Nothing to revert'}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-opacity disabled:opacity-40 disabled:cursor-not-allowed hover:opacity-85 shrink-0"
-            style={{ borderColor: 'var(--rush-border)', backgroundColor: 'var(--rush-surface)' }}
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            <span>Revert</span>
-          </button>
-        )}
-      </div>
+      {headerBar}
 
       {/* Progress bar */}
       <div className="h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--rush-surface-2)' }}>
@@ -629,7 +629,7 @@ export function ReviewerView({
               <h2 className="text-lg sm:text-xl font-semibold leading-snug">{mcq.question}</h2>
             </div>
 
-            {/* Selected choice gets a clean glowing green edge (no checkmarks or ticks); independent from card-level answer indicator */}
+            {/* Selected choice gets a crisp white edge (no green/red glow, no checkmarks); independent from card-level answer indicator */}
             <div className="space-y-2.5">
               {mcq.choices.map((ch) => {
                 const chosen = selectedChoices.includes(ch.label.toUpperCase());
@@ -650,17 +650,17 @@ export function ReviewerView({
                       chosen ? 'rush-mcq-choice-selected' : 'rush-mcq-choice'
                     }`}
                   >
-                    {/* Clean letter badge (circle for single-select, rounded square for SATA) — never renders checkmarks */}
+                    {/* Clean letter badge (circle for single-select, rounded square for SATA) — never renders checkmarks or green/red glow */}
                     <span
                       data-testid={`mcq-choice-badge-${ch.label}`}
-                      className={`mt-0.5 w-6 h-6 shrink-0 flex items-center justify-center border text-xs font-bold transition-[border-color,box-shadow] duration-150 ${
+                      className={`mt-0.5 w-6 h-6 shrink-0 flex items-center justify-center border text-xs font-bold transition-[border-color] duration-150 ${
                         mcq.isMultiSelect ? 'rounded-md' : 'rounded-full'
                       }`}
                       style={{
                         backgroundColor: '#ffffff',
-                        borderColor: chosen ? '#22c55e' : '#cbd5e1',
+                        borderColor: chosen ? '#0f172a' : '#cbd5e1',
                         color: '#0f172a',
-                        boxShadow: chosen ? '0 0 8px rgba(34, 197, 94, 0.32)' : 'none',
+                        boxShadow: 'none',
                       }}
                     >
                       {ch.label}

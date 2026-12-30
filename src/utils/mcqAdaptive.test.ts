@@ -470,11 +470,20 @@ test('applyMcqChoiceTap locks single-select and SATA selections once revealed', 
   assert.deepEqual(applyMcqChoiceTap([], 'A', false, true), []);
 });
 
-test('formatProvenanceLabel suppresses Conflicting Evidence without altering status or clinical labels', () => {
+test('formatProvenanceLabel suppresses Conflicting Evidence and Imported Answer Key without altering status or clinical labels', () => {
   assert.equal(formatProvenanceLabel('CONFLICTING'), '');
+  assert.equal(formatProvenanceLabel('IMPORTED_KEY'), '');
   assert.equal(formatProvenanceLabel('MANUALLY_VERIFIED'), 'Manually Verified Key');
-  assert.equal(formatProvenanceLabel('IMPORTED_KEY'), 'Imported Answer Key');
   assert.equal(formatProvenanceLabel('STUDENT_EVIDENCE'), 'Student-Reported Evidence');
   assert.equal(formatProvenanceLabel('UNRESOLVED'), 'Unresolved');
+
+  const blockedLabels = ['Imported Answer Key', 'Conflicting Evidence', 'Marked Right', 'Marked Wrong'];
+  const allStatuses = ['MANUALLY_VERIFIED', 'IMPORTED_KEY', 'STUDENT_EVIDENCE', 'CONFLICTING', 'UNRESOLVED'] as const;
+  for (const status of allStatuses) {
+    const label = formatProvenanceLabel(status);
+    for (const blocked of blockedLabels) {
+      assert.equal(label.includes(blocked), false, `Unexpected blocked label "${blocked}" for status ${status}`);
+    }
+  }
 });
 

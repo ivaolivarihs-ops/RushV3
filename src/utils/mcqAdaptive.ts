@@ -298,7 +298,8 @@ export function formatProvenanceLabel(status: AnswerProvenance): string {
     case 'MANUALLY_VERIFIED':
       return 'Manually Verified Key';
     case 'IMPORTED_KEY':
-      return 'Imported Answer Key';
+      // Do not display auto-generated "Imported Answer Key" metadata labels in the rationale header.
+      return '';
     case 'STUDENT_EVIDENCE':
       return 'Student-Reported Evidence';
     case 'CONFLICTING':

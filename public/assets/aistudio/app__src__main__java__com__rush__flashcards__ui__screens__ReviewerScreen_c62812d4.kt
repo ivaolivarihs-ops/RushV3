@@ -24,13 +24,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -697,7 +692,7 @@ fun ReviewerScreen(
                         LocalCardImageRow(files = frontFiles)
                     }
 
-                    // Selected choice gets a clean glowing green rounded edge (no checkmarks or ticks); independent from card-level answer indicator
+                    // Selected choice gets a crisp white rounded edge in dark mode (high-contrast neutral edge in light mode), with no green/red glow or checkmarks; independent from card-level answer indicator
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         mcqMetadata.choices.forEach { choice ->
                             val normalizedChoiceLabel = choice.label.trim().uppercase()
@@ -705,13 +700,13 @@ fun ReviewerScreen(
                             val choiceShape = RoundedCornerShape(12.dp)
 
                             val containerColor = when {
-                                isSelected && tokens.isDark -> Color(0xFF22C55E).copy(alpha = 0.13f)
-                                isSelected -> Color(0xFF22C55E).copy(alpha = 0.08f)
+                                isSelected && tokens.isDark -> Color.White.copy(alpha = 0.14f)
+                                isSelected -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                                 tokens.isGlossy && tokens.isDark -> Color(0x18FFFFFF)
                                 else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                             }
                             val borderColor = when {
-                                isSelected -> if (tokens.isDark) Color(0xFF34D399) else Color(0xFF22C55E)
+                                isSelected -> if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface
                                 tokens.isGlossy -> tokens.borderTop.copy(alpha = 0.65f)
                                 else -> MaterialTheme.colorScheme.outlineVariant
                             }
@@ -721,12 +716,11 @@ fun ReviewerScreen(
                                 color = containerColor,
                                 contentColor = MaterialTheme.colorScheme.onSurface,
                                 border = BorderStroke(
-                                    width = if (isSelected) 2.dp else 1.dp,
+                                    width = if (isSelected) 2.5.dp else 1.dp,
                                     color = borderColor
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .mcqChoiceSelectionGlow(isSelected, tokens.isDark)
                                     .clip(choiceShape)
                                     .clickable(enabled = !showAnswer) {
                                         if (showAnswer) return@clickable
@@ -750,7 +744,7 @@ fun ReviewerScreen(
                                         color = Color.White,
                                         border = BorderStroke(
                                             width = if (isSelected) 2.dp else 1.dp,
-                                            color = if (isSelected) Color(0xFF22C55E) else Color(0xFFCBD5E1)
+                                            color = if (isSelected) Color(0xFF0F172A) else Color(0xFFCBD5E1)
                                         ),
                                         modifier = Modifier.size(26.dp)
                                     ) {
@@ -1465,7 +1459,7 @@ private fun PersistentMcqCramReviewer(
                         LocalCardImageRow(files = frontFiles)
                     }
 
-                    // Selected choice gets a clean glowing green rounded edge before and after reveal (no checkmarks or ticks)
+                    // Selected choice gets a crisp white rounded edge in dark mode (high-contrast neutral edge in light mode) before and after reveal, with no green/red glow or checkmarks
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         mcqMetadata.choices.forEach { choice ->
                             val normalizedChoiceLabel = choice.label.trim().uppercase()
@@ -1473,17 +1467,17 @@ private fun PersistentMcqCramReviewer(
                             val choiceShape = RoundedCornerShape(12.dp)
 
                             val containerColor = when {
-                                isSelected && tokens.isDark -> Color(0xFF22C55E).copy(alpha = 0.13f)
-                                isSelected -> Color(0xFF22C55E).copy(alpha = 0.08f)
+                                isSelected && tokens.isDark -> Color.White.copy(alpha = 0.14f)
+                                isSelected -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                                 tokens.isGlossy && tokens.isDark -> Color(0x18FFFFFF)
                                 else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                             }
                             val borderColor = when {
-                                isSelected -> if (tokens.isDark) Color(0xFF34D399) else Color(0xFF22C55E)
+                                isSelected -> if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface
                                 tokens.isGlossy -> tokens.borderTop.copy(alpha = 0.55f)
                                 else -> MaterialTheme.colorScheme.outlineVariant
                             }
-                            val borderWidth = if (isSelected) 2.dp else 1.dp
+                            val borderWidth = if (isSelected) 2.5.dp else 1.dp
 
                             Surface(
                                 shape = choiceShape,
@@ -1492,7 +1486,6 @@ private fun PersistentMcqCramReviewer(
                                 border = BorderStroke(width = borderWidth, color = borderColor),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .mcqChoiceSelectionGlow(isSelected, tokens.isDark)
                                     .clip(choiceShape)
                                     .clickable(enabled = !isRationaleRevealed) {
                                         if (isRationaleRevealed) return@clickable
@@ -1514,7 +1507,7 @@ private fun PersistentMcqCramReviewer(
                                         color = Color.White,
                                         border = BorderStroke(
                                             width = if (isSelected) 2.dp else 1.dp,
-                                            color = if (isSelected) Color(0xFF22C55E) else Color(0xFFCBD5E1)
+                                            color = if (isSelected) Color(0xFF0F172A) else Color(0xFFCBD5E1)
                                         ),
                                         modifier = Modifier.size(26.dp)
                                     ) {
@@ -2399,42 +2392,6 @@ private fun ReviewerTopChrome(
             progress = { if (totalCount > 0) (currentIndex + 1).toFloat() / totalCount.toFloat() else 0f },
             trackColor = if (tokens.isGlossy && tokens.isDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier.fillMaxWidth()
-        )
-    }
-}
-
-private fun Modifier.mcqChoiceSelectionGlow(
-    selected: Boolean,
-    isDark: Boolean
-): Modifier {
-    if (!selected) return this
-    val glowColor = if (isDark) Color(0xFF22C55E) else Color(0xFF16A34A)
-    return this.drawBehind {
-        val cornerPx = 12.dp.toPx()
-        val outerStroke = 8.dp.toPx()
-        val midStroke = 5.dp.toPx()
-        val innerStroke = 2.5.dp.toPx()
-
-        drawRoundRect(
-            color = glowColor.copy(alpha = if (isDark) 0.10f else 0.07f),
-            topLeft = Offset(-outerStroke / 2f, -outerStroke / 2f),
-            size = Size(size.width + outerStroke, size.height + outerStroke),
-            cornerRadius = CornerRadius(cornerPx + outerStroke / 2f, cornerPx + outerStroke / 2f),
-            style = Stroke(width = outerStroke)
-        )
-        drawRoundRect(
-            color = glowColor.copy(alpha = if (isDark) 0.20f else 0.15f),
-            topLeft = Offset(-midStroke / 2f, -midStroke / 2f),
-            size = Size(size.width + midStroke, size.height + midStroke),
-            cornerRadius = CornerRadius(cornerPx + midStroke / 2f, cornerPx + midStroke / 2f),
-            style = Stroke(width = midStroke)
-        )
-        drawRoundRect(
-            color = glowColor.copy(alpha = if (isDark) 0.36f else 0.28f),
-            topLeft = Offset(-innerStroke / 2f, -innerStroke / 2f),
-            size = Size(size.width + innerStroke, size.height + innerStroke),
-            cornerRadius = CornerRadius(cornerPx + innerStroke / 2f, cornerPx + innerStroke / 2f),
-            style = Stroke(width = innerStroke)
         )
     }
 }

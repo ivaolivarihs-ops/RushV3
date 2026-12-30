@@ -942,7 +942,7 @@ object McqAdaptiveEngine {
 
     fun formatProvenanceLabel(status: AnswerProvenance): String = when (status) {
         AnswerProvenance.MANUALLY_VERIFIED -> "Manually Verified Key"
-        AnswerProvenance.IMPORTED_KEY -> "Imported Answer Key"
+        AnswerProvenance.IMPORTED_KEY -> ""
         AnswerProvenance.STUDENT_EVIDENCE -> "Student-Reported Evidence"
         AnswerProvenance.CONFLICTING -> ""
         AnswerProvenance.UNRESOLVED -> "Unresolved"
