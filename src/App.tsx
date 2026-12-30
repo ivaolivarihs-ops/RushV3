@@ -47,6 +47,7 @@ import {
 import {
   SM2_FALLBACK_PARAMETER_SET_ID,
   SM2_FALLBACK_SCHEDULER_VERSION,
+  resolveEffectiveFsrsWeights,
   computeTodayScheduledStudyCounts,
   sanitizeRecallSchedulingSettings,
   scheduleRecallCard,
@@ -842,7 +843,8 @@ export default function App() {
       const target = prev.cards.find((c) => c.id === cardId);
       if (!target) return prev;
       const activeScheduling = sanitizeRecallSchedulingSettings(prev.settings.schedulingSettings);
-      const outcome = scheduleRecallCard(target, rating, now, activeScheduling);
+      const resolvedWeights = resolveEffectiveFsrsWeights(prev.fsrsParameterSets);
+      const outcome = scheduleRecallCard(target, rating, now, activeScheduling, resolvedWeights.weights);
       const nextCard: CardEntity = outcome.updatedCard;
       return {
         ...prev,
@@ -865,12 +867,16 @@ export default function App() {
             durationMs: 2500,
             deletedAt: null,
             reviewType,
-            schedulerVersion: activeScheduling.fsrsEnabled
-              ? DEFAULT_SCHEDULER_VERSION
-              : SM2_FALLBACK_SCHEDULER_VERSION,
-            parameterSetId: activeScheduling.fsrsEnabled
-              ? DEFAULT_PARAMETER_SET_ID
-              : SM2_FALLBACK_PARAMETER_SET_ID,
+            schedulerVersion: !activeScheduling.fsrsEnabled
+              ? SM2_FALLBACK_SCHEDULER_VERSION
+              : resolvedWeights.activeSet && !resolvedWeights.usedDefaultWeights
+                ? resolvedWeights.activeSet.schedulerVersion
+                : DEFAULT_SCHEDULER_VERSION,
+            parameterSetId: !activeScheduling.fsrsEnabled
+              ? SM2_FALLBACK_PARAMETER_SET_ID
+              : resolvedWeights.activeSet && !resolvedWeights.usedDefaultWeights
+                ? resolvedWeights.activeSet.parameterSetId
+                : DEFAULT_PARAMETER_SET_ID,
           },
         ],
       };
@@ -1074,6 +1080,7 @@ export default function App() {
           mode={route.mode}
           filter={route.filter}
           schedulingSettings={activeScheduling}
+          fsrsWeights={resolveEffectiveFsrsWeights(collection.fsrsParameterSets).weights}
           alreadyNewToday={dailyCounts.newDoneToday}
           alreadyReviewsToday={dailyCounts.reviewsDoneToday}
           onRateCard={(cardId, rating) =>

@@ -362,11 +362,8 @@ object FsrsScheduler {
     }
 
     private fun constrainDifficulty(d: Double): Double {
-        val rounded = (d * 100.0).roundToInt() / 100.0
-        return rounded.coerceIn(1.0, 10.0)
+        return d.coerceIn(1.0, 10.0)
     }
-
-    private fun round2(v: Double): Double = (v * 100.0).roundToInt() / 100.0
 
     fun forgettingCurve(elapsedDays: Double, stability: Double, weights: DoubleArray = W): Double {
         if (stability <= 0.0) return 0.9
@@ -438,7 +435,7 @@ object FsrsScheduler {
     }
 
     private fun initStability(rating: ReviewRating, weights: DoubleArray = W): Double {
-        return round2(max(weights[rating.code - 1], 0.1))
+        return max(weights[rating.code - 1], 0.1)
     }
 
     private fun linearDamping(deltaD: Double, oldD: Double): Double {
@@ -457,7 +454,7 @@ object FsrsScheduler {
         if (rating.code >= 3) {
             sinc = max(sinc, 1.0)
         }
-        return round2((s * sinc).coerceAtLeast(0.1))
+        return (s * sinc).coerceAtLeast(0.1)
     }
 
     private fun nextRecallStability(d: Double, s: Double, r: Double, rating: ReviewRating, weights: DoubleArray = W): Double {
@@ -469,7 +466,7 @@ object FsrsScheduler {
             (exp((1.0 - r) * weights[10]) - 1.0) *
             hardPenalty *
             easyBonus
-        return round2((s * factor).coerceAtLeast(0.1))
+        return (s * factor).coerceAtLeast(0.1)
     }
 
     private fun nextForgetStability(d: Double, s: Double, r: Double, weights: DoubleArray = W): Double {
@@ -478,7 +475,7 @@ object FsrsScheduler {
             d.pow(-weights[12]) *
             ((s + 1.0).pow(weights[13]) - 1.0) *
             exp((1.0 - r) * weights[14])
-        return round2(min(next, sMin).coerceAtLeast(0.1))
+        return min(next, sMin).coerceAtLeast(0.1)
     }
 
     private fun fallbackSm2Interval(currentDays: Double, rating: ReviewRating): Double {

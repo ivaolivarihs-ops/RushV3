@@ -501,7 +501,7 @@ object AnalyticsEngine {
         val dailyRecResult = buildDailyRecommendations(
             decks = decks,
             cards = cards,
-            history = history,
+            history = scheduledHistory,
             nowMs = nowMs,
             today = today,
             categorizationMetadata = resolvedMeta,

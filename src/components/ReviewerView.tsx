@@ -44,6 +44,7 @@ interface ReviewerViewProps {
   filter: StudyCardFilter;
   onRateCard: (cardId: string, rating: ReviewRating) => void;
   schedulingSettings?: RecallSchedulingSettings;
+  fsrsWeights?: readonly number[];
   alreadyNewToday?: number;
   alreadyReviewsToday?: number;
   onTagCramDifficulty: (cardId: string, difficulty: CramDifficulty) => void;
@@ -57,6 +58,7 @@ export function ReviewerView({
   filter,
   onRateCard,
   schedulingSettings = DEFAULT_RECALL_SCHEDULING_SETTINGS,
+  fsrsWeights,
   alreadyNewToday = 0,
   alreadyReviewsToday = 0,
   onTagCramDifficulty,
@@ -229,8 +231,8 @@ export function ReviewerView({
   }, [isCompletionScreen, dayCountdownTargetMs, resumeVersion]);
 
   const ratingPreviews = useMemo(
-    () => (card && mode === 'RECALL' ? previewRecallCardRatings(card, Date.now(), schedulingSettings) : null),
-    [card, mode, schedulingSettings, resumeVersion],
+    () => (card && mode === 'RECALL' ? previewRecallCardRatings(card, Date.now(), schedulingSettings, fsrsWeights) : null),
+    [card, mode, schedulingSettings, fsrsWeights, resumeVersion],
   );
 
   const handleRecallRating = (ratedCard: CardEntity, rating: ReviewRating) => {

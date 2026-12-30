@@ -462,11 +462,22 @@ object DeckOrganizer {
         cardsByDeck: Map<String, List<CardEntity>>,
         nowMs: Long = System.currentTimeMillis(),
         random: Random = Random.Default,
-        cardFilter: StudyCardFilter? = null
+        cardFilter: StudyCardFilter? = null,
+        settings: SchedulingSettings? = null,
+        alreadyNewToday: Int = 0,
+        alreadyReviewsToday: Int = 0
     ): List<CardEntity> {
         val scopeIds = collectDescendantDeckIds(rootDeckId, allDecks)
         val scopedMap = scopeIds.associateWith { cardsByDeck[it].orEmpty() }
-        return buildCombinedMainDeckQueue(scopedMap, nowMs, random, cardFilter)
+        return buildCombinedMainDeckQueue(
+            scopedMap,
+            nowMs,
+            random,
+            cardFilter,
+            settings = settings,
+            alreadyNewToday = alreadyNewToday,
+            alreadyReviewsToday = alreadyReviewsToday
+        )
     }
 
     /**

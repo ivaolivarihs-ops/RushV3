@@ -1,4 +1,4 @@
-import type { CardEntity, CardStatus, CramDifficulty, FsrsUserSettings, RecallReviewOrder, ReviewHistoryEntity, ReviewRating } from '../types/rush';
+import type { CardEntity, CardStatus, CramDifficulty, FsrsParameterSetEntity, FsrsUserSettings, RecallReviewOrder, ReviewHistoryEntity, ReviewRating } from '../types/rush';
 
 export interface RecallSchedulingSettings {
   fsrsEnabled: boolean;
@@ -93,6 +93,28 @@ export function computeTodayScheduledStudyCounts(
   return { newDoneToday: newToday.size, reviewsDoneToday: reviewsToday.size };
 }
 
+/**
+ * Safely resolves effective 21-parameter FSRS-6 weights matching Android
+ * RushRepository.getEffectiveActiveFsrsWeights(): only applies an active DEFAULT-source
+ * 21-parameter set with finite values, never applying PERSONALIZED sets globally.
+ */
+export function resolveEffectiveFsrsWeights(
+  parameterSets?: readonly FsrsParameterSetEntity[],
+): { weights: readonly number[]; activeSet: FsrsParameterSetEntity | null; usedDefaultWeights: boolean } {
+  const active = parameterSets?.find((s) => s.isActive);
+  const canUse =
+    active != null &&
+    active.source === 'DEFAULT' &&
+    Array.isArray(active.parameters) &&
+    active.parameters.length === W.length &&
+    active.parameters.every((v) => typeof v === 'number' && Number.isFinite(v));
+  if (canUse && active) {
+    const isBuiltIn = active.parameters.every((v, idx) => v === W[idx]);
+    return { weights: active.parameters, activeSet: active, usedDefaultWeights: isBuiltIn };
+  }
+  return { weights: W, activeSet: null, usedDefaultWeights: true };
+}
+
 export interface RecallSchedulingOutcome {
   updatedCard: CardEntity;
   intervalDays: number;
@@ -129,12 +151,8 @@ function ratingCode(rating: ReviewRating): number {
   }
 }
 
-function round2(v: number): number {
-  return Math.round(v * 100) / 100;
-}
-
 function constrainDifficulty(d: number): number {
-  return Math.max(1.0, Math.min(10.0, round2(d)));
+  return Math.max(1.0, Math.min(10.0, d));
 }
 
 function resolveWeights(candidate?: readonly number[]): readonly number[] {
@@ -213,7 +231,7 @@ function initDifficulty(rating: ReviewRating, w: readonly number[]): number {
 }
 
 function initStability(rating: ReviewRating, w: readonly number[]): number {
-  return round2(Math.max(w[ratingCode(rating) - 1], 0.1));
+  return Math.max(w[ratingCode(rating) - 1], 0.1);
 }
 
 function linearDamping(deltaD: number, oldD: number): number {
@@ -231,7 +249,7 @@ function nextShortTermStability(s: number, rating: ReviewRating, w: readonly num
   const code = ratingCode(rating);
   let sinc = Math.exp(w[17] * (code - 3 + w[18])) * Math.pow(s, -w[19]);
   if (code >= 3) sinc = Math.max(sinc, 1.0);
-  return round2(Math.max(0.1, s * sinc));
+  return Math.max(0.1, s * sinc);
 }
 
 function nextRecallStability(
@@ -251,7 +269,7 @@ function nextRecallStability(
       (Math.exp((1.0 - r) * w[10]) - 1.0) *
       hardPenalty *
       easyBonus;
-  return round2(Math.max(0.1, s * factor));
+  return Math.max(0.1, s * factor);
 }
 
 function fallbackSm2Interval(currentDays: number, rating: ReviewRating): number {
@@ -275,7 +293,7 @@ function nextForgetStability(d: number, s: number, r: number, w: readonly number
     Math.pow(d, -w[12]) *
     (Math.pow(s + 1.0, w[13]) - 1.0) *
     Math.exp((1.0 - r) * w[14]);
-  return round2(Math.max(0.1, Math.min(next, sMin)));
+  return Math.max(0.1, Math.min(next, sMin));
 }
 
 export function classifyRecallDifficulty(card: CardEntity): CramDifficulty {

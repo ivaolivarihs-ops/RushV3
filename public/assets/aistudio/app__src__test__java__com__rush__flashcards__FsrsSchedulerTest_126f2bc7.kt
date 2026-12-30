@@ -125,4 +125,44 @@ class FsrsSchedulerTest {
         val r99 = FsrsScheduler.schedule(rev, ReviewRating.GOOD, settings.copy(desiredRetention = 0.99), nowMs = 2L * 86_400_000L).intervalDays
         assertTrue(r99 < r95)
     }
+
+    @Test
+    fun `unrounded FSRS-6 keeps exact reference precision and respects maxIntervalDays`() {
+        val now = 1_750_000_000_000L
+        val card = CardEntity(
+            id = "prec-card",
+            deckId = "deck",
+            front = "Q",
+            back = "A",
+            status = CardStatus.NEW
+        )
+        val firstGood = FsrsScheduler.schedule(
+            card = card,
+            rating = ReviewRating.GOOD,
+            settings = SchedulingSettings(enableFuzz = false),
+            nowMs = now
+        )
+        assertEquals(2.3065, firstGood.updatedCard.stability, 1e-12)
+        assertEquals(2.118103970459015, firstGood.updatedCard.difficulty, 1e-12)
+
+        val longReview = CardEntity(
+            id = "cap-card",
+            deckId = "deck",
+            front = "Q",
+            back = "A",
+            status = CardStatus.REVIEW,
+            difficulty = 2.0,
+            stability = 120.0,
+            intervalDays = 120.0,
+            reviewCount = 10,
+            lastReviewedAt = now
+        )
+        val capped = FsrsScheduler.schedule(
+            card = longReview,
+            rating = ReviewRating.EASY,
+            settings = SchedulingSettings(maxIntervalDays = 30, enableFuzz = false),
+            nowMs = now + 120L * 86_400_000L
+        )
+        assertEquals(30.0, capped.intervalDays, 0.0)
+    }
 }

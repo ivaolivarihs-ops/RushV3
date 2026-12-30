@@ -1,7 +1,7 @@
 import { computeCardRetrievability, computeScopeMetrics } from './analyticsEngine';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CardEntity, ReviewHistoryEntity } from '../types/rush';
+import type { CardEntity, FsrsParameterSetEntity, ReviewHistoryEntity } from '../types/rush';
 import {
   buildRecallStudyQueue,
   collectContinuousMinuteCards,
@@ -17,6 +17,7 @@ import {
   forgettingCurve,
   computeTodayScheduledStudyCounts,
   previewRecallCardRatings,
+  resolveEffectiveFsrsWeights,
   sanitizeRecallSchedulingSettings,
   scheduleRecallCard,
 } from './recallScheduler';
@@ -461,4 +462,179 @@ test('computeScopeMetrics excludes CRAM history while preserving SCHEDULED and l
     nowMs: BASE_TIME,
   });
   assert.equal(metrics.accuracyPercent, 100);
+});
+
+test('25-review sequence matches unrounded FSRS-6 v6.1.3 reference with zero floating-point drift', () => {
+  const W = [
+    0.212, 1.2931, 2.3065, 8.2956,
+    6.4133, 0.8334, 3.0194, 0.001,
+    1.8722, 0.1666, 0.796,
+    1.4835, 0.0614, 0.2629, 1.6483,
+    0.6014, 1.8729,
+    0.5425, 0.0912, 0.0658,
+    0.1542,
+  ];
+  const DECAY = -W[20];
+  const FACTOR = Math.pow(0.9, 1 / DECAY) - 1;
+  const DAY_MS = 86_400_000;
+  const refCurve = (t: number, s: number) => Math.pow(1 + (FACTOR * t) / s, DECAY);
+  const refInitD = (g: number) => Math.max(1, Math.min(10, W[4] - Math.exp(W[5] * (g - 1)) + 1));
+  const refInitS = (g: number) => Math.max(0.1, W[g - 1]);
+  const refNextD = (d: number, g: number) => {
+    const nd = d + (-W[6] * (g - 3)) * ((10 - d) / 9);
+    return Math.max(1, Math.min(10, W[7] * refInitD(4) + (1 - W[7]) * nd));
+  };
+  const refShortS = (s: number, g: number) => {
+    let sinc = Math.exp(W[17] * (g - 3 + W[18])) * Math.pow(s, -W[19]);
+    if (g >= 3) sinc = Math.max(sinc, 1);
+    return Math.max(0.1, s * sinc);
+  };
+  const refRecallS = (d: number, s: number, r: number, g: number) =>
+    Math.max(
+      0.1,
+      s * (1 + Math.exp(W[8]) * (11 - d) * Math.pow(s, -W[9]) * (Math.exp((1 - r) * W[10]) - 1) * (g === 2 ? W[15] : 1) * (g === 4 ? W[16] : 1)),
+    );
+  const refForgetS = (d: number, s: number, r: number) =>
+    Math.max(0.1, Math.min(W[11] * Math.pow(d, -W[12]) * (Math.pow(s + 1, W[13]) - 1) * Math.exp((1 - r) * W[14]), s / Math.exp(W[17] * W[18])));
+  const refIvl = (s: number) => Math.max(1, Math.min(36500, Math.round((s / FACTOR) * (Math.pow(0.9, 1 / DECAY) - 1))));
+
+  const seq = ['AGAIN', 'HARD', 'GOOD', 'GOOD', 'GOOD', 'HARD', 'AGAIN', 'GOOD', 'EASY', 'GOOD', 'GOOD', 'AGAIN', 'GOOD', 'GOOD', 'GOOD', 'HARD', 'GOOD', 'EASY', 'GOOD', 'GOOD', 'GOOD', 'GOOD', 'GOOD', 'HARD', 'GOOD'] as const;
+  const code = (r: (typeof seq)[number]) => (r === 'AGAIN' ? 1 : r === 'HARD' ? 2 : r === 'GOOD' ? 3 : 4);
+
+  let card = createCard({ id: 'ref-25', status: 'NEW', difficulty: 5, stability: 0, reviewCount: 0, lastReviewedAt: null });
+  let now = BASE_TIME;
+  let d = 0;
+  let s = 0;
+  let st: 'NEW' | 'LEARNING' | 'REVIEW' | 'RELEARNING' = 'NEW';
+  let step = 0;
+  let last = 0;
+
+  for (let i = 0; i < seq.length; i++) {
+    const r = seq[i];
+    const g = code(r);
+    const out = scheduleRecallCard(card, r, now, { ...DEFAULT_RECALL_SCHEDULING_SETTINGS, enableFuzz: false });
+
+    const elapsed = last ? Math.max(0, (now - last) / DAY_MS) : 0;
+    const isNew = st === 'NEW';
+    const isLearn = st === 'NEW' || st === 'LEARNING' || st === 'RELEARNING';
+    const pd = d;
+    const ps = s;
+    if (isNew || s <= 0) {
+      d = refInitD(g);
+      s = refInitS(g);
+    } else if (isLearn) {
+      d = refNextD(pd, g);
+      s = refShortS(ps, g);
+    } else {
+      const ret = refCurve(elapsed, ps);
+      d = refNextD(pd, g);
+      s = r === 'AGAIN' ? refForgetS(pd, ps, ret) : refRecallS(pd, ps, ret, g);
+    }
+    const steps = st === 'RELEARNING' ? [10] : [1, 10];
+    if (isLearn && r === 'AGAIN') {
+      st = st === 'NEW' ? 'LEARNING' : st;
+      step = 0;
+    } else if (isLearn && r === 'HARD') {
+      st = st === 'NEW' ? 'LEARNING' : st;
+    } else if (isLearn && r === 'GOOD' && step + 1 < steps.length) {
+      st = st === 'NEW' ? 'LEARNING' : st;
+      step++;
+    } else if (r === 'AGAIN') {
+      st = 'RELEARNING';
+      step = 0;
+    } else {
+      st = 'REVIEW';
+      step = 0;
+      const goodS = isNew || ps <= 0 ? refInitS(3) : isLearn ? refShortS(ps, 3) : refRecallS(pd, ps, refCurve(elapsed, ps), 3);
+      const goodBase = refIvl(goodS);
+      let expectedIvl: number;
+      if (r === 'HARD') {
+        expectedIvl = Math.min(refIvl(s), goodBase);
+      } else if (r === 'GOOD') {
+        if (isLearn) {
+          expectedIvl = goodBase;
+        } else {
+          const hardClamped = Math.min(refIvl(refRecallS(pd, ps, refCurve(elapsed, ps), 2)), goodBase);
+          expectedIvl = Math.min(36500, Math.max(goodBase, hardClamped + 1));
+        }
+      } else {
+        expectedIvl = Math.min(36500, Math.max(refIvl(s), goodBase + 1));
+      }
+      assert.equal(out.intervalDays, expectedIvl, `step ${i + 1} (${r}) interval mismatch`);
+    }
+    assert.ok(Math.abs(out.updatedCard.difficulty - d) < 1e-12, `step ${i + 1} D drift`);
+    assert.ok(Math.abs(out.updatedCard.stability - s) < 1e-12, `step ${i + 1} S drift`);
+    last = now;
+    card = out.updatedCard;
+    now = out.dueAt;
+  }
+});
+
+test('resolveEffectiveFsrsWeights ignores PERSONALIZED and invalid sets and clamps maxIntervalDays', () => {
+  const personalized: FsrsParameterSetEntity = {
+    parameterSetId: 'pers_1',
+    schedulerVersion: 'FSRS-6-pers',
+    algorithmName: 'FSRS-6',
+    parameters: Array(21).fill(0.5),
+    source: 'PERSONALIZED',
+    createdAt: BASE_TIME,
+    activatedAt: BASE_TIME,
+    isActive: true,
+  };
+  const invalidDefault: FsrsParameterSetEntity = {
+    parameterSetId: 'bad_default',
+    schedulerVersion: 'FSRS-6-bad',
+    algorithmName: 'FSRS-6',
+    parameters: [0.212, Number.NaN],
+    source: 'DEFAULT',
+    createdAt: BASE_TIME,
+    activatedAt: BASE_TIME,
+    isActive: true,
+  };
+  const validDefaultCustom: FsrsParameterSetEntity = {
+    parameterSetId: 'default_custom',
+    schedulerVersion: 'FSRS-6-custom-default',
+    algorithmName: 'FSRS-6',
+    parameters: [
+      0.3, 1.3, 2.5, 9.0,
+      6.4, 0.83, 3.0, 0.001,
+      1.87, 0.16, 0.79,
+      1.48, 0.06, 0.26, 1.64,
+      0.6, 1.87,
+      0.54, 0.09, 0.06,
+      0.15,
+    ],
+    source: 'DEFAULT',
+    createdAt: BASE_TIME,
+    activatedAt: BASE_TIME,
+    isActive: true,
+  };
+
+  const r1 = resolveEffectiveFsrsWeights([personalized]);
+  assert.equal(r1.usedDefaultWeights, true);
+  assert.equal(r1.activeSet, null);
+
+  const r2 = resolveEffectiveFsrsWeights([invalidDefault]);
+  assert.equal(r2.usedDefaultWeights, true);
+  assert.equal(r2.activeSet, null);
+
+  const r3 = resolveEffectiveFsrsWeights([validDefaultCustom]);
+  assert.equal(r3.usedDefaultWeights, false);
+  assert.equal(r3.activeSet?.parameterSetId, 'default_custom');
+
+  // Verify maxIntervalDays caps scheduled interval strictly
+  const longCard = createCard({
+    id: 'cap-card',
+    status: 'REVIEW',
+    difficulty: 2.0,
+    stability: 120.0,
+    intervalDays: 120.0,
+    reviewCount: 10,
+    lastReviewedAt: BASE_TIME,
+  });
+  const capped = scheduleRecallCard(longCard, 'EASY', BASE_TIME + 120 * 86_400_000, {
+    ...DEFAULT_RECALL_SCHEDULING_SETTINGS,
+    maxIntervalDays: 30,
+  });
+  assert.equal(capped.intervalDays, 30);
 });

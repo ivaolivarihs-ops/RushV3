@@ -975,7 +975,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     ): List<CardEntity> {
         return withContext(Dispatchers.IO) {
             val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
-            DeckOrganizer.buildCombinedMainDeckQueue(cardsBySub, cardFilter = cardFilter)
+            val (newDoneToday, reviewsDoneToday) = repo.getTodayScheduledStudyCounts(cardsBySub.keys)
+            DeckOrganizer.buildCombinedMainDeckQueue(
+                cardsBySub,
+                cardFilter = cardFilter,
+                settings = _schedulingSettings.value,
+                alreadyNewToday = newDoneToday,
+                alreadyReviewsToday = reviewsDoneToday
+            )
         }
     }
 
@@ -986,10 +993,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         return withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
+            val (newDoneToday, reviewsDoneToday) = repo.getTodayScheduledStudyCounts(cardsBySub.keys)
             val queue = DeckOrganizer.buildCombinedMainDeckQueue(
                 cardsBySub,
                 nowMs = now,
-                cardFilter = cardFilter
+                cardFilter = cardFilter,
+                settings = _schedulingSettings.value,
+                alreadyNewToday = newDoneToday,
+                alreadyReviewsToday = reviewsDoneToday
             )
             val nextDue = DeckOrganizer.nextDueTimestamp(
                 cardsBySub.values.flatten(),
@@ -3127,7 +3138,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-    fun buildQueue(cards: List<CardEntity>): List<CardEntity> = DeckOrganizer.buildStudyQueue(cards)
+    fun buildQueue(cards: List<CardEntity>): List<CardEntity> = DeckOrganizer.buildStudyQueue(cards, settings = _schedulingSettings.value)
     fun nextDueTimestamp(cards: List<CardEntity>): Long? = DeckOrganizer.nextDueTimestamp(cards)
 
     // --- Persistent Cram Sessions (Flashcards + Multiple Choice) ---
