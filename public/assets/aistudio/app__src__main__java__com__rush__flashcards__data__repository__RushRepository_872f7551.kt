@@ -1145,13 +1145,23 @@ class RushRepository(
         parentDeckId: String? = null
     ): DeckEntity {
         val importPairs = studySet.cards
-        val downloadedImages = mutableMapOf<Int, String>()
+        val downloadedFrontImages = mutableMapOf<Int, String>()
+        val downloadedBackImages = mutableMapOf<Int, String>()
         if (imageStorage != null) {
             importPairs.forEachIndexed { idx, pair ->
-                val imgUrl = pair.imageUrl?.takeIf { it.isNotBlank() }
-                if (imgUrl != null) {
-                    imageStorage.saveFromUrl(imgUrl)?.let { fileName ->
-                        downloadedImages[idx] = fileName
+                val frontUrl = pair.frontImageUrl?.takeIf { it.isNotBlank() }
+                val backUrl = pair.backImageUrl?.takeIf { it.isNotBlank() }
+                    ?: if (frontUrl == null) pair.imageUrl?.takeIf { it.isNotBlank() } else null
+                if (frontUrl != null) {
+                    imageStorage.saveFromUrl(frontUrl)?.let { fileName ->
+                        downloadedFrontImages[idx] = fileName
+                    }
+                }
+                if (backUrl != null) {
+                    val existingFrontFile = if (backUrl == frontUrl) downloadedFrontImages[idx] else null
+                    val savedBack = existingFrontFile ?: imageStorage.saveFromUrl(backUrl)
+                    savedBack?.let { fileName ->
+                        downloadedBackImages[idx] = fileName
                     }
                 }
             }
@@ -1194,7 +1204,19 @@ class RushRepository(
                         updatedAt = now
                     )
                 )
-                downloadedImages[idx]?.let { fileName ->
+                downloadedFrontImages[idx]?.let { fileName ->
+                    imageEntities.add(
+                        CardImageEntity(
+                            id = UUID.randomUUID().toString(),
+                            cardId = cardId,
+                            side = CardSide.FRONT,
+                            fileName = fileName,
+                            sortOrder = 0,
+                            createdAt = now
+                        )
+                    )
+                }
+                downloadedBackImages[idx]?.let { fileName ->
                     imageEntities.add(
                         CardImageEntity(
                             id = UUID.randomUUID().toString(),

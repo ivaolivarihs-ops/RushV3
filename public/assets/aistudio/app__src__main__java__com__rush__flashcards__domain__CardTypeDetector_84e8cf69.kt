@@ -595,6 +595,90 @@ object CardTypeDetector {
         return detected.cardType
     }
 
+    private val explicitAnswerHeaderRegex = Regex("""^(?:correct\s+answer|answer|ans)\s*:\s*""", RegexOption.IGNORE_CASE)
+    private val bareLabelOnlyRegex = Regex("""^([A-Ja-j])$""")
+    private val delimitedLabelPrefixRegex = Regex("""^([A-Ja-j])[.):](?:\s|$)""")
+    private val spacedLabelPrefixRegex = Regex("""^([A-Ja-j])[ \t]+(.+)$""")
+
+    fun extractExplicitChoiceLabel(
+        rawCandidate: String,
+        choices: List<McqChoice> = emptyList()
+    ): String? {
+        val raw = rawCandidate.trim()
+        if (raw.isEmpty()) return null
+        val headerMatch = explicitAnswerHeaderRegex.find(raw)
+        val hasExplicitHeader = headerMatch != null
+        val cleaned = (if (headerMatch != null) raw.substring(headerMatch.range.last + 1) else raw).trim()
+        if (cleaned.isEmpty()) return null
+
+        val firstLine = cleaned.lineSequence().firstOrNull()?.trim().orEmpty()
+
+        // 1. Bare single letter (e.g. "B", "b", or "B\nRationale: ...")
+        bareLabelOnlyRegex.matchEntire(firstLine)?.let { match ->
+            val label = match.groupValues[1].uppercase()
+            if (choices.isEmpty() || choices.any { it.label.trim().equals(label, ignoreCase = true) }) {
+                return label
+            }
+        }
+
+        // 2. Explicitly delimited label (e.g. "B.", "b)", "C:", "B. Hyperkalemia")
+        delimitedLabelPrefixRegex.find(firstLine)?.let { match ->
+            val label = match.groupValues[1].uppercase()
+            if (choices.isEmpty() || choices.any { it.label.trim().equals(label, ignoreCase = true) }) {
+                return label
+            }
+        }
+
+        // 3. Space-separated label (e.g. "b Hyperkalemia" or "Answer: b"):
+        //    Only accept when an explicit "Answer:" header was present OR the remaining text
+        //    matches that choice's actual text (prevents "A beta-blocker reduces..." -> A).
+        spacedLabelPrefixRegex.find(firstLine)?.let { match ->
+            val label = match.groupValues[1].uppercase()
+            val remainder = match.groupValues[2].trim()
+            val matchedChoice = choices.firstOrNull { it.label.trim().equals(label, ignoreCase = true) }
+            if (choices.isEmpty()) {
+                if (hasExplicitHeader) return label
+            } else if (matchedChoice != null) {
+                val choiceText = matchedChoice.text.trim()
+                val remainderMatchesChoice = choiceText.isNotEmpty() && (
+                    remainder.equals(choiceText, ignoreCase = true) ||
+                        remainder.startsWith(choiceText, ignoreCase = true)
+                    )
+                if (hasExplicitHeader || remainderMatchesChoice) {
+                    return label
+                }
+            }
+        }
+
+        return null
+    }
+
+    fun resolveAnswerChoiceLabel(mcq: McqMetadata, fallbackBack: String): String? {
+        val rawCandidates = listOfNotNull(
+            mcq.correctAnswer?.trim()?.takeIf { it.isNotEmpty() },
+            fallbackBack.trim().takeIf { it.isNotEmpty() }
+        )
+        for (raw in rawCandidates) {
+            extractExplicitChoiceLabel(raw, mcq.choices)?.let { return it }
+
+            val cleaned = raw.replace(explicitAnswerHeaderRegex, "").trim()
+            val textMatch = mcq.choices.firstOrNull {
+                it.text.trim().equals(cleaned, ignoreCase = true)
+            }
+            if (textMatch != null) {
+                return textMatch.label.trim().uppercase()
+            }
+            val firstLine = cleaned.lineSequence().firstOrNull()?.trim().orEmpty()
+            val firstLineMatch = mcq.choices.firstOrNull {
+                firstLine.isNotEmpty() && it.text.trim().equals(firstLine, ignoreCase = true)
+            }
+            if (firstLineMatch != null) {
+                return firstLineMatch.label.trim().uppercase()
+            }
+        }
+        return null
+    }
+
     fun matchesStudyFilter(card: CardEntity, filter: StudyCardFilter?): Boolean {
         if (filter == null) return true
         val effectiveType = resolveEffectiveCardType(card)

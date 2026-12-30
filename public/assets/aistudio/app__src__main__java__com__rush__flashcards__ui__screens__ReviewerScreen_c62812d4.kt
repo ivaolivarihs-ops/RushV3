@@ -2120,32 +2120,8 @@ internal fun resolveReviewerMcqMetadata(card: CardEntity): McqMetadata? {
     return parsed?.takeIf { it.choices.isNotEmpty() }
 }
 
-private fun resolveCorrectChoiceLabel(mcq: McqMetadata, fallbackBack: String): String? {
-    val rawCandidates = listOfNotNull(
-        mcq.correctAnswer?.trim()?.takeIf { it.isNotEmpty() },
-        fallbackBack.trim().takeIf { it.isNotEmpty() }
-    )
-    for (raw in rawCandidates) {
-        val cleaned = raw
-            .removePrefix("Correct Answer:")
-            .removePrefix("Answer:")
-            .trim()
-        val labelMatch = Regex("^([A-Ha-h])(?:[.):\\s]|$)").find(cleaned)
-        if (labelMatch != null) {
-            val candidateLabel = labelMatch.groupValues[1].uppercase()
-            if (mcq.choices.any { it.label.trim().equals(candidateLabel, ignoreCase = true) }) {
-                return candidateLabel
-            }
-        }
-        val textMatch = mcq.choices.firstOrNull {
-            it.text.trim().equals(cleaned, ignoreCase = true)
-        }
-        if (textMatch != null) {
-            return textMatch.label.trim().uppercase()
-        }
-    }
-    return null
-}
+private fun resolveCorrectChoiceLabel(mcq: McqMetadata, fallbackBack: String): String? =
+    CardTypeDetector.resolveAnswerChoiceLabel(mcq, fallbackBack)
 
 private fun buildCorrectAnswerDisplay(
     mcq: McqMetadata,

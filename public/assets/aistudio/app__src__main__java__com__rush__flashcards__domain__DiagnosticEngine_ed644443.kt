@@ -374,32 +374,8 @@ object DiagnosticEngine {
         return Triple(questionText, mcq.choices, answerKey to rationale)
     }
 
-    fun resolveCorrectChoiceLabel(mcq: McqMetadata, fallbackBack: String): String? {
-        val candidates = listOfNotNull(
-            mcq.correctAnswer?.trim()?.takeIf { it.isNotEmpty() },
-            fallbackBack.trim().takeIf { it.isNotEmpty() }
-        )
-        for (raw in candidates) {
-            val cleaned = raw
-                .removePrefix("Correct Answer:")
-                .removePrefix("Answer:")
-                .trim()
-            val labelMatch = Regex("^([A-Ha-h])(?:[.):\\s]|$)").find(cleaned)
-            if (labelMatch != null) {
-                val candidateLabel = labelMatch.groupValues[1].uppercase()
-                if (mcq.choices.any { it.label.trim().equals(candidateLabel, ignoreCase = true) }) {
-                    return candidateLabel
-                }
-            }
-            val textMatch = mcq.choices.firstOrNull {
-                it.text.trim().equals(cleaned, ignoreCase = true)
-            }
-            if (textMatch != null) {
-                return textMatch.label.trim().uppercase()
-            }
-        }
-        return null
-    }
+    fun resolveCorrectChoiceLabel(mcq: McqMetadata, fallbackBack: String): String? =
+        CardTypeDetector.resolveAnswerChoiceLabel(mcq, fallbackBack)
 
     fun isChoiceCorrect(selectedLabel: String?, correctAnswerSnapshot: String, choices: List<McqChoice>): Boolean {
         val selected = selectedLabel?.trim()?.takeIf { it.isNotEmpty() } ?: return false
@@ -407,7 +383,7 @@ object DiagnosticEngine {
         if (selected.equals(expected, ignoreCase = true)) return true
         val selectedChoice = choices.firstOrNull { it.label.trim().equals(selected, ignoreCase = true) }
         if (selectedChoice != null && selectedChoice.text.trim().equals(expected, ignoreCase = true)) return true
-        val expectedLabelMatch = Regex("^([A-Ha-h])(?:[.):\\s]|$)").find(expected)?.groupValues?.get(1)
+        val expectedLabelMatch = CardTypeDetector.extractExplicitChoiceLabel(expected, choices)
         return expectedLabelMatch != null && selected.equals(expectedLabelMatch, ignoreCase = true)
     }
 

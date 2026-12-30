@@ -7,6 +7,9 @@ import com.rush.flashcards.data.importer.QuizletLinkDetectionResult
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardType
 import com.rush.flashcards.domain.CardTypeDetector
+import com.rush.flashcards.domain.DiagnosticEngine
+import com.rush.flashcards.domain.McqChoice
+import com.rush.flashcards.domain.McqMetadata
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -360,5 +363,308 @@ class QuizletImporterTest {
             targetType = CardType.BASIC
         )
         assertEquals(CardType.BASIC, CardTypeDetector.resolveEffectiveCardType(manualBasic))
+    }
+
+    @Test
+    fun `nested Quizlet SetPageTerm HTML preserves front, back, order, and images independently`() {
+        val html = """
+            <html>
+              <head><title>Real Nested Quizlet Set | Quizlet</title></head>
+              <body>
+                <div class="SetPageTerm has-definitionText" data-term-id="101">
+                  <div class="SetPageTerm-content">
+                    <div class="SetPageTerm-side SetPageTerm-smallSide">
+                      <div class="SetPageTerm-sideContent">
+                        <a class="SetPageTerm-wordText"><span class="TermText">Text only front</span></a>
+                      </div>
+                    </div>
+                    <div class="SetPageTerm-side SetPageTerm-largeSide">
+                      <div class="SetPageTerm-sideContent">
+                        <a class="SetPageTerm-definitionText"><span class="TermText">Line 1<br>Line 2 &amp; <b>bold</b></span></a>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="SetPageTerm" data-term-id="102">
+                  <div class="SetPageTerm-content">
+                    <div class="SetPageTerm-side SetPageTerm-smallSide">
+                      <a class="SetPageTerm-wordText"><span>Front with image <img src="https://cdn.example.com/front102.png" /></span></a>
+                    </div>
+                    <div class="SetPageTerm-side SetPageTerm-largeSide">
+                      <a class="SetPageTerm-definitionText"><div><span>Text only back 102</span></div></a>
+                    </div>
+                  </div>
+                </div>
+                <div class="SetPageTerm" data-term-id="103">
+                  <div class="SetPageTerm-content">
+                    <div class="SetPageTerm-side SetPageTerm-smallSide">
+                      <a class="SetPageTerm-wordText"><span>Text only front 103</span></a>
+                    </div>
+                    <div class="SetPageTerm-side SetPageTerm-largeSide">
+                      <a class="SetPageTerm-definitionText"><img src="https://cdn.example.com/back103.png"></a>
+                    </div>
+                  </div>
+                </div>
+                <div class="SetPageTerm" data-term-id="104">
+                  <div class="SetPageTerm-content">
+                    <div class="SetPageTerm-side SetPageTerm-smallSide">
+                      <a class="SetPageTerm-wordText"><img src="https://cdn.example.com/front104.png"></a>
+                    </div>
+                    <div class="SetPageTerm-side SetPageTerm-largeSide">
+                      <a class="SetPageTerm-definitionText"><img src="https://cdn.example.com/back104.png"></a>
+                    </div>
+                  </div>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val res = importer.parseQuizletHtml(html, "https://quizlet.com/555/real-nested/")
+        assertTrue(res is ImportResult.Success)
+        val set = (res as ImportResult.Success).studySet
+        assertFalse(set.isIncomplete)
+        assertEquals(4, set.cards.size)
+
+        // Card 1: text-only with multiline HTML formatting
+        assertEquals("Text only front", set.cards[0].front)
+        assertEquals("Line 1\nLine 2 & bold", set.cards[0].back)
+        assertEquals("101", set.cards[0].sourceItemId)
+        assertNull(set.cards[0].frontImageUrl)
+        assertNull(set.cards[0].backImageUrl)
+
+        // Card 2: front image + text-only back
+        assertEquals("Front with image", set.cards[1].front)
+        assertEquals("Text only back 102", set.cards[1].back)
+        assertEquals("https://cdn.example.com/front102.png", set.cards[1].frontImageUrl)
+        assertNull(set.cards[1].backImageUrl)
+
+        // Card 3: text-only front + image-only back
+        assertEquals("Text only front 103", set.cards[2].front)
+        assertEquals("[Image]", set.cards[2].back)
+        assertNull(set.cards[2].frontImageUrl)
+        assertEquals("https://cdn.example.com/back103.png", set.cards[2].backImageUrl)
+
+        // Card 4: images on both sides kept independently
+        assertEquals("[Image]", set.cards[3].front)
+        assertEquals("[Image]", set.cards[3].back)
+        assertEquals("https://cdn.example.com/front104.png", set.cards[3].frontImageUrl)
+        assertEquals("https://cdn.example.com/back104.png", set.cards[3].backImageUrl)
+    }
+
+    @Test
+    fun `front image with genuinely missing back never fabricates Image answer and marks incomplete`() {
+        val html = """
+            <html>
+              <body>
+                <div class="SetPageTerm" data-term-id="201">
+                  <div class="SetPageTerm-content">
+                    <div class="SetPageTerm-side SetPageTerm-smallSide">
+                      <a class="SetPageTerm-wordText"><span>Valid Question</span></a>
+                    </div>
+                    <div class="SetPageTerm-side SetPageTerm-largeSide">
+                      <a class="SetPageTerm-definitionText"><span>Valid Answer</span></a>
+                    </div>
+                  </div>
+                </div>
+                <div class="SetPageTerm" data-term-id="202">
+                  <div class="SetPageTerm-content">
+                    <div class="SetPageTerm-side SetPageTerm-smallSide">
+                      <a class="SetPageTerm-wordText"><span>Front only <img src="https://cdn.example.com/only-front.png"></span></a>
+                    </div>
+                  </div>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val res = importer.parseQuizletHtml(html, "https://quizlet.com/202/missing-back/")
+        assertTrue(res is ImportResult.Success)
+        val set = (res as ImportResult.Success).studySet
+        assertEquals(1, set.cards.size)
+        assertEquals("Valid Question", set.cards[0].front)
+        assertEquals("Valid Answer", set.cards[0].back)
+        assertTrue(set.isIncomplete)
+        assertNotNull(set.warningMessage)
+    }
+
+    @Test
+    fun `collectTermPairs handles conflicting sideIds, reversed sideIds, and prevents self-collision`() {
+        val json = """
+            {
+              "studiableItem": [
+                {
+                  "id": 301,
+                  "cardSides": [
+                    {"sideId": 1, "label": "word", "media": [{"plainText": "Conflicting Front 1"}]},
+                    {"sideId": 0, "label": "definition", "media": [{"plainText": "Conflicting Back 1"}]}
+                  ]
+                },
+                {
+                  "id": 302,
+                  "cardSides": [
+                    {"sideId": 1, "label": "definition", "media": [{"plainText": "Reversed Back 2"}]},
+                    {"sideId": 0, "label": "word", "media": [{"plainText": "Reversed Front 2"}]}
+                  ]
+                },
+                {
+                  "id": 303,
+                  "cardSides": [
+                    {"sideId": 1, "label": "word", "media": [{"plainText": "No-collision Front 3"}]},
+                    {"sideId": 2, "label": "definition", "media": [{"plainText": "No-collision Back 3"}]}
+                  ]
+                },
+                {
+                  "id": 304,
+                  "cardSides": [
+                    {"sideId": 99, "label": "prompt", "media": [{"value": "Alt field front"}]},
+                    {"sideId": 100, "label": "answer", "media": [{"markdown": "Alt field back"}]}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val cards = importer.extractCardsFromAnyJson(json)
+        assertEquals(4, cards.size)
+
+        assertEquals("Conflicting Front 1", cards[0].front)
+        assertEquals("Conflicting Back 1", cards[0].back)
+
+        assertEquals("Reversed Front 2", cards[1].front)
+        assertEquals("Reversed Back 2", cards[1].back)
+
+        assertEquals("No-collision Front 3", cards[2].front)
+        assertEquals("No-collision Back 3", cards[2].back)
+
+        assertEquals("Alt field front", cards[3].front)
+        assertEquals("Alt field back", cards[3].back)
+    }
+
+    @Test
+    fun `missing back in WebAPI studiableItem never fabricates Empty side placeholder`() {
+        val json = """
+            {
+              "studiableItem": [
+                {
+                  "id": 401,
+                  "cardSides": [
+                    {"sideId": 0, "label": "word", "media": [{"plainText": "Only front text"}]},
+                    {"sideId": 1, "label": "definition", "media": []}
+                  ]
+                },
+                {
+                  "id": 402,
+                  "cardSides": [
+                    {"sideId": 0, "label": "word", "media": [{"plainText": "Real question"}]},
+                    {"sideId": 1, "label": "definition", "media": [{"plainText": "Real answer"}]}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val cards = importer.extractCardsFromAnyJson(json)
+        assertEquals(1, cards.size)
+        assertEquals("Real question", cards[0].front)
+        assertEquals("Real answer", cards[0].back)
+        assertFalse(cards.any { it.back == "[Empty side]" })
+    }
+
+    @Test
+    fun `parseWebViewPayload preserves independent DOM images, order, and flags incomplete DOM cards`() {
+        val payload = """
+            {
+              "title": "Dynamic Virtualized Set",
+              "apiItems": [],
+              "nextData": "",
+              "domIncompleteCount": 1,
+              "domPairs": [
+                {"front": "First", "back": "Answer 1", "frontImageUrl": "https://cdn.example.com/f1.png", "backImageUrl": "", "sourceItemId": "1"},
+                {"front": "Second", "back": "", "frontImageUrl": "https://cdn.example.com/f2.png", "backImageUrl": "", "imageUrl": "https://cdn.example.com/f2.png", "sourceItemId": "2"},
+                {"front": "Third", "back": "Answer 3", "frontImageUrl": "", "backImageUrl": "https://cdn.example.com/b3.png", "sourceItemId": "3"},
+                {"front": "Third", "back": "Answer 3", "frontImageUrl": "", "backImageUrl": "https://cdn.example.com/b3.png", "sourceItemId": "3"}
+              ]
+            }
+        """.trimIndent()
+
+        val res = importer.parseWebViewPayload(payload, "https://quizlet.com/777/dynamic/", "Fallback")
+        assertTrue(res is ImportResult.Success)
+        val set = (res as ImportResult.Success).studySet
+        assertEquals(2, set.cards.size)
+        assertTrue(set.isIncomplete)
+        assertEquals("First", set.cards[0].front)
+        assertEquals("Answer 1", set.cards[0].back)
+        assertEquals("https://cdn.example.com/f1.png", set.cards[0].frontImageUrl)
+        assertNull(set.cards[0].backImageUrl)
+        assertEquals("Third", set.cards[1].front)
+        assertEquals("Answer 3", set.cards[1].back)
+        assertEquals("https://cdn.example.com/b3.png", set.cards[1].backImageUrl)
+        assertFalse(set.cards.any { it.front == "Second" })
+
+        val js = QuizletImporter.buildWebViewPrepareAndExtractJs("777", scrollBeforeExtract = true)
+        assertTrue(js.contains("window.__rushCollectedDomPairs"))
+        assertTrue(js.contains("frontImageUrl"))
+        assertTrue(js.contains("backImageUrl"))
+        assertTrue(js.contains("domIncompleteCount"))
+        assertTrue(js.contains("Boolean(cf || fImg) !== Boolean(cb || bImg)"))
+    }
+
+    @Test
+    fun `regular flashcards with long answers and MCQs with choices and rationales remain intact`() {
+        val html = """
+            <html>
+              <body>
+                <div class="SetPageTerm" data-term-id="501">
+                  <div class="SetPageTerm-content">
+                    <a class="SetPageTerm-wordText"><span>Explain the Frank-Starling law of the heart.</span></a>
+                    <a class="SetPageTerm-definitionText"><span>A greater end-diastolic volume stretches myocardial fibers and increases the force of contraction up to physiological limits, raising stroke volume.</span></a>
+                  </div>
+                </div>
+                <div class="SetPageTerm" data-term-id="502">
+                  <div class="SetPageTerm-content">
+                    <a class="SetPageTerm-wordText"><span>Which drug reduces myocardial oxygen demand?<br>A. Metoprolol<br>B. Epinephrine<br>C. Atropine</span></a>
+                    <a class="SetPageTerm-definitionText"><span>A. Metoprolol<br>Rationale: A beta-blocker reduces heart rate and contractility.</span></a>
+                  </div>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val res = importer.parseQuizletHtml(html, "https://quizlet.com/501/cardio/")
+        assertTrue(res is ImportResult.Success)
+        val cards = (res as ImportResult.Success).studySet.cards
+        assertEquals(2, cards.size)
+
+        val basicDetect = CardTypeDetector.detect(cards[0].front, cards[0].back)
+        assertEquals(CardType.BASIC, basicDetect.cardType)
+        assertTrue(cards[0].back.startsWith("A greater end-diastolic volume"))
+
+        val mcqDetect = CardTypeDetector.detect(cards[1].front, cards[1].back)
+        assertEquals(CardType.MULTIPLE_CHOICE, mcqDetect.cardType)
+        assertTrue(cards[1].back.contains("Rationale: A beta-blocker reduces heart rate and contractility."))
+    }
+
+    @Test
+    fun `resolveAnswerChoiceLabel never misinterprets ordinary sentences starting with A as choice A`() {
+        val mcq = McqMetadata(
+            question = "Which medication lowers heart rate and blood pressure?",
+            choices = listOf(
+                McqChoice("A", "Epinephrine"),
+                McqChoice("B", "Metoprolol"),
+                McqChoice("C", "Atropine")
+            ),
+            correctAnswer = "A beta-blocker reduces heart rate and contractility."
+        )
+        assertNull(CardTypeDetector.resolveAnswerChoiceLabel(mcq, mcq.correctAnswer!!))
+        assertNull(DiagnosticEngine.resolveCorrectChoiceLabel(mcq, mcq.correctAnswer!!))
+        assertFalse(DiagnosticEngine.isChoiceCorrect("A", mcq.correctAnswer!!, mcq.choices))
+
+        // Valid label formats still resolve properly
+        assertEquals("B", CardTypeDetector.resolveAnswerChoiceLabel(mcq.copy(correctAnswer = "B"), ""))
+        assertEquals("B", CardTypeDetector.resolveAnswerChoiceLabel(mcq.copy(correctAnswer = "b. Metoprolol"), ""))
+        assertEquals("B", CardTypeDetector.resolveAnswerChoiceLabel(mcq.copy(correctAnswer = "b) Metoprolol"), ""))
+        assertEquals("B", CardTypeDetector.resolveAnswerChoiceLabel(mcq.copy(correctAnswer = "Answer: b"), ""))
+        assertEquals("B", CardTypeDetector.resolveAnswerChoiceLabel(mcq.copy(correctAnswer = "b Metoprolol"), ""))
+        assertEquals("B", CardTypeDetector.resolveAnswerChoiceLabel(mcq.copy(correctAnswer = "Metoprolol"), ""))
     }
 }
