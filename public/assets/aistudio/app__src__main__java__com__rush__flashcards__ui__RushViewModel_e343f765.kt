@@ -2084,14 +2084,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             val cleanedUrl = resolvedLink.cleanedUrl
+            // Clear any stale parent deck or blocked-link request before starting a Single Link import
+            quizletWebViewParentDeckId = null
+            _quizletWebViewRequest.value = null
             _isImporting.value = true
             when (val res = quizletImporter.importFromUrl(cleanedUrl)) {
                 is ImportResult.Success -> {
                     stageQuizletImports(
                         imports = listOf(PendingQuizletSetImport(
                             studySet = res.studySet,
-                            title = customTitle,
-                            parentDeckId = quizletWebViewParentDeckId,
+                            title = customTitle?.trim()?.takeIf { it.isNotBlank() },
+                            parentDeckId = null,
                             url = cleanedUrl,
                             setId = resolvedLink.setId
                         )),
@@ -2100,7 +2103,11 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 is ImportResult.RequiresWebView -> {
-                    _quizletWebViewRequest.value = res
+                    _quizletWebViewRequest.value = res.copy(
+                        explicitTitle = customTitle?.trim()?.takeIf { it.isNotBlank() },
+                        parentDeckId = null,
+                        isFromBatchOrFolder = false
+                    )
                 }
                 is ImportResult.Error -> _statusMessage.value = res.message
             }
@@ -2113,17 +2120,19 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             when (val res = quizletImporter.parseWebViewPayload(payloadJson, req.url, req.fallbackTitle)) {
                 is ImportResult.Success -> {
-                    _quizletWebViewRequest.value = null
-                    val resolvedTitle = QuizletImporter.resolveImportTitle(
-                        explicitUserTitle = customTitle,
-                        extractedTitle = res.studySet.extractedTitle,
-                        fallbackTitle = req.fallbackTitle
+                    val effectiveParentDeckId = QuizletWebViewSessionPolicy.resolveParentDeckId(req)
+                    val resolvedTitle = QuizletWebViewSessionPolicy.resolveTitle(
+                        request = req,
+                        singleLinkCustomTitle = customTitle,
+                        extractedTitle = res.studySet.extractedTitle
                     )
+                    _quizletWebViewRequest.value = null
+                    quizletWebViewParentDeckId = null
                     stageQuizletImports(
                         imports = listOf(PendingQuizletSetImport(
                             studySet = res.studySet,
                             title = resolvedTitle,
-                            parentDeckId = quizletWebViewParentDeckId,
+                            parentDeckId = effectiveParentDeckId,
                             url = req.url,
                             setId = req.setId
                         )),
@@ -2139,7 +2148,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun dismissQuizletWebView() { _quizletWebViewRequest.value = null }
+    fun dismissQuizletWebView() {
+        _quizletWebViewRequest.value = null
+        quizletWebViewParentDeckId = null
+    }
 
     private suspend fun stageQuizletImports(
         imports: List<PendingQuizletSetImport>,
@@ -2418,15 +2430,22 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearQuizletBulkState() {
         _quizletBulkState.value = QuizletBulkImportState()
+        if (_quizletWebViewRequest.value?.isFromBatchOrFolder == true) {
+            _quizletWebViewRequest.value = null
+            quizletWebViewParentDeckId = null
+        }
     }
 
     fun openQuizletWebViewForBlockedLink(url: String, customTitle: String?, parentDeckId: String?) {
         val setId = quizletImporter.extractSetId(url) ?: return
+        val fallbackTitle = quizletImporter.extractFallbackTitle(url)
         quizletWebViewParentDeckId = parentDeckId
-        _quizletWebViewRequest.value = ImportResult.RequiresWebView(
+        _quizletWebViewRequest.value = QuizletWebViewSessionPolicy.createBlockedLinkRequest(
             url = url,
             setId = setId,
-            fallbackTitle = customTitle ?: quizletImporter.extractFallbackTitle(url)
+            title = customTitle,
+            fallbackTitle = fallbackTitle,
+            parentDeckId = parentDeckId
         )
     }
 
@@ -2637,6 +2656,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearQuizletFolderState() {
         _quizletFolderState.value = QuizletFolderImportState()
+        if (_quizletWebViewRequest.value?.isFromBatchOrFolder == true) {
+            _quizletWebViewRequest.value = null
+            quizletWebViewParentDeckId = null
+        }
     }
 
     fun startQuizletFolderImport() {

@@ -1439,7 +1439,7 @@ fun ImportScreen(
             onExtractedJson = { payload ->
                 onQuizletWebViewExtracted(
                     payload,
-                    customDeckTitle.ifBlank { null }
+                    if (req.isFromBatchOrFolder) req.explicitTitle else customDeckTitle.ifBlank { null }
                 )
             },
             onDismiss = onDismissQuizletWebView

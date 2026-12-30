@@ -4,6 +4,7 @@ import com.rush.flashcards.data.importer.ImportResult
 import com.rush.flashcards.data.importer.QuizletFolderLinkDetectionResult
 import com.rush.flashcards.data.importer.QuizletImporter
 import com.rush.flashcards.data.importer.QuizletLinkDetectionResult
+import com.rush.flashcards.data.importer.QuizletWebViewSessionPolicy
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardType
 import com.rush.flashcards.domain.CardTypeDetector
@@ -666,5 +667,362 @@ class QuizletImporterTest {
         assertEquals("B", CardTypeDetector.resolveAnswerChoiceLabel(mcq.copy(correctAnswer = "Answer: b"), ""))
         assertEquals("B", CardTypeDetector.resolveAnswerChoiceLabel(mcq.copy(correctAnswer = "b Metoprolol"), ""))
         assertEquals("B", CardTypeDetector.resolveAnswerChoiceLabel(mcq.copy(correctAnswer = "Metoprolol"), ""))
+    }
+
+    // --- Round 2 Regression Tests (Bugs #1 - #8) ---
+
+    @Test
+    fun `webapi paging null and malformed optional metadata never discard valid cards`() = kotlinx.coroutines.runBlocking {
+        val body = """
+            {
+              "responses": [
+                {
+                  "paging": null,
+                  "models": {
+                    "set": [{"id": {"unexpected": true}, "title": "Safe Set", "numTerms": "not-a-number"}],
+                    "studiableItem": [
+                      {
+                        "id": {"nested": 1},
+                        "cardSides": [
+                          {"sideId": "bad", "label": "word", "media": [{"plainText": "Term 1"}]},
+                          {"sideId": [1, 2], "label": "definition", "media": [{"plainText": "Def 1"}]}
+                        ]
+                      },
+                      {
+                        "id": 902,
+                        "cardSides": [
+                          {"sideId": 0, "label": {"bad": true}, "media": [{"plainText": "Term 2"}]},
+                          {"sideId": 1, "label": 123, "media": [{"plainText": "Def 2"}]}
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val res = QuizletImporter(client).importFromUrl("https://quizlet.com/9001/safe-json/")
+        assertTrue(res is ImportResult.Success)
+        val set = (res as ImportResult.Success).studySet
+        assertEquals(2, set.cards.size)
+        assertEquals("Term 1", set.cards[0].front)
+        assertEquals("Def 1", set.cards[0].back)
+        assertEquals("Term 2", set.cards[1].front)
+        assertEquals("Def 2", set.cards[1].back)
+    }
+
+    @Test
+    fun `webapi missing paging missing responses and unexpected responses type are handled safely`() {
+        val missingPaging = """
+            {
+              "responses": [
+                {
+                  "models": {
+                    "studiableItem": [
+                      {"id": 1, "cardSides": [{"sideId": 0, "label": "word", "media": [{"plainText": "Q1"}]}, {"sideId": 1, "label": "definition", "media": [{"plainText": "A1"}]}]}
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val missingResponses = """
+            {
+              "term": [{"id": 2, "word": "Q2", "definition": "A2"}]
+            }
+        """.trimIndent()
+        val badResponsesType = """
+            {
+              "responses": "unexpected-string",
+              "term": [{"id": 3, "word": "Q3", "definition": "A3"}]
+            }
+        """.trimIndent()
+
+        assertEquals(1, importer.extractCardsFromAnyJson(missingPaging).size)
+        assertEquals(1, importer.extractCardsFromAnyJson(missingResponses).size)
+        assertEquals(1, importer.extractCardsFromAnyJson(badResponsesType).size)
+
+        val malformedPayload = """
+            {
+              "title": "Partial WebView Set",
+              "expectedCount": "oops",
+              "apiItems": "bad-type",
+              "domIncompleteIds": "not-an-array",
+              "domPairs": [
+                {"front": "Valid Front", "back": "Valid Back", "sourceItemId": "10"}
+              ]
+            }
+        """.trimIndent()
+        val webViewRes = importer.parseWebViewPayload(malformedPayload, "https://quizlet.com/9002/test/", "Fallback")
+        assertTrue(webViewRes is ImportResult.Success)
+        val set = (webViewRes as ImportResult.Success).studySet
+        assertEquals(1, set.cards.size)
+        assertEquals("Valid Front", set.cards[0].front)
+        assertEquals("Valid Back", set.cards[0].back)
+    }
+
+    @Test
+    fun `sibling images inside SetPageTerm-sideContent are extracted independently and ignore unrelated images`() {
+        val html = """
+            <html>
+              <body>
+                <div class="SetPageTerm" data-term-id="601">
+                  <img class="author-avatar" src="https://cdn.example.com/unrelated-avatar.png" />
+                  <div class="SetPageTerm-content">
+                    <div class="SetPageTerm-side SetPageTerm-smallSide">
+                      <div class="SetPageTerm-sideContent">
+                        <a class="SetPageTerm-wordText"><span class="TermText">Front sibling image</span></a>
+                        <img class="SetPageTerm-image" src="https://cdn.example.com/front601.png" />
+                      </div>
+                    </div>
+                    <div class="SetPageTerm-side SetPageTerm-largeSide">
+                      <div class="SetPageTerm-sideContent">
+                        <a class="SetPageTerm-definitionText"><span class="TermText">Back text only</span></a>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="SetPageTerm" data-term-id="602">
+                  <div class="SetPageTerm-content">
+                    <div class="SetPageTerm-side SetPageTerm-smallSide">
+                      <div class="SetPageTerm-sideContent">
+                        <a class="SetPageTerm-wordText"><span class="TermText">Image-only back prompt</span></a>
+                      </div>
+                    </div>
+                    <div class="SetPageTerm-side SetPageTerm-largeSide">
+                      <div class="SetPageTerm-sideContent">
+                        <img class="SetPageTerm-image" src="https://cdn.example.com/back602.png" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="SetPageTerm" data-term-id="603">
+                  <div class="SetPageTerm-content">
+                    <div class="SetPageTerm-side SetPageTerm-smallSide">
+                      <div class="SetPageTerm-sideContent">
+                        <a class="SetPageTerm-wordText"><span class="TermText">Both sides</span></a>
+                        <img class="SetPageTerm-image" src="https://cdn.example.com/front603.png" />
+                      </div>
+                    </div>
+                    <div class="SetPageTerm-side SetPageTerm-largeSide">
+                      <div class="SetPageTerm-sideContent">
+                        <a class="SetPageTerm-definitionText"><span class="TermText">Separate images</span></a>
+                        <img class="SetPageTerm-image" src="https://cdn.example.com/back603.png" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val res = importer.parseQuizletHtml(html, "https://quizlet.com/601/sibling-images/")
+        assertTrue(res is ImportResult.Success)
+        val set = (res as ImportResult.Success).studySet
+        assertEquals(3, set.cards.size)
+
+        assertEquals("Front sibling image", set.cards[0].front)
+        assertEquals("Back text only", set.cards[0].back)
+        assertEquals("https://cdn.example.com/front601.png", set.cards[0].frontImageUrl)
+        assertNull(set.cards[0].backImageUrl)
+
+        assertEquals("Image-only back prompt", set.cards[1].front)
+        assertEquals("[Image]", set.cards[1].back)
+        assertNull(set.cards[1].frontImageUrl)
+        assertEquals("https://cdn.example.com/back602.png", set.cards[1].backImageUrl)
+
+        assertEquals("https://cdn.example.com/front603.png", set.cards[2].frontImageUrl)
+        assertEquals("https://cdn.example.com/back603.png", set.cards[2].backImageUrl)
+    }
+
+    @Test
+    fun `webView scroll script uses documentElement height disables smooth scroll and flags timeout`() {
+        val js = QuizletImporter.buildWebViewPrepareAndExtractJs("777", scrollBeforeExtract = true)
+        assertTrue(js.contains("document.documentElement.scrollHeight"))
+        assertTrue(js.contains("scrollBehavior = 'auto'"))
+        assertTrue(js.contains("maxScrollPasses = 200"))
+        assertTrue(js.contains("scrollTimedOut"))
+        assertTrue(js.contains("domIncompleteIds"))
+
+        val timedOutPayload = """
+            {
+              "title": "Huge Set",
+              "apiItems": [],
+              "nextData": "",
+              "scrollTimedOut": true,
+              "domIncompleteCount": 0,
+              "domPairs": [{"front": "Q1", "back": "A1", "sourceItemId": "1"}]
+            }
+        """.trimIndent()
+        val res = importer.parseWebViewPayload(timedOutPayload, "https://quizlet.com/777/huge/", "Fallback")
+        assertTrue(res is ImportResult.Success)
+        val set = (res as ImportResult.Success).studySet
+        assertTrue(set.isIncomplete)
+        assertTrue(set.warningMessage?.contains("scrolling", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun `domIncompleteIds resolved by final merged cards do not produce false incomplete warnings`() {
+        val resolvedPayload = """
+            {
+              "title": "Recovered Set",
+              "apiItems": [],
+              "nextData": "",
+              "domIncompleteCount": 1,
+              "domIncompleteIds": ["42"],
+              "domPairs": [
+                {"front": "Q42", "back": "A42", "sourceItemId": "42"}
+              ]
+            }
+        """.trimIndent()
+        val resolvedRes = importer.parseWebViewPayload(resolvedPayload, "https://quizlet.com/42/recovered/", "Fallback")
+        assertTrue(resolvedRes is ImportResult.Success)
+        assertFalse((resolvedRes as ImportResult.Success).studySet.isIncomplete)
+
+        val unresolvedPayload = """
+            {
+              "title": "Partially Recovered Set",
+              "apiItems": [],
+              "nextData": "",
+              "domIncompleteCount": 1,
+              "domIncompleteIds": ["42", "99"],
+              "domPairs": [
+                {"front": "Q42", "back": "A42", "sourceItemId": "42"}
+              ]
+            }
+        """.trimIndent()
+        val unresolvedRes = importer.parseWebViewPayload(unresolvedPayload, "https://quizlet.com/42/partial/", "Fallback")
+        assertTrue(unresolvedRes is ImportResult.Success)
+        assertTrue((unresolvedRes as ImportResult.Success).studySet.isIncomplete)
+    }
+
+    @Test
+    fun `QuizletWebViewSessionPolicy isolates blocked Bulk and Folder context from Single Link state`() {
+        val blockedReq = QuizletWebViewSessionPolicy.createBlockedLinkRequest(
+            url = "https://quizlet.com/888/pharma/",
+            setId = "888",
+            title = "Blocked Pharma Set",
+            fallbackTitle = "Pharma",
+            parentDeckId = "parent-folder-1"
+        )
+        assertEquals(
+            "Blocked Pharma Set",
+            QuizletWebViewSessionPolicy.resolveTitle(blockedReq, singleLinkCustomTitle = "Wrong Single Title", extractedTitle = "Extracted Title")
+        )
+        assertEquals("parent-folder-1", QuizletWebViewSessionPolicy.resolveParentDeckId(blockedReq))
+
+        val singleReq = ImportResult.RequiresWebView(
+            url = "https://quizlet.com/999/cardio/",
+            setId = "999",
+            fallbackTitle = "Cardio"
+        )
+        assertEquals(
+            "My Single Set",
+            QuizletWebViewSessionPolicy.resolveTitle(singleReq, singleLinkCustomTitle = "My Single Set", extractedTitle = "Extracted")
+        )
+        assertNull(QuizletWebViewSessionPolicy.resolveParentDeckId(singleReq))
+    }
+
+    @Test
+    fun `Strategy 2 HTML fallback reports mismatched counts accurately and pairs matching data-term-id entries`() {
+        val mismatchedNoIds = """
+            <html><body>
+              <a class="SetPageTerm-wordText">W1</a>
+              <a class="SetPageTerm-wordText">W2</a>
+              <a class="SetPageTerm-definitionText">D1</a>
+            </body></html>
+        """.trimIndent()
+        val resNoIds = importer.parseQuizletHtml(mismatchedNoIds, "https://quizlet.com/111/mismatch/")
+        assertTrue(resNoIds is ImportResult.RequiresWebView)
+
+        val mismatchedWithIds = """
+            <html><body>
+              <a class="SetPageTerm-wordText" data-term-id="1">W1</a>
+              <a class="SetPageTerm-wordText" data-term-id="2">W2</a>
+              <a class="SetPageTerm-definitionText" data-term-id="1">D1</a>
+            </body></html>
+        """.trimIndent()
+        val resWithIds = importer.parseQuizletHtml(mismatchedWithIds, "https://quizlet.com/112/mismatch-ids/")
+        assertTrue(resWithIds is ImportResult.Success)
+        val set = (resWithIds as ImportResult.Success).studySet
+        assertEquals(1, set.cards.size)
+        assertEquals("W1", set.cards[0].front)
+        assertEquals("D1", set.cards[0].back)
+        assertTrue(set.isIncomplete)
+    }
+
+    @Test
+    fun `HTML tag scanner ignores comments script bodies and quoted greater-than symbols`() {
+        val html = """
+            <html>
+              <body>
+                <script>var fake = "</div><div class='SetPageTerm'><a class='SetPageTerm-wordText'>Fake</a><a class='SetPageTerm-definitionText'>Fake</a></div>";</script>
+                <div class="SetPageTerm" data-term-id="701" data-expr="a > b">
+                  <!-- </div><div class="SetPageTerm-definitionText">FAKE COMMENT</div> -->
+                  <div class="SetPageTerm-side SetPageTerm-smallSide">
+                    <div class="SetPageTerm-sideContent">
+                      <a class="SetPageTerm-wordText"><span title="x > y">Real Front</span></a>
+                    </div>
+                  </div>
+                  <div class="SetPageTerm-side SetPageTerm-largeSide">
+                    <div class="SetPageTerm-sideContent">
+                      <a class="SetPageTerm-definitionText"><span>Real Back</span></a>
+                    </div>
+                  </div>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val res = importer.parseQuizletHtml(html, "https://quizlet.com/701/scanner/")
+        assertTrue(res is ImportResult.Success)
+        val cards = (res as ImportResult.Success).studySet.cards
+        assertEquals(1, cards.size)
+        assertEquals("Real Front", cards[0].front)
+        assertEquals("Real Back", cards[0].back)
+    }
+
+    @Test
+    fun `parseManualText separates mixed delimiters without blank lines and keeps genuine multiline cards`() {
+        val mixed = """
+            Term 1 :: Def 1
+            Term 2	Def 2
+            Term 3 - Def 3
+        """.trimIndent()
+        val mixedRes = importer.parseManualText("Mixed", mixed)
+        assertTrue(mixedRes is ImportResult.Success)
+        val mixedCards = (mixedRes as ImportResult.Success).studySet.cards
+        assertEquals(3, mixedCards.size)
+        assertEquals("Term 1", mixedCards[0].front)
+        assertEquals("Def 1", mixedCards[0].back)
+        assertEquals("Term 2", mixedCards[1].front)
+        assertEquals("Def 2", mixedCards[1].back)
+        assertEquals("Term 3", mixedCards[2].front)
+        assertEquals("Def 3", mixedCards[2].back)
+
+        val multiline = """
+            Java Map::Entry :: Represents a key-value pair
+            - Accessed via entrySet()
+            Note: use A :: B only for clarity
+        """.trimIndent()
+        val multiRes = importer.parseManualText("Multiline", multiline)
+        assertTrue(multiRes is ImportResult.Success)
+        val multiCards = (multiRes as ImportResult.Success).studySet.cards
+        assertEquals(1, multiCards.size)
+        assertEquals("Java Map::Entry", multiCards[0].front)
+        assertTrue(multiCards[0].back.contains("- Accessed via entrySet()"))
+        assertTrue(multiCards[0].back.contains("Note: use A :: B only for clarity"))
     }
 }

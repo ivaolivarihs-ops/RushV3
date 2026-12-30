@@ -40,7 +40,10 @@ sealed class ImportResult {
     data class RequiresWebView(
         val url: String,
         val setId: String,
-        val fallbackTitle: String
+        val fallbackTitle: String,
+        val explicitTitle: String? = null,
+        val parentDeckId: String? = null,
+        val isFromBatchOrFolder: Boolean = false
     ) : ImportResult()
     data class Error(val message: String, val isAccessRestricted: Boolean = false) : ImportResult()
 }
@@ -235,8 +238,9 @@ class QuizletImporter(
         fallbackTitle: String
     ): QuizletFolderResult {
         return try {
-            val root = json.parseToJsonElement(payloadJson).jsonObject
-            val rawTitle = root["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            val root = json.parseToJsonElement(payloadJson).asJsonObjectOrNull()
+                ?: return QuizletFolderResult.Error("Failed to parse Quizlet folder: unexpected payload format.")
+            val rawTitle = root["title"].asStringOrNull()?.trim()
                 ?.removeSuffix("Folder | Quizlet")
                 ?.removeSuffix("| Quizlet")
                 ?.trim()
@@ -244,17 +248,17 @@ class QuizletImporter(
             val folderTitle = rawTitle ?: fallbackTitle
 
             val sets = linkedMapOf<String, QuizletFolderSetPreview>()
-            val domSets = root["folderSets"] as? JsonArray
+            val domSets = root["folderSets"].asJsonArrayOrNull()
             domSets?.forEach { elem ->
-                val obj = elem as? JsonObject ?: return@forEach
-                val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val setId = obj["setId"]?.jsonPrimitive?.contentOrNull?.trim()
+                val obj = elem.asJsonObjectOrNull() ?: return@forEach
+                val url = obj["url"].asStringOrNull()?.trim().orEmpty()
+                val setId = obj["setId"].asStringOrNull()?.trim()
                     ?: extractSetId(url)
                     ?: return@forEach
-                val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()
+                val title = obj["title"].asStringOrNull()?.trim()
                     ?.takeIf { it.isNotBlank() }
                     ?: extractFallbackTitle(url)
-                val count = obj["cardCount"]?.jsonPrimitive?.intOrNull
+                val count = obj["cardCount"].asIntOrNull()
                 if (!sets.containsKey(setId)) {
                     sets[setId] = QuizletFolderSetPreview(
                         url = if (url.startsWith("http")) url else "https://quizlet.com/$setId/",
@@ -266,7 +270,7 @@ class QuizletImporter(
             }
 
             if (sets.isEmpty()) {
-                val nextData = root["nextData"]?.jsonPrimitive?.contentOrNull
+                val nextData = root["nextData"].asStringOrNull()
                 if (!nextData.isNullOrBlank()) {
                     collectFolderSetsFromAnyJson(nextData, sets)
                 }
@@ -279,7 +283,7 @@ class QuizletImporter(
                     sets = sets.values.toList()
                 )
             } else {
-                val errorMsg = root["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val errorMsg = root["error"].asStringOrNull()?.takeIf { it.isNotBlank() }
                 QuizletFolderResult.Error(
                     errorMsg ?: "No study sets found in this folder yet. If Quizlet shows a security check or login prompt, complete it in the browser view and tap Extract again.",
                     isAccessRestricted = true
@@ -306,12 +310,12 @@ class QuizletImporter(
     ) {
         when (element) {
             is JsonObject -> {
-                val idVal = element["id"]?.jsonPrimitive?.contentOrNull
-                val webUrl = element["webUrl"]?.jsonPrimitive?.contentOrNull
-                    ?: element["_webUrl"]?.jsonPrimitive?.contentOrNull
-                    ?: element["url"]?.jsonPrimitive?.contentOrNull
-                val title = element["title"]?.jsonPrimitive?.contentOrNull?.trim()
-                val numTerms = element["numTerms"]?.jsonPrimitive?.intOrNull
+                val idVal = element["id"].asStringOrNull()
+                val webUrl = element["webUrl"].asStringOrNull()
+                    ?: element["_webUrl"].asStringOrNull()
+                    ?: element["url"].asStringOrNull()
+                val title = element["title"].asStringOrNull()?.trim()
+                val numTerms = element["numTerms"].asIntOrNull()
                 if (idVal != null && idVal.all { it.isDigit() } && !title.isNullOrBlank()) {
                     val candidateUrl = when {
                         !webUrl.isNullOrBlank() && webUrl.startsWith("http") -> webUrl
@@ -400,6 +404,7 @@ class QuizletImporter(
             incompleteSideCount > 0 ||
             (expectedCount != null && currentMergedCount < expectedCount!!)
 
+        var htmlIncompleteCount = 0
         // 2. Try direct HTML fetch whenever API returned nothing or appears incomplete
         if (needsSupplement) {
             try {
@@ -418,6 +423,7 @@ class QuizletImporter(
                     sourceBatches.add(SourceCardBatch("html", htmlFetch.htmlCards))
                 }
                 if (htmlFetch.incompleteHtmlCount > 0) {
+                    htmlIncompleteCount += htmlFetch.incompleteHtmlCount
                     diagnostics.add("${htmlFetch.incompleteHtmlCount} HTML card(s) were missing a front or back side.")
                 }
                 if (htmlFetch.fatalNotFound && sourceBatches.isEmpty()) {
@@ -433,6 +439,8 @@ class QuizletImporter(
         val countAfterHtml = reconcileSourceBatches(sourceBatches).size
         val stillNeedsSupplement = countAfterHtml == 0 ||
             apiIncomplete ||
+            incompleteSideCount > 0 ||
+            htmlIncompleteCount > 0 ||
             (expectedCount != null && countAfterHtml < expectedCount!!)
 
         // 3. Try Quizlet embed endpoint (often lighter markup) if still empty or incomplete
@@ -454,6 +462,7 @@ class QuizletImporter(
                     sourceBatches.add(SourceCardBatch("embed_html", embedFetch.htmlCards))
                 }
                 if (embedFetch.incompleteHtmlCount > 0) {
+                    htmlIncompleteCount += embedFetch.incompleteHtmlCount
                     diagnostics.add("${embedFetch.incompleteHtmlCount} embed card(s) were missing a front or back side.")
                 }
             } catch (_: Exception) {
@@ -469,7 +478,8 @@ class QuizletImporter(
                 fallbackTitle = fallbackTitle
             )
             val missingFromExpected = expectedCount != null && merged.size < expectedCount!!
-            val hasUnrecoveredIncomplete = incompleteSideCount > 0 && (expectedCount == null || merged.size < expectedCount!!)
+            val hasUnrecoveredIncomplete = (incompleteSideCount > 0 || htmlIncompleteCount > 0) &&
+                (expectedCount == null || merged.size < expectedCount!!)
             val isIncomplete = missingFromExpected ||
                 (apiIncomplete && (expectedCount == null || merged.size < expectedCount!!)) ||
                 hasUnrecoveredIncomplete
@@ -866,6 +876,11 @@ class QuizletImporter(
     private fun extractHtmlTermPairs(html: String, source: String): List<ImportedCardPair> =
         extractHtmlTermPairsDetailed(html, source).pairs
 
+    private data class HtmlSideSelection(
+        val textHtml: String?,
+        val imageSearchHtml: String?
+    )
+
     private fun extractHtmlTermPairsDetailed(html: String, source: String): HtmlExtractResult {
         val pairs = mutableListOf<ImportedCardPair>()
         var incompleteCount = 0
@@ -879,15 +894,13 @@ class QuizletImporter(
             .ifEmpty { extractBalancedElementsByAttribute(html, "data-testid", "set-page-term") }
 
         for (container in termContainers) {
-            val sidePair = extractSidesFromHtmlContainer(container.innerHtml)
-            val rawWord = sidePair.first
-            val rawDef = sidePair.second
-            if (rawWord == null && rawDef == null) continue
+            val (frontSide, backSide) = extractSidesFromHtmlContainer(container.innerHtml)
+            if (frontSide == null && backSide == null) continue
 
-            val frontImgUrl = rawWord?.let { extractFirstImageSrc(it) }
-            val backImgUrl = rawDef?.let { extractFirstImageSrc(it) }
-            val qRaw = rawWord?.let { cleanHtmlText(it) }.orEmpty()
-            val aRaw = rawDef?.let { cleanHtmlText(it) }.orEmpty()
+            val frontImgUrl = frontSide?.imageSearchHtml?.let { extractFirstImageSrc(it) }
+            val backImgUrl = backSide?.imageSearchHtml?.let { extractFirstImageSrc(it) }
+            val qRaw = frontSide?.textHtml?.let { cleanHtmlText(it) }.orEmpty()
+            val aRaw = backSide?.textHtml?.let { cleanHtmlText(it) }.orEmpty()
             val q = qRaw.ifBlank { if (frontImgUrl != null) "[Image]" else "" }
             val a = aRaw.ifBlank { if (backImgUrl != null) "[Image]" else "" }
 
@@ -912,67 +925,297 @@ class QuizletImporter(
             }
         }
 
-        // Strategy 2: Balanced side-element pairing fallback (only when counts match cleanly)
+        // Strategy 2: Balanced side-element pairing fallback.
+        // Never silently drops mismatched counts and never arbitrarily shifts unrelated fronts/backs.
         if (pairs.isEmpty()) {
             val words = extractBalancedElementsByExactClass(html, "SetPageTerm-wordText")
             val defs = extractBalancedElementsByExactClass(html, "SetPageTerm-definitionText")
-            if (words.isNotEmpty() && words.size == defs.size) {
-                var fallbackIncomplete = 0
-                for (i in words.indices) {
-                    val rawWord = words[i].innerHtml
-                    val rawDef = defs[i].innerHtml
-                    val frontImgUrl = extractFirstImageSrc(rawWord)
-                    val backImgUrl = extractFirstImageSrc(rawDef)
-                    val qRaw = cleanHtmlText(rawWord)
-                    val aRaw = cleanHtmlText(rawDef)
-                    val q = qRaw.ifBlank { if (frontImgUrl != null) "[Image]" else "" }
-                    val a = aRaw.ifBlank { if (backImgUrl != null) "[Image]" else "" }
-                    if (q.isNotBlank() && a.isNotBlank()) {
-                        val unsupported = if (qRaw.isBlank() || aRaw.isBlank()) "Image-only or non-text media side preserved." else null
-                        pairs.add(
-                            ImportedCardPair(
-                                front = q,
-                                back = a,
-                                imageUrl = backImgUrl ?: frontImgUrl,
-                                source = source,
-                                unsupportedMediaNote = unsupported,
-                                frontImageUrl = frontImgUrl,
-                                backImageUrl = backImgUrl
+            if (words.isNotEmpty() || defs.isNotEmpty()) {
+                if (words.size == defs.size) {
+                    var fallbackIncomplete = 0
+                    for (i in words.indices) {
+                        val rawWord = words[i].innerHtml
+                        val rawDef = defs[i].innerHtml
+                        val frontImgUrl = extractFirstImageSrc(rawWord)
+                        val backImgUrl = extractFirstImageSrc(rawDef)
+                        val qRaw = cleanHtmlText(rawWord)
+                        val aRaw = cleanHtmlText(rawDef)
+                        val q = qRaw.ifBlank { if (frontImgUrl != null) "[Image]" else "" }
+                        val a = aRaw.ifBlank { if (backImgUrl != null) "[Image]" else "" }
+                        if (q.isNotBlank() && a.isNotBlank()) {
+                            val termId = termIdRegex.find(words[i].openTag)?.groupValues?.getOrNull(1)
+                                ?: termIdRegex.find(defs[i].openTag)?.groupValues?.getOrNull(1)
+                            val unsupported = if (qRaw.isBlank() || aRaw.isBlank()) "Image-only or non-text media side preserved." else null
+                            pairs.add(
+                                ImportedCardPair(
+                                    front = q,
+                                    back = a,
+                                    imageUrl = backImgUrl ?: frontImgUrl,
+                                    source = source,
+                                    sourceItemId = termId,
+                                    unsupportedMediaNote = unsupported,
+                                    frontImageUrl = frontImgUrl,
+                                    backImageUrl = backImgUrl
+                                )
                             )
-                        )
+                        } else {
+                            fallbackIncomplete++
+                        }
+                    }
+                    incompleteCount = maxOf(incompleteCount, fallbackIncomplete)
+                } else {
+                    // Mismatched counts: attempt reliable pairing ONLY by explicit data-term-id
+                    val wordsById = linkedMapOf<String, BalancedHtmlElement>()
+                    val defsById = linkedMapOf<String, BalancedHtmlElement>()
+                    var unmatchedWithoutId = 0
+                    for (w in words) {
+                        val tid = termIdRegex.find(w.openTag)?.groupValues?.getOrNull(1)
+                            ?: termIdRegex.find(w.innerHtml)?.groupValues?.getOrNull(1)
+                        if (tid != null && !wordsById.containsKey(tid)) wordsById[tid] = w else unmatchedWithoutId++
+                    }
+                    for (d in defs) {
+                        val tid = termIdRegex.find(d.openTag)?.groupValues?.getOrNull(1)
+                            ?: termIdRegex.find(d.innerHtml)?.groupValues?.getOrNull(1)
+                        if (tid != null && !defsById.containsKey(tid)) defsById[tid] = d else unmatchedWithoutId++
+                    }
+                    if (wordsById.isNotEmpty() || defsById.isNotEmpty()) {
+                        val allIds = LinkedHashSet<String>().apply {
+                            addAll(wordsById.keys)
+                            addAll(defsById.keys)
+                        }
+                        var mismatchedIncomplete = unmatchedWithoutId
+                        for (tid in allIds) {
+                            val w = wordsById[tid]
+                            val d = defsById[tid]
+                            if (w == null || d == null) {
+                                mismatchedIncomplete++
+                                continue
+                            }
+                            val frontImgUrl = extractFirstImageSrc(w.innerHtml)
+                            val backImgUrl = extractFirstImageSrc(d.innerHtml)
+                            val qRaw = cleanHtmlText(w.innerHtml)
+                            val aRaw = cleanHtmlText(d.innerHtml)
+                            val q = qRaw.ifBlank { if (frontImgUrl != null) "[Image]" else "" }
+                            val a = aRaw.ifBlank { if (backImgUrl != null) "[Image]" else "" }
+                            if (q.isNotBlank() && a.isNotBlank()) {
+                                val unsupported = if (qRaw.isBlank() || aRaw.isBlank()) "Image-only or non-text media side preserved." else null
+                                pairs.add(
+                                    ImportedCardPair(
+                                        front = q,
+                                        back = a,
+                                        imageUrl = backImgUrl ?: frontImgUrl,
+                                        source = source,
+                                        sourceItemId = tid,
+                                        unsupportedMediaNote = unsupported,
+                                        frontImageUrl = frontImgUrl,
+                                        backImageUrl = backImgUrl
+                                    )
+                                )
+                            } else {
+                                mismatchedIncomplete++
+                            }
+                        }
+                        incompleteCount = maxOf(incompleteCount, mismatchedIncomplete.coerceAtLeast(kotlin.math.abs(words.size - defs.size)))
                     } else {
-                        fallbackIncomplete++
+                        // No reliable IDs to pair mismatched elements — report accurately without shifting cards
+                        incompleteCount = maxOf(incompleteCount, maxOf(words.size, defs.size))
                     }
                 }
-                incompleteCount = maxOf(incompleteCount, fallbackIncomplete)
             }
         }
 
         return HtmlExtractResult(pairs = pairs, incompleteCount = incompleteCount)
     }
 
-    private fun extractSidesFromHtmlContainer(containerHtml: String): Pair<String?, String?> {
-        var rawWord = extractBalancedElementContent(containerHtml, "SetPageTerm-wordText")
-        var rawDef = extractBalancedElementContent(containerHtml, "SetPageTerm-definitionText")
-        if (rawWord == null || rawDef == null) {
-            val sides = extractBalancedElementsByAttribute(containerHtml, "data-testid", "set-page-card-side")
-            if (rawWord == null && sides.isNotEmpty()) {
-                rawWord = sides[0].innerHtml
+    private fun extractSidesFromHtmlContainer(containerHtml: String): Pair<HtmlSideSelection?, HtmlSideSelection?> {
+        // Prefer full side containers first so sibling images inside .SetPageTerm-side / .SetPageTerm-sideContent
+        // are always associated with the correct side while staying strictly isolated from the opposite side.
+        val sideContainers = extractBalancedElementsByExactClass(containerHtml, "SetPageTerm-side")
+            .ifEmpty { extractBalancedElementsByAttribute(containerHtml, "data-testid", "set-page-card-side") }
+            .ifEmpty { extractBalancedElementsByExactClass(containerHtml, "SetPageTerm-sideContent") }
+
+        if (sideContainers.isNotEmpty()) {
+            val wordSideIdx = sideContainers.indexOfFirst {
+                extractBalancedElementContent(it.innerHtml, "SetPageTerm-wordText") != null
             }
-            if (rawDef == null && sides.size >= 2) {
-                rawDef = sides[1].innerHtml
+            val defSideIdx = sideContainers.indexOfFirst {
+                extractBalancedElementContent(it.innerHtml, "SetPageTerm-definitionText") != null
+            }
+
+            val frontIdx = when {
+                wordSideIdx >= 0 -> wordSideIdx
+                sideContainers.size >= 2 && defSideIdx == 0 -> 1
+                sideContainers.size == 1 && defSideIdx == 0 -> -1
+                else -> 0
+            }
+            val backIdx = when {
+                defSideIdx >= 0 && defSideIdx != frontIdx -> defSideIdx
+                sideContainers.size >= 2 -> sideContainers.indices.firstOrNull { it != frontIdx } ?: -1
+                else -> -1
+            }
+
+            fun toSelection(sideHtml: String, preferredTextClass: String): HtmlSideSelection {
+                val sideContentHtml = extractBalancedElementContent(sideHtml, "SetPageTerm-sideContent") ?: sideHtml
+                val preferredText = extractBalancedElementContent(sideContentHtml, preferredTextClass)
+                    ?: extractBalancedElementContent(sideHtml, preferredTextClass)
+                val textHtml = preferredText ?: sideContentHtml
+                return HtmlSideSelection(
+                    textHtml = textHtml,
+                    imageSearchHtml = sideContentHtml
+                )
+            }
+
+            val frontSel = if (frontIdx in sideContainers.indices) {
+                toSelection(sideContainers[frontIdx].innerHtml, "SetPageTerm-wordText")
+            } else {
+                null
+            }
+            val backSel = if (backIdx in sideContainers.indices) {
+                toSelection(sideContainers[backIdx].innerHtml, "SetPageTerm-definitionText")
+            } else {
+                null
+            }
+            return frontSel to backSel
+        }
+
+        // Minimal layout fallback when side wrapper elements are absent
+        val rawWord = extractBalancedElementContent(containerHtml, "SetPageTerm-wordText")
+        val rawDef = extractBalancedElementContent(containerHtml, "SetPageTerm-definitionText")
+        val frontSel = rawWord?.let { HtmlSideSelection(textHtml = it, imageSearchHtml = it) }
+        val backSel = rawDef?.let { HtmlSideSelection(textHtml = it, imageSearchHtml = it) }
+        return frontSel to backSel
+    }
+
+    private data class ScannedHtmlTag(
+        val start: Int,
+        val end: Int, // exclusive
+        val isClosing: Boolean,
+        val isSelfClosing: Boolean,
+        val tagName: String,
+        val rawTag: String
+    )
+
+    private fun scanNextHtmlTag(html: String, fromIndex: Int): ScannedHtmlTag? {
+        val len = html.length
+        var i = fromIndex
+        while (i < len) {
+            val lt = html.indexOf('<', i)
+            if (lt < 0 || lt + 1 >= len) return null
+
+            // 1. Skip HTML comments <!-- ... -->
+            if (html.startsWith("<!--", lt)) {
+                val commentEnd = html.indexOf("-->", lt + 4)
+                i = if (commentEnd >= 0) commentEnd + 3 else len
+                continue
+            }
+
+            // 2. Skip doctype / processing instructions / declarations
+            val nextCh = html[lt + 1]
+            if (nextCh == '!' || nextCh == '?') {
+                val gt = findTagEndRespectingQuotes(html, lt + 2)
+                i = if (gt >= 0) gt + 1 else len
+                continue
+            }
+
+            val isClosing = nextCh == '/'
+            val nameStart = if (isClosing) lt + 2 else lt + 1
+            if (nameStart >= len || !html[nameStart].isLetter()) {
+                i = lt + 1
+                continue
+            }
+            var nameEnd = nameStart
+            while (nameEnd < len && (html[nameEnd].isLetterOrDigit() || html[nameEnd] == '-' || html[nameEnd] == ':')) {
+                nameEnd++
+            }
+            val tagName = html.substring(nameStart, nameEnd).lowercase()
+            val gt = findTagEndRespectingQuotes(html, nameEnd)
+            if (gt < 0) return null
+
+            val rawTag = html.substring(lt, gt + 1)
+            // 3. Skip <script>...</script> and <style>...</style> contents so HTML-like strings aren't parsed as DOM
+            if (!isClosing && (tagName == "script" || tagName == "style")) {
+                val closeMatch = Regex("</$tagName\\s*>", RegexOption.IGNORE_CASE).find(html, gt + 1)
+                i = if (closeMatch != null) closeMatch.range.last + 1 else len
+                continue
+            }
+
+            val beforeGt = html.substring(nameEnd, gt).trimEnd()
+            val isSelfClosing = !isClosing && (beforeGt.endsWith("/") || tagName in HTML_VOID_TAGS)
+            return ScannedHtmlTag(
+                start = lt,
+                end = gt + 1,
+                isClosing = isClosing,
+                isSelfClosing = isSelfClosing,
+                tagName = tagName,
+                rawTag = rawTag
+            )
+        }
+        return null
+    }
+
+    private fun findTagEndRespectingQuotes(html: String, fromIndex: Int): Int {
+        var i = fromIndex
+        var quote: Char? = null
+        while (i < html.length) {
+            val ch = html[i]
+            if (quote != null) {
+                if (ch == quote) quote = null
+            } else {
+                if (ch == '"' || ch == '\'') {
+                    quote = ch
+                } else if (ch == '>') {
+                    return i
+                }
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun parseHtmlAttribute(rawTag: String, attrName: String): String? {
+        val len = rawTag.length
+        var i = 0
+        // Skip "<tagName"
+        while (i < len && rawTag[i] != ' ' && rawTag[i] != '\t' && rawTag[i] != '\n' && rawTag[i] != '\r' && rawTag[i] != '>' && rawTag[i] != '/') {
+            i++
+        }
+        while (i < len) {
+            while (i < len && (rawTag[i].isWhitespace() || rawTag[i] == '/')) i++
+            if (i >= len || rawTag[i] == '>') return null
+            val nameStart = i
+            while (i < len && rawTag[i] != '=' && !rawTag[i].isWhitespace() && rawTag[i] != '>' && rawTag[i] != '/') i++
+            val name = rawTag.substring(nameStart, i)
+            while (i < len && rawTag[i].isWhitespace()) i++
+            if (i >= len || rawTag[i] != '=') {
+                continue
+            }
+            i++ // skip '='
+            while (i < len && rawTag[i].isWhitespace()) i++
+            if (i >= len) return null
+            val value = if (rawTag[i] == '"' || rawTag[i] == '\'') {
+                val q = rawTag[i++]
+                val valStart = i
+                while (i < len && rawTag[i] != q) i++
+                val v = rawTag.substring(valStart, i)
+                if (i < len) i++
+                v
+            } else {
+                val valStart = i
+                while (i < len && !rawTag[i].isWhitespace() && rawTag[i] != '>') i++
+                rawTag.substring(valStart, i)
+            }
+            if (name.equals(attrName, ignoreCase = true)) {
+                return value
             }
         }
-        return rawWord to rawDef
+        return null
     }
 
     private fun extractBalancedElementsByExactClass(html: String, classNameToken: String): List<BalancedHtmlElement> {
-        val escaped = Regex.escape(classNameToken)
-        val startRegex = Regex(
-            """<([a-zA-Z0-9]+)\b[^>]*\bclass\s*=\s*(?:"(?:[^"]*\s)?$escaped(?:\s[^"]*)?"|'(?:[^']*\s)?$escaped(?:\s[^']*)?')[^>]*>""",
-            RegexOption.IGNORE_CASE
-        )
-        return extractBalancedElementsFromStartRegex(html, startRegex)
+        return extractBalancedElementsMatching(html) { tag ->
+            val cls = parseHtmlAttribute(tag.rawTag, "class") ?: return@extractBalancedElementsMatching false
+            cls.split(Regex("\\s+")).any { it == classNameToken }
+        }
     }
 
     private fun extractBalancedElementsByAttribute(
@@ -980,55 +1223,65 @@ class QuizletImporter(
         attrName: String,
         attrValue: String
     ): List<BalancedHtmlElement> {
-        val escapedAttr = Regex.escape(attrName)
-        val escapedVal = Regex.escape(attrValue)
-        val startRegex = Regex(
-            """<([a-zA-Z0-9]+)\b[^>]*\b$escapedAttr\s*=\s*(?:"$escapedVal"|'$escapedVal')[^>]*>""",
-            RegexOption.IGNORE_CASE
-        )
-        return extractBalancedElementsFromStartRegex(html, startRegex)
+        return extractBalancedElementsMatching(html) { tag ->
+            val value = parseHtmlAttribute(tag.rawTag, attrName) ?: return@extractBalancedElementsMatching false
+            value.equals(attrValue, ignoreCase = true)
+        }
     }
 
-    private fun extractBalancedElementsFromStartRegex(
+    private fun extractBalancedElementsMatching(
         html: String,
-        startRegex: Regex
+        predicate: (ScannedHtmlTag) -> Boolean
     ): List<BalancedHtmlElement> {
         val results = mutableListOf<BalancedHtmlElement>()
         var searchFrom = 0
         while (searchFrom < html.length) {
-            val startMatch = startRegex.find(html, searchFrom) ?: break
-            val openTag = startMatch.value
-            val tagName = startMatch.groupValues[1].lowercase()
-            if (openTag.endsWith("/>") || tagName in HTML_VOID_TAGS) {
-                searchFrom = startMatch.range.last + 1
+            val tag = scanNextHtmlTag(html, searchFrom) ?: break
+            if (tag.isClosing || !predicate(tag)) {
+                searchFrom = tag.end
                 continue
             }
-            val contentStart = startMatch.range.last + 1
-            val closeRange = findMatchingCloseTagRange(html, tagName, contentStart)
+            if (tag.isSelfClosing) {
+                results.add(BalancedHtmlElement(openTag = tag.rawTag, innerHtml = ""))
+                searchFrom = tag.end
+                continue
+            }
+            val contentStart = tag.end
+            val closeRange = findMatchingCloseTagRange(html, tag.tagName, contentStart)
             if (closeRange != null) {
                 results.add(
                     BalancedHtmlElement(
-                        openTag = openTag,
+                        openTag = tag.rawTag,
                         innerHtml = html.substring(contentStart, closeRange.first)
                     )
                 )
                 searchFrom = closeRange.last + 1
             } else {
-                searchFrom = contentStart
+                // Malformed unclosed element: capture through end of fragment and continue cleanly
+                results.add(
+                    BalancedHtmlElement(
+                        openTag = tag.rawTag,
+                        innerHtml = html.substring(contentStart)
+                    )
+                )
+                break
             }
         }
         return results
     }
 
     private fun findMatchingCloseTagRange(html: String, tagName: String, contentStart: Int): IntRange? {
-        val tagRegex = Regex("""<(/?)$tagName\b[^>]*>""", RegexOption.IGNORE_CASE)
+        val target = tagName.lowercase()
         var depth = 1
-        for (m in tagRegex.findAll(html, contentStart)) {
-            if (m.value.endsWith("/>") || tagName in HTML_VOID_TAGS) continue
-            if (m.groupValues[1] == "/") {
+        var cursor = contentStart
+        while (cursor < html.length) {
+            val tag = scanNextHtmlTag(html, cursor) ?: return null
+            cursor = tag.end
+            if (tag.tagName != target || tag.isSelfClosing) continue
+            if (tag.isClosing) {
                 depth--
                 if (depth == 0) {
-                    return m.range
+                    return tag.start until tag.end
                 }
             } else {
                 depth++
@@ -1043,8 +1296,28 @@ class QuizletImporter(
 
     private fun extractFirstImageSrc(html: String): String? {
         if (!html.contains("<img", ignoreCase = true)) return null
-        val srcMatch = Regex("""<img[^>]*\bsrc=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)
-        return srcMatch?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+        val imgTags = mutableListOf<ScannedHtmlTag>()
+        var cursor = 0
+        while (cursor < html.length) {
+            val tag = scanNextHtmlTag(html, cursor) ?: break
+            cursor = tag.end
+            if (!tag.isClosing && tag.tagName == "img") {
+                imgTags.add(tag)
+            }
+        }
+        // Prefer Quizlet term/card image classes before other images inside the side container
+        val ordered = imgTags.sortedBy { tag ->
+            val cls = parseHtmlAttribute(tag.rawTag, "class").orEmpty()
+            if (cls.contains("SetPageTerm-image", ignoreCase = true) || cls.contains("Image", ignoreCase = true)) 0 else 1
+        }
+        for (tag in ordered) {
+            val src = parseHtmlAttribute(tag.rawTag, "src")?.trim()
+                ?.takeIf { it.startsWith("http", ignoreCase = true) }
+                ?: parseHtmlAttribute(tag.rawTag, "data-src")?.trim()
+                    ?.takeIf { it.startsWith("http", ignoreCase = true) }
+            if (src != null) return src
+        }
+        return null
     }
 
     /**
@@ -1054,8 +1327,9 @@ class QuizletImporter(
      */
     fun parseWebViewPayload(payloadJson: String, sourceUrl: String, fallbackTitle: String): ImportResult {
         return try {
-            val root = json.parseToJsonElement(payloadJson).jsonObject
-            val rawTitle = root["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            val root = json.parseToJsonElement(payloadJson).asJsonObjectOrNull()
+                ?: return ImportResult.Error("Failed to parse Quizlet data: unexpected payload format.")
+            val rawTitle = root["title"].asStringOrNull()?.trim()
                 ?.removeSuffix("Flashcards | Quizlet")
                 ?.removeSuffix("| Quizlet")
                 ?.trim()
@@ -1064,24 +1338,36 @@ class QuizletImporter(
                 ?.takeIf { it.isNotBlank() && !it.contains("Just a moment", ignoreCase = true) && !it.equals("Quizlet", ignoreCase = true) }
             val title = resolveImportTitle(explicitUserTitle = null, extractedTitle = rawTitle, fallbackTitle = fallbackTitle)
 
-            val errorMsg = root["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            val apiError = root["apiError"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            val apiIncomplete = root["apiIncomplete"]?.jsonPrimitive?.booleanOrNull == true
-            var expectedCount = root["expectedCount"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+            val errorMsg = root["error"].asStringOrNull()?.takeIf { it.isNotBlank() }
+            val apiError = root["apiError"].asStringOrNull()?.takeIf { it.isNotBlank() }
+            val apiIncomplete = root["apiIncomplete"].asBooleanOrNull() == true
+            val scrollTimedOut = root["scrollTimedOut"].asBooleanOrNull() == true
+            var expectedCount = root["expectedCount"].asIntOrNull()?.takeIf { it > 0 }
+            val fieldDiagnostics = mutableListOf<String>()
+
+            if (root["expectedCount"] != null && root["expectedCount"] !is JsonNull && expectedCount == null) {
+                fieldDiagnostics.add("Ignored malformed expectedCount field in WebView payload.")
+            }
 
             val batches = mutableListOf<SourceCardBatch>()
 
             // 1. WebAPI items array (check both models and studiableItem arrays)
             val apiStats = CollectionStats()
             val apiCollected = mutableListOf<ImportedCardPair>()
-            root["apiItems"]?.let { collectTermPairs(it, apiCollected, source = "webapi", stats = apiStats) }
+            root["apiItems"]?.let { apiEl ->
+                if (apiEl is JsonArray || apiEl is JsonObject) {
+                    collectTermPairs(apiEl, apiCollected, source = "webapi", stats = apiStats)
+                } else if (apiEl !is JsonNull) {
+                    fieldDiagnostics.add("Ignored malformed apiItems field in WebView payload.")
+                }
+            }
             if (apiCollected.isNotEmpty()) {
                 batches.add(SourceCardBatch("webapi", apiCollected))
             }
 
             // 2. ALWAYS check __NEXT_DATA__ string if present (reconciles partial API results!)
             val nextStats = CollectionStats()
-            val nextData = root["nextData"]?.jsonPrimitive?.contentOrNull
+            val nextData = root["nextData"].asStringOrNull()
             if (!nextData.isNullOrBlank()) {
                 val nextExpected = extractExpectedCountFromJson(nextData)
                 if (nextExpected != null && nextExpected > 0) {
@@ -1095,16 +1381,24 @@ class QuizletImporter(
 
             // 3. ALWAYS check DOM scraped pairs (reconciles missing lazy-loaded/API cards!)
             val domCollected = mutableListOf<ImportedCardPair>()
-            var domIncompleteCount = root["domIncompleteCount"]?.jsonPrimitive?.intOrNull?.coerceAtLeast(0) ?: 0
-            val domPairs = root["domPairs"] as? JsonArray
+            var domIncompleteCount = root["domIncompleteCount"].asIntOrNull()?.coerceAtLeast(0) ?: 0
+            val domIncompleteIds = root["domIncompleteIds"].asJsonArrayOrNull()
+                ?.mapNotNull { it.asStringOrNull()?.trim()?.takeIf { id -> id.isNotEmpty() } }
+                ?.toSet()
+                .orEmpty()
+            val domPairsEl = root["domPairs"]
+            val domPairs = domPairsEl.asJsonArrayOrNull()
+            if (domPairsEl != null && domPairsEl !is JsonNull && domPairs == null) {
+                fieldDiagnostics.add("Ignored malformed domPairs field in WebView payload.")
+            }
             domPairs?.forEach { elem ->
-                val obj = elem as? JsonObject ?: return@forEach
-                val rawFront = obj["front"]?.jsonPrimitive?.contentOrNull?.let { normalizePreservingLayout(it) }.orEmpty()
-                val rawBack = obj["back"]?.jsonPrimitive?.contentOrNull?.let { normalizePreservingLayout(it) }.orEmpty()
-                val frontImgUrl = obj["frontImageUrl"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
-                val backImgUrl = obj["backImageUrl"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
-                val legacyImgUrl = obj["imageUrl"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
-                val itemId = obj["sourceItemId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                val obj = elem.asJsonObjectOrNull() ?: return@forEach
+                val rawFront = obj["front"].asStringOrNull()?.let { normalizePreservingLayout(it) }.orEmpty()
+                val rawBack = obj["back"].asStringOrNull()?.let { normalizePreservingLayout(it) }.orEmpty()
+                val frontImgUrl = obj["frontImageUrl"].asStringOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                val backImgUrl = obj["backImageUrl"].asStringOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                val legacyImgUrl = obj["imageUrl"].asStringOrNull()?.trim()?.takeIf { it.isNotBlank() }
+                val itemId = obj["sourceItemId"].asStringOrNull()?.trim()?.takeIf { it.isNotBlank() }
                 val f = rawFront.ifBlank { if (frontImgUrl != null) "[Image]" else "" }
                 val b = rawBack.ifBlank { if (backImgUrl != null) "[Image]" else "" }
                 if (f.isNotBlank() && b.isNotBlank()) {
@@ -1131,19 +1425,31 @@ class QuizletImporter(
 
             val merged = reconcileSourceBatches(batches)
             if (merged.isNotEmpty()) {
+                val mergedIds = merged.mapNotNull { it.sourceItemId }.toSet()
+                // Resolve transient DOM incomplete warnings when the final merged result contains those card IDs
+                val unresolvedDomIncomplete = if (domIncompleteIds.isNotEmpty()) {
+                    domIncompleteIds.count { it !in mergedIds }
+                } else {
+                    domIncompleteCount
+                }
                 val missingFromExpected = expectedCount != null && merged.size < expectedCount!!
-                val totalIncompleteItems = apiStats.incompleteCount + nextStats.incompleteCount + domIncompleteCount
+                val totalIncompleteItems = apiStats.incompleteCount + nextStats.incompleteCount + unresolvedDomIncomplete
                 val hasUnrecoveredGaps = totalIncompleteItems > 0 && (expectedCount == null || merged.size < expectedCount!!)
                 val isIncomplete = missingFromExpected ||
+                    scrollTimedOut ||
                     (apiIncomplete && (expectedCount == null || merged.size < expectedCount!!)) ||
                     hasUnrecoveredGaps
                 val unsupportedCount = merged.count { !it.unsupportedMediaNote.isNullOrBlank() }
                 val details = buildList {
                     apiError?.let { add(it) }
                     errorMsg?.let { add(it) }
+                    if (scrollTimedOut) {
+                        add("Stopped scrolling before reaching the bottom of the page; some lower cards may be missing.")
+                    }
                     if (totalIncompleteItems > 0) {
                         add("$totalIncompleteItems card(s) were skipped because a front or back side was missing.")
                     }
+                    addAll(fieldDiagnostics)
                 }
                 val warning = buildImportWarning(
                     extractedCount = merged.size,
@@ -1307,23 +1613,40 @@ class QuizletImporter(
             val nonBlankLines = block.lines().map { it.trimEnd() }.filter { it.isNotBlank() }
             val hasHeaders = ANSWER_HEADER_REGEX.containsMatchIn(block) ||
                 QUESTION_HEADER_REGEX.containsMatchIn(block)
-            val tabLineCount = nonBlankLines.count { it.contains('\t') }
-            val colonLineCount = nonBlankLines.count { it.contains(" :: ") }
 
-            val treatAsSingleBlock = when {
-                hasHeaders -> true
-                tabLineCount >= 2 -> false
-                tabLineCount == 1 -> true
-                colonLineCount >= 2 -> false
-                colonLineCount == 1 -> true
-                else -> false
+            if (hasHeaders) {
+                parseManualBlock(block)?.let { pairs.add(it) }
+                continue
             }
+
+            val strongDelimiterIndices = nonBlankLines.indices.filter { idx ->
+                isStrongCardDelimiterLine(nonBlankLines[idx])
+            }
+            val otherLinesLookLikeCards = strongDelimiterIndices.size == 1 && nonBlankLines.indices.any { idx ->
+                idx != strongDelimiterIndices[0] && isStandaloneWeakCardLine(nonBlankLines[idx])
+            }
+
+            val treatAsSingleBlock = strongDelimiterIndices.size == 1 && !otherLinesLookLikeCards
 
             if (treatAsSingleBlock) {
                 parseManualBlock(block)?.let { pairs.add(it) }
             } else {
+                // Group consecutive non-delimiter lines onto the preceding card if it started with a strong delimiter
+                val grouped = mutableListOf<String>()
                 for (line in nonBlankLines) {
-                    parseSingleManualLine(line)?.let { pairs.add(it) }
+                    val startsNewCard = isStrongCardDelimiterLine(line) || isStandaloneWeakCardLine(line)
+                    if (startsNewCard || grouped.isEmpty()) {
+                        grouped.add(line)
+                    } else {
+                        grouped[grouped.lastIndex] = grouped.last() + "\n" + line
+                    }
+                }
+                for (entry in grouped) {
+                    if (entry.contains('\n')) {
+                        parseManualBlock(entry)?.let { pairs.add(it) }
+                    } else {
+                        parseSingleManualLine(entry)?.let { pairs.add(it) }
+                    }
                 }
             }
         }
@@ -1458,30 +1781,104 @@ class QuizletImporter(
         val incompleteItemCount: Int = 0
     )
 
+    private fun isStrongCardDelimiterLine(line: String): Boolean {
+        val tabIdx = line.indexOf('\t')
+        if (tabIdx > 0 && line.substring(0, tabIdx).isNotBlank() && line.substring(tabIdx + 1).isNotBlank()) {
+            val left = line.substring(0, tabIdx).trim()
+            if (!NON_CARD_PREFIX_REGEX.containsMatchIn(left)) return true
+        }
+        val colonIdx = line.indexOf(" :: ")
+        if (colonIdx > 0 && line.substring(0, colonIdx).isNotBlank() && line.substring(colonIdx + 4).isNotBlank()) {
+            val left = line.substring(0, colonIdx).trim()
+            if (!NON_CARD_PREFIX_REGEX.containsMatchIn(left)) return true
+        }
+        return false
+    }
+
+    private fun isStandaloneWeakCardLine(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.isBlank()) return false
+        if (trimmed.startsWith("-") || trimmed.startsWith("*") || trimmed.startsWith("•")) return false
+        if (NON_CARD_PREFIX_REGEX.containsMatchIn(trimmed)) return false
+        if (Regex("""^[A-Ja-j][.):]\s+\S+""").containsMatchIn(trimmed)) return false
+        val dashIdx = trimmed.indexOf(" - ")
+        return dashIdx > 0 &&
+            trimmed.substring(0, dashIdx).isNotBlank() &&
+            trimmed.substring(dashIdx + 3).isNotBlank()
+    }
+
     private fun parseWebApiResponsePage(jsonStr: String, source: String = "webapi"): WebApiPage {
         val cards = mutableListOf<ImportedCardPair>()
         val stats = CollectionStats()
+        val diagnostics = mutableListOf<String>()
         var nextToken: String? = null
         var expectedCount: Int? = null
         var extractedTitle: String? = null
         var parseError: String? = null
         try {
-            val root = json.parseToJsonElement(jsonStr).jsonObject
-            val responses = root["responses"]?.jsonArray
-            val firstResp = responses?.firstOrNull()?.jsonObject
-            nextToken = firstResp?.get("paging")?.jsonObject?.get("token")?.jsonPrimitive?.contentOrNull
-            expectedCount = firstResp?.get("paging")?.jsonObject?.get("total")?.jsonPrimitive?.intOrNull
-                ?.takeIf { it > 0 }
-                ?: extractExpectedCountFromElement(root)
-            extractedTitle = extractSetTitleFromElement(firstResp ?: root)
-            val models = firstResp?.get("models")
-            if (models != null) {
-                collectTermPairs(models, cards, source = source, stats = stats)
-            } else {
+            val root = json.parseToJsonElement(jsonStr).asJsonObjectOrNull()
+                ?: return WebApiPage(
+                    cards = emptyList(),
+                    nextPagingToken = null,
+                    parseError = "Root JSON element is not an object."
+                )
+            val responsesEl = root["responses"]
+            val responses = responsesEl.asJsonArrayOrNull()
+            if (responsesEl != null && responsesEl !is JsonNull && responses == null) {
+                diagnostics.add("Unexpected 'responses' field type in WebAPI response.")
+            }
+
+            if (responses != null && responses.isNotEmpty()) {
+                for (respEl in responses) {
+                    val respObj = respEl.asJsonObjectOrNull()
+                    if (respObj == null) {
+                        if (respEl !is JsonNull) {
+                            diagnostics.add("Skipped malformed entry in WebAPI 'responses' array.")
+                        }
+                        continue
+                    }
+                    val pagingEl = respObj["paging"]
+                    val pagingObj = pagingEl.asJsonObjectOrNull()
+                    if (pagingEl != null && pagingEl !is JsonNull && pagingObj == null) {
+                        diagnostics.add("Ignored malformed 'paging' metadata in WebAPI response.")
+                    }
+                    if (nextToken == null) {
+                        nextToken = pagingObj?.get("token").asStringOrNull()
+                    }
+                    val pagingTotal = pagingObj?.get("total").asIntOrNull()?.takeIf { it > 0 }
+                    if (pagingTotal != null) {
+                        expectedCount = maxOf(expectedCount ?: 0, pagingTotal)
+                    }
+                    if (extractedTitle.isNullOrBlank()) {
+                        extractedTitle = extractSetTitleFromElement(respObj)
+                    }
+                    val models = respObj["models"]
+                    if (models != null && models !is JsonNull) {
+                        collectTermPairs(models, cards, source = source, stats = stats)
+                    } else {
+                        collectTermPairs(respObj, cards, source = source, stats = stats)
+                    }
+                }
+            }
+
+            if (expectedCount == null) {
+                expectedCount = extractExpectedCountFromElement(root)
+            }
+            if (extractedTitle.isNullOrBlank()) {
+                extractedTitle = extractSetTitleFromElement(root)
+            }
+            if (cards.isEmpty()) {
                 collectTermPairs(root, cards, source = source, stats = stats)
             }
+            if (diagnostics.isNotEmpty() && cards.isEmpty()) {
+                parseError = diagnostics.joinToString(" ")
+            }
         } catch (e: Exception) {
-            parseError = e.localizedMessage ?: "Invalid JSON"
+            if (cards.isEmpty()) {
+                parseError = e.localizedMessage ?: "Invalid JSON"
+            } else {
+                diagnostics.add("Partial JSON parse issue: ${e.localizedMessage ?: "Unknown error"}")
+            }
         }
         return WebApiPage(
             cards = cards,
@@ -1502,7 +1899,7 @@ class QuizletImporter(
             when (el) {
                 is JsonObject -> {
                     for (key in listOf("numTerms", "totalCount", "termCount", "studiableItemCount", "expectedCardCount")) {
-                        val v = el[key]?.jsonPrimitive?.intOrNull
+                        val v = el[key].asIntOrNull()
                         if (v != null && v > 0 && (best == null || v > best!!)) {
                             best = v
                         }
@@ -1523,8 +1920,8 @@ class QuizletImporter(
             if (found != null) return
             when (el) {
                 is JsonObject -> {
-                    val sets = el["set"] as? JsonArray
-                    val setTitle = sets?.firstOrNull()?.let { (it as? JsonObject)?.get("title")?.jsonPrimitive?.contentOrNull?.trim() }
+                    val sets = el["set"].asJsonArrayOrNull()
+                    val setTitle = sets?.firstOrNull()?.asJsonObjectOrNull()?.get("title").asStringOrNull()?.trim()
                     if (!setTitle.isNullOrBlank()) {
                         found = setTitle
                         return
@@ -1570,9 +1967,9 @@ class QuizletImporter(
 
     private fun selectFrontAndBackSides(cardSides: JsonArray): Pair<JsonObject?, JsonObject?> {
         val indexed = cardSides.mapIndexedNotNull { idx, elem ->
-            val obj = elem as? JsonObject ?: return@mapIndexedNotNull null
-            val sideId = obj["sideId"]?.jsonPrimitive?.intOrNull
-            val label = obj["label"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+            val obj = elem.asJsonObjectOrNull() ?: return@mapIndexedNotNull null
+            val sideId = obj["sideId"].asIntOrNull()
+            val label = obj["label"].asStringOrNull()?.trim()?.lowercase().orEmpty()
             IndexedCardSide(idx, sideId, label, obj)
         }
         if (indexed.size < 2) return null to null
@@ -1626,7 +2023,7 @@ class QuizletImporter(
                         .takeIf { it.isNotBlank() }
 
                     if (frontText.isNotBlank() && backText.isNotBlank()) {
-                        val itemId = element["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        val itemId = element["id"].asStringOrNull()?.takeIf { it.isNotBlank() }
                         val notes = extractExtraRationale(element)
                         out.add(
                             ImportedCardPair(
@@ -1900,7 +2297,19 @@ class QuizletImporter(
         private val QUESTION_HEADER_REGEX = Regex("""^(?:question|q)\s*:\s*""", RegexOption.IGNORE_CASE)
         private val ANSWER_HEADER_REGEX = Regex("""(?im)^(?:correct\s+answer|answer|ans)\s*:\s*""")
         private val RATIONALE_HEADER_REGEX = Regex("""(?im)^(?:rationale|explanation|explain|notes?)\s*:\s*""")
+        private val NON_CARD_PREFIX_REGEX = Regex("""^(?:rationale|explanation|explain|notes?|example)\s*:""", RegexOption.IGNORE_CASE)
         private val HTML_ENTITY_REGEX = Regex("&(#[xX][0-9a-fA-F]+|#\\d+|[a-zA-Z]+);")
+
+        private fun JsonElement?.asJsonObjectOrNull(): JsonObject? = this as? JsonObject
+        private fun JsonElement?.asJsonArrayOrNull(): JsonArray? = this as? JsonArray
+        private fun JsonElement?.asStringOrNull(): String? =
+            (this as? JsonPrimitive)?.takeUnless { it is JsonNull }?.contentOrNull
+        private fun JsonElement?.asIntOrNull(): Int? =
+            (this as? JsonPrimitive)?.takeUnless { it is JsonNull }?.let {
+                it.intOrNull ?: it.contentOrNull?.trim()?.toIntOrNull()
+            }
+        private fun JsonElement?.asBooleanOrNull(): Boolean? =
+            (this as? JsonPrimitive)?.takeUnless { it is JsonNull }?.booleanOrNull
 
         private val NAMED_HTML_ENTITIES = mapOf(
             "amp" to "&",
@@ -2302,6 +2711,14 @@ class QuizletImporter(
         fun buildWebViewReadinessAndScrollJs(): String {
             return """
                 (async function() {
+                    function getScrollHeight() {
+                        return Math.max(
+                            (document.body && document.body.scrollHeight) || 0,
+                            (document.documentElement && document.documentElement.scrollHeight) || 0,
+                            (document.body && document.body.offsetHeight) || 0,
+                            (document.documentElement && document.documentElement.offsetHeight) || 0
+                        );
+                    }
                     try {
                         var bodyText = (document.body && document.body.innerText) || '';
                         var isChallenge = /cf-browser-verification|Just a moment|challenge-platform|Enable JavaScript and cookies to continue/i.test(bodyText) ||
@@ -2309,11 +2726,16 @@ class QuizletImporter(
                         if (isChallenge) {
                             return JSON.stringify({ ready: false, challenge: true });
                         }
-                        var maxScrollPasses = 16;
+                        var maxScrollPasses = 200;
+                        var maxDurationMs = 25000;
+                        var startedAt = Date.now();
                         var stablePasses = 0;
                         var prevHeight = 0;
                         var prevCount = 0;
+                        var step = Math.max(450, Math.floor((window.innerHeight || 700) * 0.85));
+                        var timedOut = false;
                         for (var p = 0; p < maxScrollPasses; p++) {
+                            if (Date.now() - startedAt > maxDurationMs) { timedOut = true; break; }
                             var buttons = document.querySelectorAll('button');
                             for (var bi = 0; bi < buttons.length; bi++) {
                                 var txt = (buttons[bi].innerText || '').trim().toLowerCase();
@@ -2321,21 +2743,24 @@ class QuizletImporter(
                                     try { buttons[bi].click(); } catch (_err) {}
                                 }
                             }
-                            window.scrollTo(0, document.body.scrollHeight || 0);
-                            await new Promise(function(r) { setTimeout(r, 350); });
-                            var h = document.body.scrollHeight || 0;
+                            var maxScrollY = Math.max(0, getScrollHeight() - (window.innerHeight || 0));
+                            var nextY = Math.min(maxScrollY, (window.scrollY || 0) + step);
+                            try { window.scrollTo({ top: nextY, behavior: 'auto' }); } catch (_s) { window.scrollTo(0, nextY); }
+                            await new Promise(function(r) { setTimeout(r, 260); });
+                            var h = getScrollHeight();
                             var c = document.querySelectorAll('.SetPageTerm, [data-testid="set-page-term"], .SetPageTerm-wordText').length;
-                            if (h === prevHeight && c === prevCount && p >= 2) {
+                            var atBottom = nextY >= Math.max(0, h - (window.innerHeight || 0)) - 4;
+                            if (atBottom && h === prevHeight && c === prevCount && p >= 2) {
                                 stablePasses++;
-                                if (stablePasses >= 2) break;
+                                if (stablePasses >= 3) break;
                             } else {
                                 stablePasses = 0;
                             }
                             prevHeight = h;
                             prevCount = c;
                         }
-                        window.scrollTo(0, 0);
-                        return JSON.stringify({ ready: true, challenge: false, renderedCount: prevCount });
+                        try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_s2) { window.scrollTo(0, 0); }
+                        return JSON.stringify({ ready: true, challenge: false, renderedCount: prevCount, scrollTimedOut: timedOut });
                     } catch (e) {
                         return JSON.stringify({ ready: true, challenge: false, error: String(e) });
                     }
@@ -2349,6 +2774,14 @@ class QuizletImporter(
             return """
                 (async function() {
                     function delay(ms) { return new Promise(function(r) { setTimeout(r, ms); }); }
+                    function getScrollHeight() {
+                        return Math.max(
+                            (document.body && document.body.scrollHeight) || 0,
+                            (document.documentElement && document.documentElement.scrollHeight) || 0,
+                            (document.body && document.body.offsetHeight) || 0,
+                            (document.documentElement && document.documentElement.offsetHeight) || 0
+                        );
+                    }
                     function extractNodeText(node) {
                         if (!node) return '';
                         try {
@@ -2357,14 +2790,58 @@ class QuizletImporter(
                         } catch (_e) { return ''; }
                     }
                     function extractImg(node) {
-                        if (!node) return '';
-                        var img = node.querySelector && node.querySelector('img');
-                        var src = img && (img.getAttribute('src') || img.src || '');
-                        return /^https?:\/\//i.test(src) ? src : '';
+                        if (!node || !node.querySelectorAll) return '';
+                        var imgs = node.querySelectorAll('img');
+                        var fallback = '';
+                        for (var i = 0; i < imgs.length; i++) {
+                            var img = imgs[i];
+                            var src = img.getAttribute('src') || img.getAttribute('data-src') || img.src || '';
+                            if (!/^https?:\/\//i.test(src)) continue;
+                            var cls = img.getAttribute('class') || '';
+                            if (/SetPageTerm-image|Image/i.test(cls)) return src;
+                            if (!fallback) fallback = src;
+                        }
+                        return fallback;
                     }
-                    function recordPair(store, seenIds, seenKeys, cf, cb, fImg, bImg, cId) {
+                    function resolveCardSides(container) {
+                        var sides = container.querySelectorAll('.SetPageTerm-side');
+                        if (!sides || sides.length === 0) sides = container.querySelectorAll('[data-testid="set-page-card-side"]');
+                        if (!sides || sides.length === 0) sides = container.querySelectorAll('.SetPageTerm-sideContent');
+                        var frontSide = null;
+                        var backSide = null;
+                        if (sides && sides.length > 0) {
+                            var wordIdx = -1;
+                            var defIdx = -1;
+                            for (var si = 0; si < sides.length; si++) {
+                                if (wordIdx < 0 && sides[si].querySelector('.SetPageTerm-wordText')) wordIdx = si;
+                                if (defIdx < 0 && sides[si].querySelector('.SetPageTerm-definitionText')) defIdx = si;
+                            }
+                            var fIdx = wordIdx >= 0 ? wordIdx : (sides.length >= 2 && defIdx === 0 ? 1 : (sides.length === 1 && defIdx === 0 ? -1 : 0));
+                            var bIdx = (defIdx >= 0 && defIdx !== fIdx) ? defIdx : -1;
+                            if (bIdx < 0 && sides.length >= 2) {
+                                for (var bi = 0; bi < sides.length; bi++) {
+                                    if (bi !== fIdx) { bIdx = bi; break; }
+                                }
+                            }
+                            if (fIdx >= 0) frontSide = sides[fIdx];
+                            if (bIdx >= 0) backSide = sides[bIdx];
+                        }
+                        var fScope = frontSide ? (frontSide.querySelector('.SetPageTerm-sideContent') || frontSide) : null;
+                        var bScope = backSide ? (backSide.querySelector('.SetPageTerm-sideContent') || backSide) : null;
+                        var wEl = fScope ? (fScope.querySelector('.SetPageTerm-wordText') || fScope) : container.querySelector('.SetPageTerm-wordText');
+                        var dEl = bScope ? (bScope.querySelector('.SetPageTerm-definitionText') || bScope) : container.querySelector('.SetPageTerm-definitionText');
+                        return {
+                            cf: extractNodeText(wEl),
+                            cb: extractNodeText(dEl),
+                            fImg: extractImg(fScope || wEl),
+                            bImg: extractImg(bScope || dEl)
+                        };
+                    }
+                    function recordPair(store, seenIds, seenKeys, unresolvedMap, cf, cb, fImg, bImg, cId) {
+                        var incompleteKey = cId || ('text:' + (cf || fImg || cb || bImg));
                         if ((cf || fImg) && (cb || bImg)) {
                             var normKey = (cf + '\u0000' + cb + '\u0000' + fImg + '\u0000' + bImg).trim();
+                            if (unresolvedMap && unresolvedMap[incompleteKey]) delete unresolvedMap[incompleteKey];
                             if (cId && seenIds[cId]) return false;
                             if (!cId && seenKeys[normKey]) return false;
                             if (cId) seenIds[cId] = true; else seenKeys[normKey] = true;
@@ -2378,31 +2855,23 @@ class QuizletImporter(
                             });
                             return true;
                         }
+                        if (Boolean(cf || fImg) !== Boolean(cb || bImg) && unresolvedMap) {
+                            if (!(cId && seenIds[cId])) unresolvedMap[incompleteKey] = cId || '';
+                        }
                         return false;
                     }
-                    function snapshotDom(store, seenIds, seenKeys) {
-                        var incomplete = 0;
+                    function snapshotDom(store, seenIds, seenKeys, unresolvedMap) {
                         var containers = document.querySelectorAll('.SetPageTerm, [data-testid="set-page-term"]');
                         for (var c = 0; c < containers.length; c++) {
                             var container = containers[c];
-                            var wEl = container.querySelector('.SetPageTerm-wordText') ||
-                                container.querySelector('[data-testid="set-page-card-side"]');
-                            var dEl = container.querySelector('.SetPageTerm-definitionText');
-                            if (!dEl) {
-                                var allSides = container.querySelectorAll('[data-testid="set-page-card-side"]');
-                                if (allSides.length >= 2) dEl = allSides[1];
-                            }
-                            var cf = extractNodeText(wEl);
-                            var cb = extractNodeText(dEl);
-                            var fImg = extractImg(wEl);
-                            var bImg = extractImg(dEl);
+                            var s = resolveCardSides(container);
                             var cId = container.getAttribute('data-term-id') || container.getAttribute('id') || '';
-                            if (!recordPair(store, seenIds, seenKeys, cf, cb, fImg, bImg, cId)) {
-                                if (Boolean(cf || fImg) !== Boolean(cb || bImg)) incomplete++;
-                            }
+                            recordPair(store, seenIds, seenKeys, unresolvedMap, s.cf, s.cb, s.fImg, s.bImg, cId);
                         }
-                        return incomplete;
                     }
+                    var docEl = document.documentElement;
+                    var prevDocScrollBehavior = docEl ? docEl.style.scrollBehavior : '';
+                    var prevBodyScrollBehavior = document.body ? document.body.style.scrollBehavior : '';
                     try {
                         var bodyText = (document.body && document.body.innerText) || '';
                         var isChallenge = /cf-browser-verification|Just a moment|challenge-platform|Enable JavaScript and cookies to continue/i.test(bodyText) ||
@@ -2425,17 +2894,30 @@ class QuizletImporter(
                                 await delay(250);
                             }
                         }
-                        // Incrementally scroll through virtualized/lazy-loaded lists and snapshot pairs on each step
+                        // Neutralize smooth scrolling during automated extraction so snapshots occur after movement settles
+                        if (docEl) docEl.style.scrollBehavior = 'auto';
+                        if (document.body) document.body.style.scrollBehavior = 'auto';
+
                         window.__rushCollectedDomPairs = [];
+                        window.__rushUnresolvedIncomplete = {};
+                        window.__rushScrollTimedOut = false;
                         var seenIds = {};
                         var seenKeys = {};
-                        window.__rushDomIncompleteCount = snapshotDom(window.__rushCollectedDomPairs, seenIds, seenKeys);
-                        var step = Math.max(500, Math.floor((window.innerHeight || 700) * 0.8));
-                        var maxScrollPasses = 24;
+                        snapshotDom(window.__rushCollectedDomPairs, seenIds, seenKeys, window.__rushUnresolvedIncomplete);
+
+                        var step = Math.max(450, Math.floor((window.innerHeight || 700) * 0.85));
+                        var maxScrollPasses = 200;
+                        var maxDurationMs = 25000;
+                        var startedAt = Date.now();
                         var stablePasses = 0;
-                        var prevHeight = 0;
+                        var prevHeight = getScrollHeight();
                         var prevCount = window.__rushCollectedDomPairs.length;
+
                         for (var p = 0; p < maxScrollPasses; p++) {
+                            if (Date.now() - startedAt > maxDurationMs) {
+                                window.__rushScrollTimedOut = true;
+                                break;
+                            }
                             var buttons = document.querySelectorAll('button');
                             for (var bi = 0; bi < buttons.length; bi++) {
                                 var txt = (buttons[bi].innerText || '').trim().toLowerCase();
@@ -2443,26 +2925,49 @@ class QuizletImporter(
                                     try { buttons[bi].click(); } catch (_err) {}
                                 }
                             }
-                            var maxScrollY = Math.max(0, (document.body.scrollHeight || 0) - (window.innerHeight || 0));
-                            var nextY = Math.min(maxScrollY, (window.scrollY || 0) + step);
-                            window.scrollTo(0, nextY);
-                            await delay(280);
-                            var passIncomplete = snapshotDom(window.__rushCollectedDomPairs, seenIds, seenKeys);
-                            window.__rushDomIncompleteCount = Math.max(window.__rushDomIncompleteCount || 0, passIncomplete);
-                            var h = document.body.scrollHeight || 0;
-                            var c = window.__rushCollectedDomPairs.length;
-                            var atBottom = nextY >= maxScrollY;
-                            if (atBottom && h === prevHeight && c === prevCount && p >= 2) {
+                            var curHeight = getScrollHeight();
+                            var maxScrollY = Math.max(0, curHeight - (window.innerHeight || 0));
+                            var curY = window.scrollY || 0;
+                            var nextY = Math.min(maxScrollY, curY + step);
+                            try { window.scrollTo({ top: nextY, behavior: 'auto' }); } catch (_s) { window.scrollTo(0, nextY); }
+                            await delay(220);
+
+                            // Wait briefly if lazy-loaded cards or images expand page height right after scrolling
+                            snapshotDom(window.__rushCollectedDomPairs, seenIds, seenKeys, window.__rushUnresolvedIncomplete);
+                            var afterHeight = getScrollHeight();
+                            var afterCount = window.__rushCollectedDomPairs.length;
+                            if (afterHeight > curHeight || afterCount > prevCount) {
+                                for (var sp = 0; sp < 2; sp++) {
+                                    await delay(180);
+                                    snapshotDom(window.__rushCollectedDomPairs, seenIds, seenKeys, window.__rushUnresolvedIncomplete);
+                                    var hCheck = getScrollHeight();
+                                    var cCheck = window.__rushCollectedDomPairs.length;
+                                    if (hCheck === afterHeight && cCheck === afterCount) break;
+                                    afterHeight = hCheck;
+                                    afterCount = cCheck;
+                                }
+                            }
+
+                            var finalMaxY = Math.max(0, afterHeight - (window.innerHeight || 0));
+                            var atBottom = nextY >= finalMaxY - 4 && (window.scrollY || 0) >= finalMaxY - 8;
+                            if (atBottom && afterHeight === prevHeight && afterCount === prevCount && p >= 2) {
                                 stablePasses++;
-                                if (stablePasses >= 2) break;
+                                if (stablePasses >= 3) break;
                             } else {
                                 stablePasses = 0;
                             }
-                            prevHeight = h;
-                            prevCount = c;
+                            prevHeight = afterHeight;
+                            prevCount = afterCount;
+                            if (p === maxScrollPasses - 1 && !atBottom) {
+                                window.__rushScrollTimedOut = true;
+                            }
                         }
-                        window.scrollTo(0, 0);
-                    } catch (_prepErr) {}
+                        try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_s2) { window.scrollTo(0, 0); }
+                    } catch (_prepErr) {
+                    } finally {
+                        if (docEl) docEl.style.scrollBehavior = prevDocScrollBehavior;
+                        if (document.body) document.body.style.scrollBehavior = prevBodyScrollBehavior;
+                    }
                     $extractJs
                 })();
             """.trimIndent()
@@ -2481,13 +2986,62 @@ class QuizletImporter(
                         }
                     }
                     function extractImg(node) {
-                        if (!node) return '';
-                        var img = node.querySelector && node.querySelector('img');
-                        var src = img && (img.getAttribute('src') || img.src || '');
-                        return /^https?:\/\//i.test(src) ? src : '';
+                        if (!node || !node.querySelectorAll) return '';
+                        var imgs = node.querySelectorAll('img');
+                        var fallback = '';
+                        for (var i = 0; i < imgs.length; i++) {
+                            var img = imgs[i];
+                            var src = img.getAttribute('src') || img.getAttribute('data-src') || img.src || '';
+                            if (!/^https?:\/\//i.test(src)) continue;
+                            var cls = img.getAttribute('class') || '';
+                            if (/SetPageTerm-image|Image/i.test(cls)) return src;
+                            if (!fallback) fallback = src;
+                        }
+                        return fallback;
                     }
-                    function addDomPair(out, seenIds, seenKeys, cf, cb, fImg, bImg, cId) {
-                        if (!((cf || fImg) && (cb || bImg))) return false;
+                    function resolveCardSides(container) {
+                        var sides = container.querySelectorAll('.SetPageTerm-side');
+                        if (!sides || sides.length === 0) sides = container.querySelectorAll('[data-testid="set-page-card-side"]');
+                        if (!sides || sides.length === 0) sides = container.querySelectorAll('.SetPageTerm-sideContent');
+                        var frontSide = null;
+                        var backSide = null;
+                        if (sides && sides.length > 0) {
+                            var wordIdx = -1;
+                            var defIdx = -1;
+                            for (var si = 0; si < sides.length; si++) {
+                                if (wordIdx < 0 && sides[si].querySelector('.SetPageTerm-wordText')) wordIdx = si;
+                                if (defIdx < 0 && sides[si].querySelector('.SetPageTerm-definitionText')) defIdx = si;
+                            }
+                            var fIdx = wordIdx >= 0 ? wordIdx : (sides.length >= 2 && defIdx === 0 ? 1 : (sides.length === 1 && defIdx === 0 ? -1 : 0));
+                            var bIdx = (defIdx >= 0 && defIdx !== fIdx) ? defIdx : -1;
+                            if (bIdx < 0 && sides.length >= 2) {
+                                for (var bi = 0; bi < sides.length; bi++) {
+                                    if (bi !== fIdx) { bIdx = bi; break; }
+                                }
+                            }
+                            if (fIdx >= 0) frontSide = sides[fIdx];
+                            if (bIdx >= 0) backSide = sides[bIdx];
+                        }
+                        var fScope = frontSide ? (frontSide.querySelector('.SetPageTerm-sideContent') || frontSide) : null;
+                        var bScope = backSide ? (backSide.querySelector('.SetPageTerm-sideContent') || backSide) : null;
+                        var wEl = fScope ? (fScope.querySelector('.SetPageTerm-wordText') || fScope) : container.querySelector('.SetPageTerm-wordText');
+                        var dEl = bScope ? (bScope.querySelector('.SetPageTerm-definitionText') || bScope) : container.querySelector('.SetPageTerm-definitionText');
+                        return {
+                            cf: extractNodeText(wEl),
+                            cb: extractNodeText(dEl),
+                            fImg: extractImg(fScope || wEl),
+                            bImg: extractImg(bScope || dEl)
+                        };
+                    }
+                    function addDomPair(out, seenIds, seenKeys, unresolvedMap, cf, cb, fImg, bImg, cId) {
+                        var incompleteKey = cId || ('text:' + (cf || fImg || cb || bImg));
+                        if (!((cf || fImg) && (cb || bImg))) {
+                            if (Boolean(cf || fImg) !== Boolean(cb || bImg) && unresolvedMap) {
+                                if (!(cId && seenIds[cId])) unresolvedMap[incompleteKey] = cId || '';
+                            }
+                            return false;
+                        }
+                        if (unresolvedMap && unresolvedMap[incompleteKey]) delete unresolvedMap[incompleteKey];
                         if (cId && seenIds[cId]) return false;
                         var key = (cf + '\u0000' + cb + '\u0000' + fImg + '\u0000' + bImg).trim();
                         if (!cId && seenKeys[key]) return false;
@@ -2584,12 +3138,12 @@ class QuizletImporter(
                         var nextEl = document.getElementById('__NEXT_DATA__');
                         var nextData = nextEl ? nextEl.textContent : '';
 
-                        // ALWAYS collect DOM pairs (merging incremental scroll snapshots in order,
-                        // keeping frontImageUrl & backImageUrl strictly independent!)
+                        // Merge incremental scroll snapshots in order, resolving transient incomplete entries
                         var domPairs = [];
                         var seenIds = {};
                         var seenKeys = {};
-                        var domIncompleteCount = window.__rushDomIncompleteCount || 0;
+                        var unresolvedMap = window.__rushUnresolvedIncomplete || {};
+                        var scrollTimedOut = Boolean(window.__rushScrollTimedOut);
                         var prevCollected = window.__rushCollectedDomPairs || [];
                         for (var pc = 0; pc < prevCollected.length; pc++) {
                             var pItem = prevCollected[pc];
@@ -2597,6 +3151,7 @@ class QuizletImporter(
                                 domPairs,
                                 seenIds,
                                 seenKeys,
+                                unresolvedMap,
                                 pItem.front || '',
                                 pItem.back || '',
                                 pItem.frontImageUrl || '',
@@ -2605,30 +3160,17 @@ class QuizletImporter(
                             );
                         }
                         window.__rushCollectedDomPairs = null;
-                        window.__rushDomIncompleteCount = 0;
+                        window.__rushUnresolvedIncomplete = null;
+                        window.__rushScrollTimedOut = false;
 
                         var containers = document.querySelectorAll('.SetPageTerm, [data-testid="set-page-term"]');
                         if (containers && containers.length > 0) {
-                            var finalIncomplete = 0;
                             for (var c = 0; c < containers.length; c++) {
                                 var container = containers[c];
-                                var wEl = container.querySelector('.SetPageTerm-wordText') ||
-                                    container.querySelector('[data-testid="set-page-card-side"]');
-                                var dEl = container.querySelector('.SetPageTerm-definitionText');
-                                if (!dEl) {
-                                    var allSides = container.querySelectorAll('[data-testid="set-page-card-side"]');
-                                    if (allSides.length >= 2) dEl = allSides[1];
-                                }
-                                var cf = extractNodeText(wEl);
-                                var cb = extractNodeText(dEl);
-                                var fImg = extractImg(wEl);
-                                var bImg = extractImg(dEl);
+                                var s = resolveCardSides(container);
                                 var cId = container.getAttribute('data-term-id') || container.getAttribute('id') || '';
-                                if (!addDomPair(domPairs, seenIds, seenKeys, cf, cb, fImg, bImg, cId)) {
-                                    if (Boolean(cf || fImg) !== Boolean(cb || bImg)) finalIncomplete++;
-                                }
+                                addDomPair(domPairs, seenIds, seenKeys, unresolvedMap, s.cf, s.cb, s.fImg, s.bImg, cId);
                             }
-                            domIncompleteCount = Math.max(domIncompleteCount, finalIncomplete);
                         }
                         if (domPairs.length === 0) {
                             var words = document.querySelectorAll('.SetPageTerm-wordText');
@@ -2639,9 +3181,12 @@ class QuizletImporter(
                                     var b = extractNodeText(defs[j]);
                                     var wfImg = extractImg(words[j]);
                                     var dbImg = extractImg(defs[j]);
-                                    if (!addDomPair(domPairs, seenIds, seenKeys, f, b, wfImg, dbImg, '')) {
-                                        if (Boolean(f || wfImg) !== Boolean(b || dbImg)) domIncompleteCount++;
-                                    }
+                                    addDomPair(domPairs, seenIds, seenKeys, unresolvedMap, f, b, wfImg, dbImg, '');
+                                }
+                            } else if (words.length !== defs.length) {
+                                var mismatchDiff = Math.abs(words.length - defs.length);
+                                for (var mm = 0; mm < mismatchDiff; mm++) {
+                                    unresolvedMap['mismatch:' + mm] = '';
                                 }
                             }
                         }
@@ -2652,17 +3197,29 @@ class QuizletImporter(
                                 var sb = extractNodeText(sides[k + 1]);
                                 var sfImg = extractImg(sides[k]);
                                 var sbImg = extractImg(sides[k + 1]);
-                                if (!addDomPair(domPairs, seenIds, seenKeys, sf, sb, sfImg, sbImg, '')) {
-                                    if (Boolean(sf || sfImg) !== Boolean(sb || sbImg)) domIncompleteCount++;
-                                }
+                                addDomPair(domPairs, seenIds, seenKeys, unresolvedMap, sf, sb, sfImg, sbImg, '');
                             }
                         }
+
+                        var domIncompleteIds = [];
+                        var domIncompleteCount = 0;
+                        var unresolvedKeys = Object.keys(unresolvedMap);
+                        for (var uk = 0; uk < unresolvedKeys.length; uk++) {
+                            var kName = unresolvedKeys[uk];
+                            var uId = unresolvedMap[kName];
+                            if (uId && seenIds[uId]) continue;
+                            domIncompleteCount++;
+                            if (uId) domIncompleteIds.push(uId);
+                        }
+
                         window.RushQuizletBridge.onExtracted(JSON.stringify({
                             title: title,
                             apiItems: apiItems,
                             nextData: nextData,
                             domPairs: domPairs,
                             domIncompleteCount: domIncompleteCount,
+                            domIncompleteIds: domIncompleteIds,
+                            scrollTimedOut: scrollTimedOut,
                             expectedCount: expectedCount,
                             apiIncomplete: apiIncomplete,
                             apiError: apiError
@@ -2674,6 +3231,8 @@ class QuizletImporter(
                             nextData: '',
                             domPairs: [],
                             domIncompleteCount: 0,
+                            domIncompleteIds: [],
+                            scrollTimedOut: false,
                             apiIncomplete: true,
                             error: String(e)
                         }));
@@ -2682,4 +3241,41 @@ class QuizletImporter(
             """.trimIndent()
         }
     }
+}
+
+object QuizletWebViewSessionPolicy {
+    fun createBlockedLinkRequest(
+        url: String,
+        setId: String,
+        title: String?,
+        fallbackTitle: String,
+        parentDeckId: String?
+    ): ImportResult.RequiresWebView = ImportResult.RequiresWebView(
+        url = url,
+        setId = setId,
+        fallbackTitle = fallbackTitle,
+        explicitTitle = title?.trim()?.takeIf { it.isNotBlank() },
+        parentDeckId = parentDeckId?.takeIf { it.isNotBlank() },
+        isFromBatchOrFolder = true
+    )
+
+    fun resolveTitle(
+        request: ImportResult.RequiresWebView,
+        singleLinkCustomTitle: String?,
+        extractedTitle: String?
+    ): String {
+        val explicit = if (request.isFromBatchOrFolder) {
+            request.explicitTitle
+        } else {
+            singleLinkCustomTitle?.trim()?.takeIf { it.isNotBlank() } ?: request.explicitTitle
+        }
+        return QuizletImporter.resolveImportTitle(
+            explicitUserTitle = explicit,
+            extractedTitle = extractedTitle,
+            fallbackTitle = request.fallbackTitle
+        )
+    }
+
+    fun resolveParentDeckId(request: ImportResult.RequiresWebView): String? =
+        request.parentDeckId?.takeIf { it.isNotBlank() }
 }
