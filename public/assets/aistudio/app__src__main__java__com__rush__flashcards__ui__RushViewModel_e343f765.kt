@@ -3370,11 +3370,15 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         choiceLabel: String,
         autoEvaluation: CramEvaluation? = null
     ) {
+        val currentSnapshot = _activeMcqCramSession.value
+        if (currentSnapshot.session?.id != sessionId) return
+        if (currentSnapshot.questionStatesByCardId[cardId]?.isRationaleRevealed == true) return
         val now = System.currentTimeMillis()
         val normalizedLabel = choiceLabel.trim().takeIf { it.isNotEmpty() }
         _activeMcqCramSession.update { state ->
             val currentSession = state.session ?: return@update state
             if (currentSession.id != sessionId) return@update state
+            if (state.questionStatesByCardId[cardId]?.isRationaleRevealed == true) return@update state
             val existingList = state.questionStatesByCardId.values.toList()
             val (updatedSession, updatedList) = CramSessionEngine.applyChoiceSelection(
                 session = currentSession,

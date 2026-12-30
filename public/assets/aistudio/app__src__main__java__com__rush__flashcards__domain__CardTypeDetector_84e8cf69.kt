@@ -944,7 +944,7 @@ object McqAdaptiveEngine {
         AnswerProvenance.MANUALLY_VERIFIED -> "Manually Verified Key"
         AnswerProvenance.IMPORTED_KEY -> "Imported Answer Key"
         AnswerProvenance.STUDENT_EVIDENCE -> "Student-Reported Evidence"
-        AnswerProvenance.CONFLICTING -> "Conflicting Evidence"
+        AnswerProvenance.CONFLICTING -> ""
         AnswerProvenance.UNRESOLVED -> "Unresolved"
     }
 

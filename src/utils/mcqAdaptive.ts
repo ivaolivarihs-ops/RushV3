@@ -302,11 +302,22 @@ export function formatProvenanceLabel(status: AnswerProvenance): string {
     case 'STUDENT_EVIDENCE':
       return 'Student-Reported Evidence';
     case 'CONFLICTING':
-      return 'Conflicting Evidence';
+      // Do not display auto-generated "Conflicting Evidence" labels in the rationale header.
+      return '';
     case 'UNRESOLVED':
     default:
       return 'Unresolved';
   }
+}
+
+export function applyMcqChoiceTap(
+  current: string[],
+  tappedLabel: string,
+  isMultiSelect: boolean,
+  isRevealed: boolean,
+): string[] {
+  if (isRevealed) return current;
+  return toggleSelectedChoice(current, tappedLabel, isMultiSelect);
 }
 
 export function parseCardTypeMetadataSafe(rawJson: string | null | undefined): CardTypeMetadata {

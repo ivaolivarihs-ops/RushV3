@@ -20,10 +20,10 @@ import {
 } from '../utils/recallScheduler';
 import {
   applyCardRevertToQueue,
+  applyMcqChoiceTap,
   formatProvenanceLabel,
   recordStudentJudgmentInMetadata,
   resolveAnswerIndicatorState,
-  toggleSelectedChoice,
 } from '../utils/mcqAdaptive';
 import { parseClozeSegments, resolveEffectiveCardType, resolveMcqMetadata } from '../utils/noteCodec';
 import { AdaptiveFitText } from './AdaptiveFitText';
@@ -639,11 +639,14 @@ export function ReviewerView({
                     type="button"
                     data-testid={`mcq-choice-${ch.label}`}
                     data-selected={chosen ? 'true' : 'false'}
+                    data-locked={revealed ? 'true' : 'false'}
                     aria-pressed={chosen}
+                    disabled={revealed}
                     onClick={() => {
-                      setSelectedChoices((prev) => toggleSelectedChoice(prev, ch.label, mcq.isMultiSelect));
+                      if (revealed) return;
+                      setSelectedChoices((prev) => applyMcqChoiceTap(prev, ch.label, mcq.isMultiSelect, revealed));
                     }}
-                    className={`w-full text-left p-4 rounded-2xl border flex items-start gap-3 transition-[border-color,box-shadow,background-color] duration-150 ${
+                    className={`w-full text-left p-4 rounded-2xl border flex items-start gap-3 transition-[border-color,box-shadow,background-color] duration-150 disabled:cursor-default ${
                       chosen ? 'rush-mcq-choice-selected' : 'rush-mcq-choice'
                     }`}
                   >
@@ -684,17 +687,23 @@ export function ReviewerView({
                   >
                     Answer &amp; Rationale
                   </span>
-                  <span
-                    data-testid="mcq-provenance-label"
-                    className="text-[11px] font-medium px-2 py-0.5 rounded-md border"
-                    style={{
-                      borderColor: 'var(--rush-border)',
-                      color: 'var(--rush-on-muted)',
-                      backgroundColor: 'var(--rush-surface-2)',
-                    }}
-                  >
-                    {formatProvenanceLabel(mcq.answerStatus)}
-                  </span>
+                  {(() => {
+                    const provenanceLabel = formatProvenanceLabel(mcq.answerStatus);
+                    if (!provenanceLabel) return null;
+                    return (
+                      <span
+                        data-testid="mcq-provenance-label"
+                        className="text-[11px] font-medium px-2 py-0.5 rounded-md border"
+                        style={{
+                          borderColor: 'var(--rush-border)',
+                          color: 'var(--rush-on-muted)',
+                          backgroundColor: 'var(--rush-surface-2)',
+                        }}
+                      >
+                        {provenanceLabel}
+                      </span>
+                    );
+                  })()}
                 </div>
 
                 {answerText ? (
@@ -741,7 +750,7 @@ export function ReviewerView({
                             activeCardJudgment === 'WRONG' ? 'inset 0 0 0 1px var(--rush-on-surface)' : 'none',
                         }}
                       >
-                        {activeCardJudgment === 'WRONG' ? 'Marked Wrong' : 'Wrong'}
+                        Wrong
                       </button>
                       <button
                         type="button"
@@ -757,7 +766,7 @@ export function ReviewerView({
                             activeCardJudgment === 'RIGHT' ? 'inset 0 0 0 1px var(--rush-on-surface)' : 'none',
                         }}
                       >
-                        {activeCardJudgment === 'RIGHT' ? 'Marked Right' : 'Right'}
+                        Right
                       </button>
                     </div>
                   </div>

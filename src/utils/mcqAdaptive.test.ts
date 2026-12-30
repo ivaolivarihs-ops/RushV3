@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { CardEntity, ReviewHistoryEntity } from '../types/rush';
 import {
   applyCardRevertToQueue,
+  applyMcqChoiceTap,
   applyReversibleReviewRollback,
   computeChoiceFingerprint,
   decodeSelectedLabels,
@@ -452,5 +453,28 @@ test('MCQ choice selection transfer and card-level answer indicator remain indep
   assert.equal(resolveAnswerIndicatorState(true, null), 'REVEALED_UNRATED');
   assert.equal(resolveAnswerIndicatorState(true, 'RIGHT'), 'RIGHT');
   assert.equal(resolveAnswerIndicatorState(true, 'WRONG'), 'WRONG');
+});
+
+test('applyMcqChoiceTap locks single-select and SATA selections once revealed', () => {
+  // Unlocked: single-select transfers, SATA toggles multiple choices
+  const singleBefore = applyMcqChoiceTap(['A'], 'C', false, false);
+  assert.deepEqual(singleBefore, ['C']);
+  const sataBefore = applyMcqChoiceTap(['A'], 'B', true, false);
+  assert.deepEqual(sataBefore, ['A', 'B']);
+
+  // Locked after Show Answer: taps cannot alter or clear selections
+  assert.deepEqual(applyMcqChoiceTap(singleBefore, 'A', false, true), ['C']);
+  assert.deepEqual(applyMcqChoiceTap(singleBefore, 'C', false, true), ['C']);
+  assert.deepEqual(applyMcqChoiceTap(sataBefore, 'B', true, true), ['A', 'B']);
+  assert.deepEqual(applyMcqChoiceTap(sataBefore, 'D', true, true), ['A', 'B']);
+  assert.deepEqual(applyMcqChoiceTap([], 'A', false, true), []);
+});
+
+test('formatProvenanceLabel suppresses Conflicting Evidence without altering status or clinical labels', () => {
+  assert.equal(formatProvenanceLabel('CONFLICTING'), '');
+  assert.equal(formatProvenanceLabel('MANUALLY_VERIFIED'), 'Manually Verified Key');
+  assert.equal(formatProvenanceLabel('IMPORTED_KEY'), 'Imported Answer Key');
+  assert.equal(formatProvenanceLabel('STUDENT_EVIDENCE'), 'Student-Reported Evidence');
+  assert.equal(formatProvenanceLabel('UNRESOLVED'), 'Unresolved');
 });
 

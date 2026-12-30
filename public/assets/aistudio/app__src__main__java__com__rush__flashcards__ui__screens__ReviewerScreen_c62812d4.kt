@@ -728,7 +728,8 @@ fun ReviewerScreen(
                                     .fillMaxWidth()
                                     .mcqChoiceSelectionGlow(isSelected, tokens.isDark)
                                     .clip(choiceShape)
-                                    .clickable {
+                                    .clickable(enabled = !showAnswer) {
+                                        if (showAnswer) return@clickable
                                         val nextList = McqAdaptiveEngine.toggleSelectedChoice(
                                             selectedLabels,
                                             normalizedChoiceLabel,
@@ -806,11 +807,14 @@ fun ReviewerScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
-                                            Text(
-                                                text = McqAdaptiveEngine.formatProvenanceLabel(provenanceStatus),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            val provenanceLabel = McqAdaptiveEngine.formatProvenanceLabel(provenanceStatus)
+                                            if (provenanceLabel.isNotBlank()) {
+                                                Text(
+                                                    text = provenanceLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                         if (answerText.isNotBlank()) {
                                             FormattedCardText(
@@ -1490,7 +1494,8 @@ private fun PersistentMcqCramReviewer(
                                     .fillMaxWidth()
                                     .mcqChoiceSelectionGlow(isSelected, tokens.isDark)
                                     .clip(choiceShape)
-                                    .clickable {
+                                    .clickable(enabled = !isRationaleRevealed) {
+                                        if (isRationaleRevealed) return@clickable
                                         val nextEncoded = CramSessionEngine.toggleSelectedChoiceLabel(
                                             selectedChoiceLabel,
                                             normalizedChoiceLabel,
@@ -1561,20 +1566,19 @@ private fun PersistentMcqCramReviewer(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Text(
-                                                text = when (currentEvaluation) {
-                                                    CramEvaluation.RIGHT -> "Answer & Rationale • Marked Right"
-                                                    CramEvaluation.WRONG -> "Answer & Rationale • Marked Wrong"
-                                                    null -> "Answer & Rationale"
-                                                },
+                                                text = "Answer & Rationale",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
-                                            Text(
-                                                text = McqAdaptiveEngine.formatProvenanceLabel(provenanceStatus),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            val provenanceLabel = McqAdaptiveEngine.formatProvenanceLabel(provenanceStatus)
+                                            if (provenanceLabel.isNotBlank()) {
+                                                Text(
+                                                    text = provenanceLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                         if (answerText.isNotBlank()) {
                                             FormattedCardText(

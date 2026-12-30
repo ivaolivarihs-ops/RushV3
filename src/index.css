@@ -258,7 +258,7 @@
   box-shadow: none;
 }
 
-.rush-mcq-choice:hover {
+.rush-mcq-choice:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--rush-on-surface) 30%, var(--rush-border));
 }
 
