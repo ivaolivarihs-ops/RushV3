@@ -894,8 +894,8 @@ export default function App() {
             createdHistoryEntryId: null,
             replacedHistoryEntryId: null,
             previousSelectedChoices: [...ctx.selectedChoices],
-            previousJudgment: null,
-            previousCramEvaluation: null,
+            previousJudgment: ctx.previousJudgment,
+            previousCramEvaluation: ctx.previousJudgment,
             previousCramDifficulty: preCard.cramDifficulty,
             recordedAt: now,
             synced: false,
@@ -1058,11 +1058,12 @@ export default function App() {
   };
 
   const handleRevertLastReview = useCallback(
-    (activeScopeDeckIds?: Set<string>) => {
+    (activeScopeDeckIds?: Set<string>, activeMode?: 'RECALL' | 'CRAM') => {
       let targetIdx = -1;
       for (let i = reviewTxStack.length - 1; i >= 0; i--) {
         const candidate = reviewTxStack[i];
         if (candidate.revertedAt != null) continue;
+        if (activeMode && candidate.mode !== activeMode) continue;
         if (!activeScopeDeckIds || activeScopeDeckIds.has(candidate.deckId)) {
           targetIdx = i;
           break;
@@ -1282,7 +1283,7 @@ export default function App() {
       const activeScheduling = sanitizeRecallSchedulingSettings(collection.settings.schedulingSettings);
       const dailyCounts = computeTodayScheduledStudyCounts(collection.reviewHistory, scopeIds);
       const canRevertInScope = reviewTxStack.some(
-        (tx) => tx.revertedAt == null && scopeIds.has(tx.deckId),
+        (tx) => tx.revertedAt == null && scopeIds.has(tx.deckId) && tx.mode === route.mode,
       );
       return (
         <ReviewerView
@@ -1300,7 +1301,7 @@ export default function App() {
           onRecordMcqJudgment={handleRecordMcqJudgment}
           canRevertLastReview={canRevertInScope}
           revertRestoreToken={revertRestoreToken}
-          onRevertLastReview={() => handleRevertLastReview(scopeIds)}
+          onRevertLastReview={() => handleRevertLastReview(scopeIds, route.mode)}
           onTagCramDifficulty={handleTagCram}
           onExit={() => setRoute({ name: 'deck', deckId: deck.id })}
         />

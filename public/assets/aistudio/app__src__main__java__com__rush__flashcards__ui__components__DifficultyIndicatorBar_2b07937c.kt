@@ -36,19 +36,51 @@ object CramColors {
     }
 }
 
+enum class AnswerIndicatorState {
+    UNREVEALED,
+    REVEALED_UNRATED,
+    RIGHT,
+    WRONG
+}
+
+fun resolveAnswerIndicatorState(
+    isRevealed: Boolean,
+    isRight: Boolean = false,
+    isWrong: Boolean = false
+): AnswerIndicatorState = when {
+    !isRevealed -> AnswerIndicatorState.UNREVEALED
+    isRight -> AnswerIndicatorState.RIGHT
+    isWrong -> AnswerIndicatorState.WRONG
+    else -> AnswerIndicatorState.REVEALED_UNRATED
+}
+
 /**
- * Minimal color-only difficulty indicator for RECALL & CRAM flashcards.
- * Displays WHITE when unclassified and the exact CRAM difficulty color when classified,
- * with zero text labels.
+ * Minimal color-only indicator for RECALL & CRAM flashcards.
+ * When [overrideState] is supplied, reflects card answer state:
+ * - UNREVEALED / RIGHT -> green
+ * - REVEALED_UNRATED -> white
+ * - WRONG -> red
+ * Otherwise falls back to [difficulty] coloring for non-reviewer callers.
  */
 @Composable
 fun RecallColorIndicatorBox(
     difficulty: CramDifficulty,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    overrideState: AnswerIndicatorState? = null
 ) {
-    val targetColor = CramColors.colorFor(difficulty)
+    val targetColor = when (overrideState) {
+        AnswerIndicatorState.UNREVEALED, AnswerIndicatorState.RIGHT -> CramColors.Easy
+        AnswerIndicatorState.REVEALED_UNRATED -> Color.White
+        AnswerIndicatorState.WRONG -> CramColors.Difficult
+        null -> CramColors.colorFor(difficulty)
+    }
     val animatedColor by animateColorAsState(targetValue = targetColor, label = "difficultyColor")
-    val borderColor = if (difficulty == CramDifficulty.NONE) {
+    val isWhiteState = if (overrideState != null) {
+        overrideState == AnswerIndicatorState.REVEALED_UNRATED
+    } else {
+        difficulty == CramDifficulty.NONE
+    }
+    val borderColor = if (isWhiteState) {
         MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
     } else {
         targetColor.copy(alpha = 0.85f)

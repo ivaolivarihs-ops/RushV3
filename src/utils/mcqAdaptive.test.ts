@@ -12,6 +12,7 @@ import {
   parseCardTypeMetadataSafe,
   reconcileChoicesAndEvidence,
   recordStudentJudgmentInMetadata,
+  resolveAnswerIndicatorState,
   resolveAnswerProvenance,
   resolveEffectiveMultiSelect,
   toggleSelectedChoice,
@@ -338,4 +339,14 @@ test('full reversible review transaction restores FSRS, adaptive metadata, histo
   const tombstoned = syncedRoll.reviewHistory.find((h) => h.id === 'log-new');
   assert.ok(tombstoned);
   assert.equal(tombstoned!.deletedAt, 5000);
+});
+
+test('resolveAnswerIndicatorState maps unrevealed/revealed/right/wrong accurately', () => {
+  assert.equal(resolveAnswerIndicatorState(false, null), 'UNREVEALED');
+  assert.equal(resolveAnswerIndicatorState(false, 'RIGHT'), 'UNREVEALED');
+  assert.equal(resolveAnswerIndicatorState(false, 'WRONG'), 'UNREVEALED');
+  assert.equal(resolveAnswerIndicatorState(true, null), 'REVEALED_UNRATED');
+  assert.equal(resolveAnswerIndicatorState(true, undefined), 'REVEALED_UNRATED');
+  assert.equal(resolveAnswerIndicatorState(true, 'RIGHT'), 'RIGHT');
+  assert.equal(resolveAnswerIndicatorState(true, 'WRONG'), 'WRONG');
 });

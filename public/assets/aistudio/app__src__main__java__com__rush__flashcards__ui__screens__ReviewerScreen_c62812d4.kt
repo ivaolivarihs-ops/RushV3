@@ -62,6 +62,7 @@ import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
 import com.rush.flashcards.ui.components.RecallColorIndicatorBox
+import com.rush.flashcards.ui.components.resolveAnswerIndicatorState
 import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushIcons
 import com.rush.flashcards.ui.components.RushModernCard
@@ -612,7 +613,11 @@ fun ReviewerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    RecallColorIndicatorBox(difficulty = card.cramDifficulty, modifier = Modifier.weight(1f))
+                    RecallColorIndicatorBox(
+                        difficulty = card.cramDifficulty,
+                        overrideState = resolveAnswerIndicatorState(isRevealed = showAnswer),
+                        modifier = Modifier.weight(1f)
+                    )
                     if (isMcqCard) {
                         AssistChip(
                             onClick = {},
@@ -834,47 +839,6 @@ fun ReviewerScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                }
-
-                                // Student-controlled Right / Wrong self-judgment (silent offline evidence; never auto-colors choices)
-                                val recordStudentJudgment: (CramEvaluation) -> Unit = { eval ->
-                                    val preSnap = currentPromptState.preJudgmentCardSnapshot ?: card
-                                    promptStates[currentPromptKey] = currentPromptState.copy(
-                                        studentJudgment = eval,
-                                        preJudgmentCardSnapshot = preSnap
-                                    )
-                                    if (onRecordMcqEvidence != null) {
-                                        coroutineScope.launch {
-                                            val updatedCard = onRecordMcqEvidence(
-                                                preSnap,
-                                                mcqMetadata,
-                                                selectedLabels,
-                                                eval == CramEvaluation.RIGHT,
-                                                isMultiSelect
-                                            )
-                                            val nextQueue = activeQueue.toMutableList()
-                                            if (index in nextQueue.indices && nextQueue[index].card.id == updatedCard.id) {
-                                                nextQueue[index] = nextQueue[index].copy(card = updatedCard)
-                                                activeQueue = nextQueue
-                                            }
-                                        }
-                                    }
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = if (selectedLabels.isNotEmpty()) {
-                                            "How did you do? (Selected: ${selectedLabels.joinToString(", ")})"
-                                        } else {
-                                            "How did you do? (No choice selected — evidence won't be recorded)"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    ManualEvaluationButtonRow(
-                                        currentEvaluation = currentPromptState.studentJudgment,
-                                        onSelectWrong = { recordStudentJudgment(CramEvaluation.WRONG) },
-                                        onSelectRight = { recordStudentJudgment(CramEvaluation.RIGHT) }
-                                    )
                                 }
                             }
                         }
@@ -1430,7 +1394,15 @@ private fun PersistentMcqCramReviewer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    RecallColorIndicatorBox(difficulty = card.cramDifficulty, modifier = Modifier.weight(1f))
+                    RecallColorIndicatorBox(
+                        difficulty = card.cramDifficulty,
+                        overrideState = resolveAnswerIndicatorState(
+                            isRevealed = isRationaleRevealed,
+                            isRight = currentEvaluation == CramEvaluation.RIGHT,
+                            isWrong = currentEvaluation == CramEvaluation.WRONG
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
                     AssistChip(
                         onClick = {},
                         leadingIcon = {

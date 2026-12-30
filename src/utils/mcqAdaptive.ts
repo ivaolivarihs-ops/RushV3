@@ -9,6 +9,25 @@ import type {
   ReviewHistoryEntity,
 } from '../types/rush';
 
+export type AnswerIndicatorState = 'UNREVEALED' | 'REVEALED_UNRATED' | 'RIGHT' | 'WRONG';
+
+/**
+ * Resolves the card answer indicator state:
+ * - Before reveal: UNREVEALED (green)
+ * - After reveal, unrated: REVEALED_UNRATED (white)
+ * - Rated Right: RIGHT (green)
+ * - Rated Wrong: WRONG (red)
+ */
+export function resolveAnswerIndicatorState(
+  isRevealed: boolean,
+  judgment: 'RIGHT' | 'WRONG' | null | undefined,
+): AnswerIndicatorState {
+  if (!isRevealed) return 'UNREVEALED';
+  if (judgment === 'RIGHT') return 'RIGHT';
+  if (judgment === 'WRONG') return 'WRONG';
+  return 'REVEALED_UNRATED';
+}
+
 export const MCQ_LABELS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'] as const;
 
 /**

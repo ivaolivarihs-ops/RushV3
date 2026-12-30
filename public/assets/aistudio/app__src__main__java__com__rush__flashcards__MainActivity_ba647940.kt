@@ -151,6 +151,7 @@ fun RushAppShell(vm: RushViewModel) {
     val undoToast by vm.undoToast.collectAsState()
     val canUndo by vm.canUndo.collectAsState()
     val canRedo by vm.canRedo.collectAsState()
+    val canRevertReview by vm.canRevertReview.collectAsState()
     val hasDeletedCategories by vm.hasDeletedCategories.collectAsState()
     val driveStatus by vm.driveBackupStatus.collectAsState()
     val appUpdateState by vm.appUpdateState.collectAsState()
@@ -1254,7 +1255,7 @@ fun RushAppShell(vm: RushViewModel) {
                                 vm.recordOrReplaceReview(c, r, s, prev, preSnap, sel, judg, cIdx)
                             },
                             onRecordMcqEvidence = vm::recordMcqAdaptiveEvidence,
-                            canRevertLastReview = canUndo,
+                            canRevertLastReview = canRevertReview,
                             onRevertLastReview = vm::revertLastReview,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onRegisterPreviousActionWithOwner = { owner, canPrev, action ->
@@ -1330,7 +1331,7 @@ fun RushAppShell(vm: RushViewModel) {
                                 vm.recordOrReplaceReview(c, r, s, prev, preSnap, sel, judg, cIdx)
                             },
                             onRecordMcqEvidence = vm::recordMcqAdaptiveEvidence,
-                            canRevertLastReview = canUndo,
+                            canRevertLastReview = canRevertReview,
                             onRevertLastReview = vm::revertLastReview,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onRegisterPreviousActionWithOwner = { owner, canPrev, action ->
@@ -1444,7 +1445,7 @@ fun RushAppShell(vm: RushViewModel) {
                                     reviewerGoPreviousAction = null
                                 }
                             },
-                            canRevertLastReview = canUndo,
+                            canRevertLastReview = canRevertReview,
                             onRevertLastReview = vm::revertLastReview,
                             onFinish = { navController.popBackStack() }
                         )

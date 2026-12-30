@@ -21,6 +21,7 @@ import {
 import {
   formatProvenanceLabel,
   recordStudentJudgmentInMetadata,
+  resolveAnswerIndicatorState,
   toggleSelectedChoice,
 } from '../utils/mcqAdaptive';
 import { parseClozeSegments, resolveEffectiveCardType, resolveMcqMetadata } from '../utils/noteCodec';
@@ -162,7 +163,9 @@ export function ReviewerView({
   const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [selectedChoices, setSelectedChoices] = useState<string[]>([]);
-  const [studentJudgment, setStudentJudgment] = useState<'RIGHT' | 'WRONG' | null>(null);
+  const [cramEvaluationsByCardId, setCramEvaluationsByCardId] = useState<
+    Record<string, 'RIGHT' | 'WRONG' | null>
+  >({});
   const [pendingEvidenceTxId, setPendingEvidenceTxId] = useState<string | null>(null);
   const [preJudgmentSnapshot, setPreJudgmentSnapshot] = useState<CardEntity | null>(null);
   const [completed, setCompleted] = useState(0);
@@ -175,7 +178,7 @@ export function ReviewerView({
     setIndex(0);
     setRevealed(false);
     setSelectedChoices([]);
-    setStudentJudgment(null);
+    setCramEvaluationsByCardId({});
     setPendingEvidenceTxId(null);
     setPreJudgmentSnapshot(null);
     setCompleted(0);
@@ -207,7 +210,10 @@ export function ReviewerView({
     setIndex(Math.max(0, revertRestoreToken.cardIndex));
     setCompleted(Math.max(0, revertRestoreToken.completedCount));
     setSelectedChoices([...revertRestoreToken.selectedChoices]);
-    setStudentJudgment(revertRestoreToken.judgment);
+    setCramEvaluationsByCardId((prev) => ({
+      ...prev,
+      [revertRestoreToken.cardId]: revertRestoreToken.judgment,
+    }));
     setPendingEvidenceTxId(null);
     setPreJudgmentSnapshot(null);
     setRevealed(true);
@@ -331,22 +337,35 @@ export function ReviewerView({
   const resetCardInteractionState = () => {
     setRevealed(false);
     setSelectedChoices([]);
-    setStudentJudgment(null);
     setPendingEvidenceTxId(null);
     setPreJudgmentSnapshot(null);
   };
+
+  const activeCardJudgment: 'RIGHT' | 'WRONG' | null =
+    mode === 'CRAM' && card ? (cramEvaluationsByCardId[card.id] ?? null) : null;
+
+  const cramRightCount = useMemo(
+    () =>
+      Object.values(cramEvaluationsByCardId).reduce((acc, v) => acc + (v === 'RIGHT' ? 1 : 0), 0),
+    [cramEvaluationsByCardId],
+  );
+  const cramWrongCount = useMemo(
+    () =>
+      Object.values(cramEvaluationsByCardId).reduce((acc, v) => acc + (v === 'WRONG' ? 1 : 0), 0),
+    [cramEvaluationsByCardId],
+  );
 
   const handleMcqJudgmentClick = (
     activeCard: CardEntity,
     mcqMeta: NonNullable<ReturnType<typeof resolveMcqMetadata>>,
     judgment: 'RIGHT' | 'WRONG',
   ) => {
-    const baseSnapshot = preJudgmentSnapshot ?? { ...activeCard };
-    if (!preJudgmentSnapshot) {
-      setPreJudgmentSnapshot(baseSnapshot);
-    }
+    if (mode !== 'CRAM') return;
+    const prevJudgment = cramEvaluationsByCardId[activeCard.id] ?? null;
+    // Capture the immediate pre-action card snapshot so Revert restores one step at a time per card.
+    const immediateSnapshot = { ...activeCard };
     const nextMetadataJson = recordStudentJudgmentInMetadata(
-      baseSnapshot,
+      immediateSnapshot,
       mcqMeta.question,
       mcqMeta.choices,
       selectedChoices,
@@ -354,8 +373,7 @@ export function ReviewerView({
       mcqMeta.isMultiSelect,
       Date.now(),
     );
-    const prevJudgment = studentJudgment;
-    setStudentJudgment(judgment);
+    setCramEvaluationsByCardId((prev) => ({ ...prev, [activeCard.id]: judgment }));
 
     if (onRecordMcqJudgment) {
       const txId = onRecordMcqJudgment(activeCard.id, judgment, {
@@ -363,10 +381,10 @@ export function ReviewerView({
         completedCount: completed,
         selectedChoices: [...selectedChoices],
         isMultiSelect: mcqMeta.isMultiSelect,
-        preJudgmentCardSnapshot: baseSnapshot,
+        preJudgmentCardSnapshot: immediateSnapshot,
         nextTypeMetadataJson: nextMetadataJson,
         previousJudgment: prevJudgment,
-        previousPendingTxId: pendingEvidenceTxId,
+        previousPendingTxId: null,
       });
       if (txId) setPendingEvidenceTxId(txId);
     }
@@ -381,11 +399,11 @@ export function ReviewerView({
       cardIndex: index,
       completedCount: completed,
       selectedChoices: [...selectedChoices],
-      judgment: studentJudgment,
+      judgment: null,
       preJudgmentCardSnapshot: preJudgmentSnapshot ?? undefined,
       nextTypeMetadataJson: ratedCard.typeMetadataJson,
       isMultiSelect: mcqMeta?.isMultiSelect,
-      pendingEvidenceTxId,
+      pendingEvidenceTxId: null,
     });
 
     if (index + 1 >= queue.length) {
@@ -416,11 +434,11 @@ export function ReviewerView({
       cardIndex: index,
       completedCount: completed,
       selectedChoices: [...selectedChoices],
-      judgment: studentJudgment,
-      preJudgmentCardSnapshot: preJudgmentSnapshot ?? undefined,
+      judgment: cramEvaluationsByCardId[cramCard.id] ?? null,
+      preJudgmentCardSnapshot: undefined,
       nextTypeMetadataJson: cramCard.typeMetadataJson,
       isMultiSelect: mcqMeta?.isMultiSelect,
-      pendingEvidenceTxId,
+      pendingEvidenceTxId: null,
     });
     resetCardInteractionState();
     setCompleted((n) => n + 1);
@@ -491,6 +509,7 @@ export function ReviewerView({
                 onClick={() => {
                   setIndex(0);
                   setCompleted(0);
+                  setCramEvaluationsByCardId({});
                   resetCardInteractionState();
                 }}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium"
@@ -518,6 +537,15 @@ export function ReviewerView({
   const mcq = effType === 'MULTIPLE_CHOICE' ? resolveMcqMetadata(card) : null;
   const clozeSegs = effType === 'CLOZE' ? parseClozeSegments(card.front) : null;
   const answerText = mcq ? mcq.rationale || card.back : card.back;
+  const indicatorState = resolveAnswerIndicatorState(revealed, activeCardJudgment);
+  const indicatorBg =
+    indicatorState === 'UNREVEALED' || indicatorState === 'RIGHT'
+      ? '#16834b'
+      : indicatorState === 'WRONG'
+        ? '#c43e43'
+        : '#ffffff';
+  const indicatorBorder =
+    indicatorState === 'REVEALED_UNRATED' ? '#cbd5e1' : indicatorBg;
 
   return (
     <div className="px-4 sm:px-6 py-5 max-w-3xl mx-auto space-y-5 pb-24">
@@ -535,6 +563,12 @@ export function ReviewerView({
           <div className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
             {mode === 'RECALL' ? 'Recall' : 'Cram'} · {filter === 'MCQ' ? 'Multiple Choice' : 'Flashcards'} ·{' '}
             {index + 1} / {queue.length}
+            {mode === 'CRAM' && filter === 'MCQ' && (
+              <span data-testid="cram-score-summary">
+                {' '}
+                · {cramRightCount}R · {cramWrongCount}W
+              </span>
+            )}
           </div>
         </div>
         {onRevertLastReview && (
@@ -543,7 +577,7 @@ export function ReviewerView({
             data-testid="revert-review-btn"
             disabled={!canRevertLastReview}
             onClick={onRevertLastReview}
-            title={canRevertLastReview ? 'Revert last review and return to previous card' : 'Nothing to revert'}
+            title={canRevertLastReview ? 'Revert last card action' : 'Nothing to revert'}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-opacity disabled:opacity-40 disabled:cursor-not-allowed hover:opacity-85 shrink-0"
             style={{ borderColor: 'var(--rush-border)', backgroundColor: 'var(--rush-surface)' }}
           >
@@ -566,6 +600,17 @@ export function ReviewerView({
 
       {/* Card surface */}
       <div className="rounded-3xl p-6 sm:p-8 rush-card space-y-6" data-testid="active-study-card">
+        {/* Card answer indicator bar: green before reveal, white revealed/unrated, green Right, red Wrong */}
+        <div
+          data-testid="answer-indicator"
+          data-state={indicatorState}
+          aria-label={`Answer state: ${indicatorState.toLowerCase().replace('_', ' ')}`}
+          className="h-3 w-full rounded-md border transition-colors duration-200"
+          style={{
+            backgroundColor: indicatorBg,
+            borderColor: indicatorBorder,
+          }}
+        />
         {mcq ? (
           <div className="space-y-5">
             <div className="space-y-2">
@@ -673,51 +718,53 @@ export function ReviewerView({
                   </div>
                 )}
 
-                {/* Student-controlled self-judgment (silent offline evidence; never auto-colors choices) */}
-                <div className="pt-2 space-y-2">
-                  <div className="flex items-center justify-between text-xs" style={{ color: 'var(--rush-on-muted)' }}>
-                    <span>How did you do?</span>
-                    {selectedChoices.length > 0 ? (
-                      <span className="tabular-nums">Selected: {selectedChoices.join(', ')}</span>
-                    ) : (
-                      <span>No choice selected (evidence won&apos;t be recorded)</span>
-                    )}
+                {/* Right / Wrong controls are exclusive to MCQ CRAM mode */}
+                {mode === 'CRAM' && (
+                  <div className="pt-2 space-y-2">
+                    <div className="flex items-center justify-between text-xs" style={{ color: 'var(--rush-on-muted)' }}>
+                      <span>How did you do?</span>
+                      {selectedChoices.length > 0 ? (
+                        <span className="tabular-nums">Selected: {selectedChoices.join(', ')}</span>
+                      ) : (
+                        <span>No choice selected (evidence won&apos;t be recorded)</span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        data-testid="mcq-mark-wrong-btn"
+                        aria-pressed={activeCardJudgment === 'WRONG'}
+                        onClick={() => handleMcqJudgmentClick(card, mcq, 'WRONG')}
+                        className="min-h-[42px] px-3 py-2 rounded-xl border text-sm font-semibold transition-opacity hover:opacity-90"
+                        style={{
+                          borderColor: activeCardJudgment === 'WRONG' ? 'var(--rush-on-surface)' : 'var(--rush-border)',
+                          backgroundColor:
+                            activeCardJudgment === 'WRONG' ? 'var(--rush-surface-2)' : 'var(--rush-surface)',
+                          boxShadow:
+                            activeCardJudgment === 'WRONG' ? 'inset 0 0 0 1px var(--rush-on-surface)' : 'none',
+                        }}
+                      >
+                        {activeCardJudgment === 'WRONG' ? 'Marked Wrong' : 'Wrong'}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="mcq-mark-right-btn"
+                        aria-pressed={activeCardJudgment === 'RIGHT'}
+                        onClick={() => handleMcqJudgmentClick(card, mcq, 'RIGHT')}
+                        className="min-h-[42px] px-3 py-2 rounded-xl border text-sm font-semibold transition-opacity hover:opacity-90"
+                        style={{
+                          borderColor: activeCardJudgment === 'RIGHT' ? 'var(--rush-on-surface)' : 'var(--rush-border)',
+                          backgroundColor:
+                            activeCardJudgment === 'RIGHT' ? 'var(--rush-surface-2)' : 'var(--rush-surface)',
+                          boxShadow:
+                            activeCardJudgment === 'RIGHT' ? 'inset 0 0 0 1px var(--rush-on-surface)' : 'none',
+                        }}
+                      >
+                        {activeCardJudgment === 'RIGHT' ? 'Marked Right' : 'Right'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      data-testid="mcq-mark-wrong-btn"
-                      aria-pressed={studentJudgment === 'WRONG'}
-                      onClick={() => handleMcqJudgmentClick(card, mcq, 'WRONG')}
-                      className="min-h-[42px] px-3 py-2 rounded-xl border text-sm font-semibold transition-opacity hover:opacity-90"
-                      style={{
-                        borderColor: studentJudgment === 'WRONG' ? 'var(--rush-on-surface)' : 'var(--rush-border)',
-                        backgroundColor:
-                          studentJudgment === 'WRONG' ? 'var(--rush-surface-2)' : 'var(--rush-surface)',
-                        boxShadow:
-                          studentJudgment === 'WRONG' ? 'inset 0 0 0 1px var(--rush-on-surface)' : 'none',
-                      }}
-                    >
-                      {studentJudgment === 'WRONG' ? 'Marked Wrong' : 'Wrong'}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="mcq-mark-right-btn"
-                      aria-pressed={studentJudgment === 'RIGHT'}
-                      onClick={() => handleMcqJudgmentClick(card, mcq, 'RIGHT')}
-                      className="min-h-[42px] px-3 py-2 rounded-xl border text-sm font-semibold transition-opacity hover:opacity-90"
-                      style={{
-                        borderColor: studentJudgment === 'RIGHT' ? 'var(--rush-on-surface)' : 'var(--rush-border)',
-                        backgroundColor:
-                          studentJudgment === 'RIGHT' ? 'var(--rush-surface-2)' : 'var(--rush-surface)',
-                        boxShadow:
-                          studentJudgment === 'RIGHT' ? 'inset 0 0 0 1px var(--rush-on-surface)' : 'none',
-                      }}
-                    >
-                      {studentJudgment === 'RIGHT' ? 'Marked Right' : 'Right'}
-                    </button>
-                  </div>
-                </div>
+                )}
               </div>
             )}
           </div>

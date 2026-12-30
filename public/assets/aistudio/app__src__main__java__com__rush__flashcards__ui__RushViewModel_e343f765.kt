@@ -459,6 +459,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
     private val _canRedo = MutableStateFlow(false)
     val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+    private val _canRevertReview = MutableStateFlow(false)
+    val canRevertReview: StateFlow<Boolean> = _canRevertReview.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -629,6 +631,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private fun syncUndoState() {
         _canUndo.value = undoRedoManager.canUndo
         _canRedo.value = undoRedoManager.canRedo
+        val top = undoRedoManager.peekUndo()
+        _canRevertReview.value = top is UndoableAction.ReviewAction || top is UndoableAction.CramEvaluationAction
         val snapshot = undoRedoManager.serializeState()
         viewModelScope.launch(Dispatchers.IO) {
             repo.saveUndoRedoState(snapshot)
@@ -1708,7 +1712,6 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun revertLastReview(onRestored: ((UndoableAction) -> Unit)? = null) {
         val top = undoRedoManager.peekUndo()
         if (top !is UndoableAction.ReviewAction && top !is UndoableAction.CramEvaluationAction) {
-            undo()
             return
         }
         val action = undoRedoManager.popUndo() ?: return
@@ -3545,20 +3548,22 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         )
                     }
-                    undoRedoManager.record(
-                        UndoableAction.CramEvaluationAction(
-                            txId = java.util.UUID.randomUUID().toString(),
-                            sessionId = sessionId,
-                            cardIndex = orderIndex,
-                            previousCardState = beforeCard,
-                            updatedCardState = updatedCardAfterEvidence!!,
-                            previousSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
-                            previousEvaluationName = beforeQState?.evaluation?.name,
-                            newEvaluationName = evaluation.name
-                        )
-                    )
-                    syncUndoState()
                 }
+            }
+            if (beforeCard != null) {
+                undoRedoManager.record(
+                    UndoableAction.CramEvaluationAction(
+                        txId = java.util.UUID.randomUUID().toString(),
+                        sessionId = sessionId,
+                        cardIndex = orderIndex,
+                        previousCardState = beforeCard,
+                        updatedCardState = updatedCardAfterEvidence ?: beforeCard,
+                        previousSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
+                        previousEvaluationName = beforeQState?.evaluation?.name,
+                        newEvaluationName = evaluation.name
+                    )
+                )
+                syncUndoState()
             }
             val persisted = cramWriteMutex.withLock {
                 repo.saveCramManualEvaluation(sessionId, cardId, orderIndex, evaluation)
