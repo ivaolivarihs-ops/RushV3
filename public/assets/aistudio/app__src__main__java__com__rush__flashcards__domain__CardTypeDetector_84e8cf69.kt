@@ -13,9 +13,52 @@ import kotlinx.serialization.json.jsonPrimitive
 import com.rush.flashcards.domain.util.RushJson
 
 @Serializable
+enum class AnswerProvenance {
+    IMPORTED_KEY,
+    MANUALLY_VERIFIED,
+    STUDENT_EVIDENCE,
+    UNRESOLVED,
+    CONFLICTING
+}
+
+@Serializable
+data class ChoiceEvidenceRecord(
+    val choiceId: String,
+    val fingerprint: String,
+    val rightCount: Int = 0,
+    val wrongCount: Int = 0,
+    val lastMarkedAt: Long = 0L,
+    val lastOutcome: String = "RIGHT"
+)
+
+@Serializable
+data class ComboEvidenceRecord(
+    val comboKey: String,
+    val choiceIds: List<String> = emptyList(),
+    val fingerprints: List<String> = emptyList(),
+    val rightCount: Int = 0,
+    val wrongCount: Int = 0,
+    val lastMarkedAt: Long = 0L,
+    val lastOutcome: String = "RIGHT"
+)
+
+@Serializable
+data class McqStudentEvidence(
+    val singleByKey: Map<String, ChoiceEvidenceRecord> = emptyMap(),
+    val multiByCombo: Map<String, ComboEvidenceRecord> = emptyMap(),
+    val totalRightJudgments: Int = 0,
+    val totalWrongJudgments: Int = 0,
+    val totalUnselectedJudgments: Int = 0,
+    val lastJudgedAt: Long? = null,
+    val derivedStatus: AnswerProvenance = AnswerProvenance.UNRESOLVED
+)
+
+@Serializable
 data class McqChoice(
     val label: String,
-    val text: String
+    val text: String,
+    val choiceId: String? = null,
+    val fingerprint: String? = null
 )
 
 @Serializable
@@ -23,7 +66,14 @@ data class McqMetadata(
     val question: String,
     val choices: List<McqChoice>,
     val correctAnswer: String? = null,
-    val rationale: String? = null
+    val rationale: String? = null,
+    val importedCorrectAnswer: String? = null,
+    val importedCorrectLabels: List<String> = emptyList(),
+    val manuallyVerifiedLabels: List<String> = emptyList(),
+    val isMultiSelect: Boolean? = null,
+    val multiSelectOverride: Boolean? = null,
+    val answerStatus: AnswerProvenance? = null,
+    val studentEvidence: McqStudentEvidence? = null
 )
 
 @Serializable
@@ -688,3 +738,379 @@ object CardTypeDetector {
         }
     }
 }
+
+data class ReconciledMcqChoicesResult(
+    val choices: List<McqChoice>,
+    val studentEvidence: McqStudentEvidence?,
+    val invalidatedCount: Int
+)
+
+/**
+ * Pure offline adaptive MCQ engine matching Web src/utils/mcqAdaptive.ts byte-for-byte.
+ * - Zero AI/API calls, zero DB schema migrations.
+ * - Never auto-infers correct choices from student Wrong judgments.
+ * - Never fabricates choice evidence when no choices are selected.
+ * - Tracks single-select and multi-select (SATA) evidence separately.
+ * - Uses stable choiceId + FNV-1a content fingerprints so reordering preserves evidence
+ *   while editing or removing a choice invalidates ONLY affected evidence.
+ */
+object McqAdaptiveEngine {
+    val MCQ_LABELS: List<String> = listOf("A", "B", "C", "D", "E", "F", "G", "H", "I", "J")
+
+    private val sataNegationRegex = Regex(
+        """\b(?:not|never|avoid|unlike|except|instead\s+of|without)\s+(?:a\s+)?(?:sata(?:\s+questions?)?|select\s+all(?:\s+that\s+apply|\s+applicable)?|choose\s+all(?:\s+that\s+apply)?|mark\s+all(?:\s+that\s+apply)?|check\s+all(?:\s+that\s+apply)?)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val singleBestRegex = Regex(
+        """\b(?:choose|select)\s+(?:the\s+)?(?:one|single)\s+best\s+(?:answer|option|choice)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val parenSataRegex = Regex("""\(\s*(?:sata|select\s+all[^)]*)\)""", RegexOption.IGNORE_CASE)
+    private val sataTipsRegex = Regex(
+        """\bsata\s+(?:format|tips?|questions?\s+are|strategy|strategies|pitfalls?)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val sataPositivePatterns: List<Regex> = listOf(
+        Regex("""\(\s*sata\s*\)""", RegexOption.IGNORE_CASE),
+        Regex("""\bsata\s*[?:.!]*\s*$""", RegexOption.IGNORE_CASE),
+        Regex("""\bsata\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bselect\s+all\s+that\s+apply\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bselect\s+all\s+applicable\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bselect\s+all\s+(?:of\s+)?(?:the\s+)?correct\s+(?:answers?|options?|choices?|statements?|responses?|findings?|actions?|interventions?)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bselect\s+all\s+(?:correct|true|appropriate|priority)\s+(?:answers?|options?|choices?|statements?|responses?|findings?|actions?|interventions?)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bchoose\s+all\s+that\s+apply\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bchoose\s+all\s+(?:of\s+)?(?:the\s+)?correct\s+(?:answers?|options?|choices?|statements?|responses?)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bmark\s+all\s+that\s+apply\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bcheck\s+all\s+that\s+apply\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bselect\s+more\s+than\s+one\b""", RegexOption.IGNORE_CASE),
+        Regex("""\bselect\s+all\s+answers\s+that\s+apply\b""", RegexOption.IGNORE_CASE)
+    )
+
+    fun normalizeChoiceText(text: String): String =
+        text.trim().replace(Regex("""\s+"""), " ").lowercase()
+
+    fun choiceFingerprint(text: String): String {
+        val normalized = normalizeChoiceText(text)
+        var hash: Int = 0x811c9dc5.toInt()
+        for (ch in normalized) {
+            hash = hash xor ch.code
+            hash *= 0x01000193
+        }
+        val hex = (hash.toLong() and 0xffffffffL).toString(16).padStart(8, '0')
+        return "cf_$hex"
+    }
+
+    fun makeStableChoiceId(label: String, text: String, occurrence: Int = 0): String {
+        val fp = choiceFingerprint(text)
+        val cleanLabel = label.trim().uppercase().replace(Regex("""[^A-Z0-9]"""), "").ifEmpty { "X" }
+        return if (occurrence > 0) "ch_${cleanLabel}_${fp}_$occurrence" else "ch_${cleanLabel}_$fp"
+    }
+
+    fun ensureStableChoices(choices: List<McqChoice>): List<McqChoice> {
+        val seenIds = HashSet<String>()
+        return choices.map { choice ->
+            val label = choice.label.trim().uppercase()
+            val fp = choiceFingerprint(choice.text)
+            val existingId = choice.choiceId?.trim()?.takeIf { it.isNotEmpty() }
+            val existingFp = choice.fingerprint?.trim()?.takeIf { it.isNotEmpty() }
+            val id = if (existingId != null && (existingFp == null || existingFp == fp) && existingId !in seenIds) {
+                existingId
+            } else {
+                var occ = 0
+                var candidate = makeStableChoiceId(label, choice.text, occ)
+                while (candidate in seenIds) {
+                    occ += 1
+                    candidate = makeStableChoiceId(label, choice.text, occ)
+                }
+                candidate
+            }
+            seenIds.add(id)
+            choice.copy(label = label, choiceId = id, fingerprint = fp)
+        }
+    }
+
+    fun detectSataQuestion(questionStem: String): Boolean {
+        val stem = questionStem.replace("\r\n", "\n").trim()
+        if (stem.isEmpty()) return false
+        val withoutNegated = sataNegationRegex.replace(stem, " ")
+        if (singleBestRegex.containsMatchIn(withoutNegated) && !parenSataRegex.containsMatchIn(withoutNegated)) {
+            return false
+        }
+        if (sataNegationRegex.containsMatchIn(stem) && !parenSataRegex.containsMatchIn(stem)) {
+            return sataPositivePatterns.any { it.containsMatchIn(withoutNegated) }
+        }
+        val strippedTips = sataTipsRegex.replace(withoutNegated, " ")
+        return sataPositivePatterns.any { it.containsMatchIn(strippedTips) }
+    }
+
+    fun resolveEffectiveMultiSelect(questionStem: String, metadata: McqMetadata?): Boolean {
+        metadata?.multiSelectOverride?.let { return it }
+        if (metadata?.isMultiSelect == true) return true
+        return detectSataQuestion(questionStem)
+    }
+
+    fun encodeSelectedLabels(labels: Collection<String>): String? {
+        val unique = labels
+            .map { it.trim().uppercase() }
+            .filter { it in MCQ_LABELS }
+            .distinct()
+            .sortedBy { MCQ_LABELS.indexOf(it) }
+        return if (unique.isEmpty()) null else unique.joinToString(",")
+    }
+
+    fun decodeSelectedLabels(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split(',', ' ', ';', '|')
+            .map { it.trim().uppercase() }
+            .filter { it in MCQ_LABELS }
+            .distinct()
+            .sortedBy { MCQ_LABELS.indexOf(it) }
+    }
+
+    fun toggleSelectedChoice(
+        current: Collection<String>,
+        label: String,
+        isMultiSelect: Boolean
+    ): List<String> {
+        val clean = label.trim().uppercase()
+        if (clean.isEmpty()) return current.toList()
+        if (!isMultiSelect) {
+            val normalized = current.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+            return if (normalized.size == 1 && normalized[0] == clean) emptyList() else listOf(clean)
+        }
+        val set = current.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.toMutableSet()
+        if (!set.add(clean)) set.remove(clean)
+        return set.sortedBy { MCQ_LABELS.indexOf(it) }
+    }
+
+    fun buildComboKey(choiceIds: Collection<String>): String =
+        choiceIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted().joinToString("|")
+
+    private fun deriveEvidenceStatus(
+        evidence: McqStudentEvidence,
+        isMultiSelect: Boolean,
+        referenceLabels: List<String>,
+        choices: List<McqChoice>
+    ): AnswerProvenance {
+        if (isMultiSelect) {
+            val combos = evidence.multiByCombo.values
+            if (combos.isEmpty()) return AnswerProvenance.UNRESOLVED
+            if (combos.any { it.rightCount > 0 && it.wrongCount > 0 }) return AnswerProvenance.CONFLICTING
+            val positive = combos.filter { it.rightCount > it.wrongCount }
+            if (positive.size > 1) return AnswerProvenance.CONFLICTING
+            if (positive.size == 1 && referenceLabels.isNotEmpty()) {
+                val refIds = choices.filter { it.label.uppercase() in referenceLabels }.mapNotNull { it.choiceId }
+                val refKey = buildComboKey(refIds)
+                if (refKey.isNotEmpty() && positive[0].comboKey != refKey) {
+                    return AnswerProvenance.CONFLICTING
+                }
+            }
+            return if (positive.size == 1) AnswerProvenance.STUDENT_EVIDENCE else AnswerProvenance.UNRESOLVED
+        }
+
+        val singles = evidence.singleByKey.values
+        if (singles.isEmpty()) return AnswerProvenance.UNRESOLVED
+        if (singles.any { it.rightCount > 0 && it.wrongCount > 0 }) return AnswerProvenance.CONFLICTING
+        val positive = singles.filter { it.rightCount > it.wrongCount }
+        if (positive.size > 1) return AnswerProvenance.CONFLICTING
+        if (positive.size == 1 && referenceLabels.isNotEmpty()) {
+            val matched = choices.firstOrNull { it.choiceId == positive[0].choiceId }
+            if (matched != null && matched.label.uppercase() !in referenceLabels) {
+                return AnswerProvenance.CONFLICTING
+            }
+        }
+        return if (positive.size == 1) AnswerProvenance.STUDENT_EVIDENCE else AnswerProvenance.UNRESOLVED
+    }
+
+    fun resolveAnswerProvenance(mcq: McqMetadata, isMultiSelect: Boolean): AnswerProvenance {
+        val manual = mcq.manuallyVerifiedLabels.map { it.trim().uppercase() }.filter { it.isNotEmpty() }
+        val imported = mcq.importedCorrectLabels.map { it.trim().uppercase() }.filter { it.isNotEmpty() }
+        val hasImportedKey = !mcq.importedCorrectAnswer.isNullOrBlank() || imported.isNotEmpty()
+        val ref = manual.ifEmpty { imported }
+        val studentStatus = mcq.studentEvidence?.let {
+            deriveEvidenceStatus(it, isMultiSelect, ref, mcq.choices)
+        } ?: AnswerProvenance.UNRESOLVED
+
+        return when {
+            studentStatus == AnswerProvenance.CONFLICTING -> AnswerProvenance.CONFLICTING
+            manual.isNotEmpty() -> AnswerProvenance.MANUALLY_VERIFIED
+            hasImportedKey -> AnswerProvenance.IMPORTED_KEY
+            studentStatus == AnswerProvenance.STUDENT_EVIDENCE -> AnswerProvenance.STUDENT_EVIDENCE
+            else -> AnswerProvenance.UNRESOLVED
+        }
+    }
+
+    fun formatProvenanceLabel(status: AnswerProvenance): String = when (status) {
+        AnswerProvenance.MANUALLY_VERIFIED -> "Manually Verified Key"
+        AnswerProvenance.IMPORTED_KEY -> "Imported Answer Key"
+        AnswerProvenance.STUDENT_EVIDENCE -> "Student-Reported Evidence"
+        AnswerProvenance.CONFLICTING -> "Conflicting Evidence"
+        AnswerProvenance.UNRESOLVED -> "Unresolved"
+    }
+
+    fun recordStudentJudgmentInMetadata(
+        card: CardEntity,
+        fallbackMcq: McqMetadata,
+        selectedLabels: Collection<String>,
+        isRight: Boolean,
+        isMultiSelect: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val existingMeta = CardTypeDetector.parseMcqMetadata(card.typeMetadataJson)
+        val isManual = CardTypeDetector.isManualOverride(card.typeMetadataJson)
+        val baseMcq = existingMeta ?: fallbackMcq
+        val stableChoices = ensureStableChoices(
+            if (baseMcq.choices.size >= 2) baseMcq.choices else fallbackMcq.choices
+        )
+        val byLabel = stableChoices.associateBy { it.label.uppercase() }
+        val selectedChoices = selectedLabels
+            .map { it.trim().uppercase() }
+            .distinct()
+            .mapNotNull { byLabel[it] }
+
+        val prevEv = baseMcq.studentEvidence ?: McqStudentEvidence()
+        val nextSingle = prevEv.singleByKey.toMutableMap()
+        val nextMulti = prevEv.multiByCombo.toMutableMap()
+        val outcome = if (isRight) "RIGHT" else "WRONG"
+        var nextUnselected = prevEv.totalUnselectedJudgments
+
+        if (selectedChoices.isEmpty()) {
+            nextUnselected += 1
+        } else if (isMultiSelect) {
+            val ids = selectedChoices.mapNotNull { it.choiceId }.sorted()
+            val fps = selectedChoices.mapNotNull { it.fingerprint }
+            val key = buildComboKey(ids)
+            val prev = nextMulti[key]
+            nextMulti[key] = ComboEvidenceRecord(
+                comboKey = key,
+                choiceIds = ids,
+                fingerprints = fps,
+                rightCount = (prev?.rightCount ?: 0) + if (isRight) 1 else 0,
+                wrongCount = (prev?.wrongCount ?: 0) + if (!isRight) 1 else 0,
+                lastMarkedAt = nowMs,
+                lastOutcome = outcome
+            )
+        } else {
+            val chosen = selectedChoices.first()
+            val cid = chosen.choiceId ?: makeStableChoiceId(chosen.label, chosen.text)
+            val fp = chosen.fingerprint ?: choiceFingerprint(chosen.text)
+            val prev = nextSingle[cid]
+            val sameFp = prev == null || prev.fingerprint == fp
+            nextSingle[cid] = ChoiceEvidenceRecord(
+                choiceId = cid,
+                fingerprint = fp,
+                rightCount = (if (sameFp) prev?.rightCount ?: 0 else 0) + if (isRight) 1 else 0,
+                wrongCount = (if (sameFp) prev?.wrongCount ?: 0 else 0) + if (!isRight) 1 else 0,
+                lastMarkedAt = nowMs,
+                lastOutcome = outcome
+            )
+        }
+
+        val nextEv = McqStudentEvidence(
+            singleByKey = nextSingle,
+            multiByCombo = nextMulti,
+            totalRightJudgments = prevEv.totalRightJudgments + if (isRight) 1 else 0,
+            totalWrongJudgments = prevEv.totalWrongJudgments + if (!isRight) 1 else 0,
+            totalUnselectedJudgments = nextUnselected,
+            lastJudgedAt = nowMs
+        )
+        val preservedImported = baseMcq.importedCorrectAnswer ?: baseMcq.correctAnswer?.trim()?.takeIf { it.isNotEmpty() }
+        val updatedRef = baseMcq.manuallyVerifiedLabels.ifEmpty { baseMcq.importedCorrectLabels }
+        val finalEv = nextEv.copy(
+            derivedStatus = deriveEvidenceStatus(nextEv, isMultiSelect, updatedRef, stableChoices)
+        )
+        val updatedMcq = baseMcq.copy(
+            choices = stableChoices,
+            importedCorrectAnswer = preservedImported,
+            isMultiSelect = isMultiSelect,
+            studentEvidence = finalEv
+        )
+        val withStatus = updatedMcq.copy(
+            answerStatus = resolveAnswerProvenance(updatedMcq, isMultiSelect)
+        )
+        return CardTypeDetector.encodeMcqMetadata(withStatus, isManual)
+    }
+
+    fun reconcileChoicesAndEvidence(
+        oldChoices: List<McqChoice>,
+        newChoicesInput: List<McqChoice>,
+        oldEvidence: McqStudentEvidence?,
+        isMultiSelect: Boolean
+    ): ReconciledMcqChoicesResult {
+        val stableOld = ensureStableChoices(oldChoices)
+        val oldById = stableOld.mapNotNull { ch -> ch.choiceId?.let { it to ch } }.toMap()
+        val oldByFpPool = HashMap<String, MutableList<McqChoice>>()
+        stableOld.forEach { ch ->
+            val fp = ch.fingerprint ?: choiceFingerprint(ch.text)
+            oldByFpPool.getOrPut(fp) { mutableListOf() }.add(ch)
+        }
+
+        val claimed = HashSet<String>()
+        val newChoices = newChoicesInput.mapIndexed { idx, input ->
+            val label = input.label.trim().uppercase().ifEmpty { MCQ_LABELS.getOrElse(idx) { (idx + 1).toString() } }
+            val fp = choiceFingerprint(input.text)
+            val candidateId = input.choiceId?.trim()?.takeIf { it.isNotEmpty() }
+            val exactOld = if (candidateId != null && candidateId !in claimed) oldById[candidateId] else null
+            if (exactOld != null && exactOld.fingerprint == fp) {
+                val id = exactOld.choiceId!!
+                claimed.add(id)
+                McqChoice(label = label, text = input.text, choiceId = id, fingerprint = fp)
+            } else {
+                val poolMatch = oldByFpPool[fp]?.firstOrNull { it.choiceId != null && it.choiceId !in claimed }
+                if (poolMatch != null) {
+                    val id = poolMatch.choiceId!!
+                    claimed.add(id)
+                    McqChoice(label = label, text = input.text, choiceId = id, fingerprint = fp)
+                } else {
+                    var occ = 0
+                    var freshId = makeStableChoiceId(label, input.text, occ)
+                    while (freshId in oldById || freshId in claimed) {
+                        occ += 1
+                        freshId = makeStableChoiceId(label, input.text, occ)
+                    }
+                    claimed.add(freshId)
+                    McqChoice(label = label, text = input.text, choiceId = freshId, fingerprint = fp)
+                }
+            }
+        }
+
+        if (oldEvidence == null) {
+            return ReconciledMcqChoicesResult(newChoices, null, 0)
+        }
+
+        val surviving = newChoices.mapNotNull { ch -> ch.choiceId?.let { it to (ch.fingerprint ?: choiceFingerprint(ch.text)) } }.toMap()
+        var invalidated = 0
+
+        val nextSingle = LinkedHashMap<String, ChoiceEvidenceRecord>()
+        for ((cid, rec) in oldEvidence.singleByKey) {
+            val fp = surviving[cid]
+            if (fp != null && fp == rec.fingerprint) {
+                nextSingle[cid] = rec
+            } else {
+                invalidated += 1
+            }
+        }
+
+        val nextMulti = LinkedHashMap<String, ComboEvidenceRecord>()
+        for ((key, combo) in oldEvidence.multiByCombo) {
+            val intact = combo.choiceIds.isNotEmpty() && combo.choiceIds.indices.all { i ->
+                val cid = combo.choiceIds[i]
+                val fp = surviving[cid]
+                val expectedFp = combo.fingerprints.getOrNull(i) ?: oldById[cid]?.fingerprint
+                fp != null && (expectedFp == null || fp == expectedFp)
+            }
+            if (intact) {
+                nextMulti[key] = combo
+            } else {
+                invalidated += 1
+            }
+        }
+
+        val rawNext = oldEvidence.copy(singleByKey = nextSingle, multiByCombo = nextMulti)
+        val nextEv = rawNext.copy(
+            derivedStatus = deriveEvidenceStatus(rawNext, isMultiSelect, emptyList(), newChoices)
+        )
+        return ReconciledMcqChoicesResult(newChoices, nextEv, invalidated)
+    }
+}
+

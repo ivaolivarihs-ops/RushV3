@@ -115,9 +115,49 @@ export type NoteBlockType =
 
 export type NoteTextAlign = 'LEFT' | 'CENTER' | 'RIGHT';
 
+export type AnswerProvenance =
+  | 'IMPORTED_KEY'
+  | 'MANUALLY_VERIFIED'
+  | 'STUDENT_EVIDENCE'
+  | 'UNRESOLVED'
+  | 'CONFLICTING';
+
+export interface ChoiceEvidenceRecord {
+  choiceId: string;
+  fingerprint: string;
+  rightCount: number;
+  wrongCount: number;
+  lastMarkedAt: number;
+  lastOutcome: 'RIGHT' | 'WRONG';
+}
+
+export interface ComboEvidenceRecord {
+  comboKey: string;
+  choiceIds: string[];
+  fingerprints: string[];
+  rightCount: number;
+  wrongCount: number;
+  lastMarkedAt: number;
+  lastOutcome: 'RIGHT' | 'WRONG';
+}
+
+export interface McqStudentEvidence {
+  singleByKey?: Record<string, ChoiceEvidenceRecord>;
+  multiByCombo?: Record<string, ComboEvidenceRecord>;
+  totalRightJudgments?: number;
+  totalWrongJudgments?: number;
+  totalUnselectedJudgments?: number;
+  lastJudgedAt?: number | null;
+  derivedStatus?: 'STUDENT_EVIDENCE' | 'UNRESOLVED' | 'CONFLICTING';
+}
+
 export interface McqChoice {
   label: string;
   text: string;
+  /** Stable identifier independent of choice ordering */
+  choiceId?: string;
+  /** Content fingerprint matching Android McqAdaptiveEngine.choiceFingerprint() */
+  fingerprint?: string;
 }
 
 export interface CardTypeMetadata {
@@ -127,6 +167,17 @@ export interface CardTypeMetadata {
     choices: McqChoice[];
     correctLabel: string;
     rationale?: string;
+    /** Raw imported answer key kept strictly separate from student evidence */
+    importedCorrectAnswer?: string | null;
+    importedCorrectLabels?: string[];
+    /** Explicitly verified answer labels set by the student in editor */
+    manuallyVerifiedLabels?: string[];
+    /** Detected or persisted multi-select (SATA) flag */
+    isMultiSelect?: boolean;
+    /** Optional manual override: true=SATA, false=Single, null/undefined=Auto */
+    multiSelectOverride?: boolean | null;
+    answerStatus?: AnswerProvenance;
+    studentEvidence?: McqStudentEvidence;
   };
 }
 
@@ -356,6 +407,8 @@ export interface ReviewHistoryEntity {
   reviewType?: ReviewType;
   schedulerVersion?: string;
   parameterSetId?: string;
+  /** Transaction ID when soft-deleted as a compensating tombstone by Revert */
+  revertedTxId?: string;
 }
 
 export interface NoteBlock {

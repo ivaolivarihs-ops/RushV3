@@ -1249,7 +1249,13 @@ fun RushAppShell(vm: RushViewModel) {
                             onRecordReview = vm::recordReview,
                             schedulingSettingsKey = schedulingSettings,
                             learnAheadMinutes = schedulingSettings.learnAheadMinutes,
-                            onRecordOrReplaceReview = vm::recordOrReplaceReview,
+                            onRecordOrReplaceReview = { c, r, s, prev -> vm.recordOrReplaceReview(c, r, s, prev) },
+                            onRecordOrReplaceReviewFull = { c, r, s, prev, preSnap, sel, judg, cIdx ->
+                                vm.recordOrReplaceReview(c, r, s, prev, preSnap, sel, judg, cIdx)
+                            },
+                            onRecordMcqEvidence = vm::recordMcqAdaptiveEvidence,
+                            canRevertLastReview = canUndo,
+                            onRevertLastReview = vm::revertLastReview,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onRegisterPreviousActionWithOwner = { owner, canPrev, action ->
                                 reviewerPreviousOwner = owner
@@ -1319,7 +1325,13 @@ fun RushAppShell(vm: RushViewModel) {
                             onRecordReview = vm::recordReview,
                             schedulingSettingsKey = schedulingSettings,
                             learnAheadMinutes = schedulingSettings.learnAheadMinutes,
-                            onRecordOrReplaceReview = vm::recordOrReplaceReview,
+                            onRecordOrReplaceReview = { c, r, s, prev -> vm.recordOrReplaceReview(c, r, s, prev) },
+                            onRecordOrReplaceReviewFull = { c, r, s, prev, preSnap, sel, judg, cIdx ->
+                                vm.recordOrReplaceReview(c, r, s, prev, preSnap, sel, judg, cIdx)
+                            },
+                            onRecordMcqEvidence = vm::recordMcqAdaptiveEvidence,
+                            canRevertLastReview = canUndo,
+                            onRevertLastReview = vm::revertLastReview,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onRegisterPreviousActionWithOwner = { owner, canPrev, action ->
                                 reviewerPreviousOwner = owner
@@ -1432,6 +1444,8 @@ fun RushAppShell(vm: RushViewModel) {
                                     reviewerGoPreviousAction = null
                                 }
                             },
+                            canRevertLastReview = canUndo,
+                            onRevertLastReview = vm::revertLastReview,
                             onFinish = { navController.popBackStack() }
                         )
                     }

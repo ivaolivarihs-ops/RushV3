@@ -20,7 +20,7 @@ app/
     │   │       │   └── repository/       # RushRepository.kt (Room transactions, flows, normalized deck_categorization chunked reads/writes, tracked batch category delete/restore, undo/redo, Cram/Diagnostic, notes, validateRushArchiveFile)
     │   │       ├── domain/
     │   │       │   ├── AnalyticsEngine.kt        # Dashboard, heatmap, retention & per-deck mastery calculations
-    │   │       │   ├── CardTypeDetector.kt       # Automatic & manual BASIC / CLOZE / MULTIPLE_CHOICE, resolveEffectiveCardType & filter matching
+    │   │       │   ├── CardTypeDetector.kt       # Automatic & manual BASIC / CLOZE / MULTIPLE_CHOICE, resolveEffectiveCardType & McqAdaptiveEngine (neutral provenance, SATA, reorder-safe evidence)
     │   │       │   ├── ClozeParser.kt            # {{c1::answer::hint}} parser and prompt/reveal formatter
     │   │       │   ├── DeckOrganizer.kt          # Hierarchy paths, sorting, filtered study queues, mode stats, cycle detection
     │   │       │   ├── DestinationIndex.kt       # Precomputed DestinationSearchIndex for fast move filtering
@@ -28,7 +28,7 @@ app/
     │   │       │   ├── FsrsScheduler.kt          # FSRS spaced-repetition interval/stability/difficulty engine
     │   │       │   ├── InteractiveMoveSession.kt # Active String-ID move state & InteractiveMoveValidator
     │   │       │   ├── StudyEventHook.kt         # Extension hook interface for study lifecycle events
-    │   │       │   ├── UndoRedoManager.kt        # @Serializable undo/redo stack, grouped edits, recursion guard & JSON helpers
+    │   │       │   ├── UndoRedoManager.kt        # @Serializable undo/redo stack (ReviewAction tx + CramEvaluationAction), persisted via app_settings
     │   │       │   └── util/RushJson.kt          # Shared Kotlinx Serialization Json codec singletons (ignoreUnknown, defaults, coerced, lenient, pretty)
     │   │       └── ui/
     │   │           ├── RushViewModel.kt          # Central AndroidViewModel exposing active StateFlows (dead full-table flows removed), Undo/Redo, Diagnostic, Deck Notes & UI actions

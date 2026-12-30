@@ -3590,6 +3590,33 @@ class RushRepository(
     companion object {
         const val KEY_TRASH_RETENTION_DAYS = "trash_retention_days"
         const val KEY_SCHEDULING_SETTINGS = "rush_scheduling_settings_v1"
+        const val KEY_UNDO_REDO_STATE = "rush_undo_redo_state_v1"
+    }
+
+    suspend fun saveUndoRedoState(rawJson: String) = withContext(Dispatchers.IO) {
+        runCatching { settingsDao.set(AppSettingsEntity(KEY_UNDO_REDO_STATE, rawJson)) }
+    }
+
+    suspend fun loadUndoRedoState(): String? = withContext(Dispatchers.IO) {
+        runCatching { settingsDao.getValue(KEY_UNDO_REDO_STATE) }.getOrNull()
+    }
+
+    suspend fun updateCardAdaptiveMetadata(
+        cardId: String,
+        metadataJson: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): CardEntity? = withContext(Dispatchers.IO) {
+        val updated = db.withTransaction {
+            val existing = cardDao.getById(cardId) ?: return@withTransaction null
+            val next = existing.copy(
+                typeMetadataJson = metadataJson,
+                updatedAt = nowMs
+            )
+            cardDao.upsert(next)
+            next
+        }
+        if (updated != null) notifyMutated()
+        updated
     }
 
     suspend fun recordReview(
@@ -3599,7 +3626,11 @@ class RushRepository(
         sessionId: String,
         durationMs: Long = 0L,
         reviewType: ReviewType = ReviewType.SCHEDULED,
-        previousHistoryIdToReplace: String? = null
+        previousHistoryIdToReplace: String? = null,
+        previousCardSnapshotOverride: CardEntity? = null,
+        previousSelectedChoiceLabel: String? = null,
+        previousJudgment: String? = null,
+        cardIndex: Int = 0
     ): UndoableAction.ReviewAction {
         val now = System.currentTimeMillis()
         val deck = deckDao.getById(card.deckId)
@@ -3656,17 +3687,23 @@ class RushRepository(
         studyHook.onCardReviewed(outcome.updatedCard, rating)
         notifyMutated()
         return UndoableAction.ReviewAction(
-            previousCardState = card,
+            previousCardState = previousCardSnapshotOverride ?: card,
             updatedCardState = outcome.updatedCard,
             previousDeckLastStudied = deck?.lastStudiedAt,
             newDeckLastStudied = now,
             historyEntry = historyEntry,
             parentDeckId = parentDeck?.id,
-            previousParentDeckLastStudied = parentDeck?.lastStudiedAt
+            previousParentDeckLastStudied = parentDeck?.lastStudiedAt,
+            txId = historyEntry.id,
+            replacedHistoryEntryId = previousHistoryIdToReplace,
+            previousSelectedChoiceLabel = previousSelectedChoiceLabel,
+            previousJudgment = previousJudgment,
+            cardIndex = cardIndex
         )
     }
 
     suspend fun applyUndo(action: UndoableAction) {
+        val now = System.currentTimeMillis()
         db.withTransaction {
             when (action) {
                 is UndoableAction.ReviewAction -> {
@@ -3678,7 +3715,48 @@ class RushRepository(
                     action.parentDeckId?.let { parentId ->
                         deckDao.updateLastStudied(parentId, action.previousParentDeckLastStudied)
                     }
-                    historyDao.setDeletedAt(action.historyEntry.id, System.currentTimeMillis())
+                    // Compensating soft-delete tombstone for created history entry
+                    historyDao.setDeletedAt(action.historyEntry.id, now)
+                    // Restore any history entry that was replaced by this review
+                    action.replacedHistoryEntryId?.takeIf { it.isNotBlank() }?.let { replacedId ->
+                        historyDao.setDeletedAt(replacedId, null)
+                    }
+                }
+                is UndoableAction.CramEvaluationAction -> {
+                    if (deckDao.getById(action.previousCardState.deckId) != null) {
+                        cardDao.insertIgnore(listOf(action.previousCardState))
+                        cardDao.updateAll(listOf(action.previousCardState))
+                    }
+                    val existingState = cramSessionDao.getQuestionState(action.sessionId, action.previousCardState.id)
+                    if (existingState != null) {
+                        val restoredEval = action.previousEvaluationName?.let { name ->
+                            runCatching { CramEvaluation.valueOf(name) }.getOrNull()
+                        }
+                        cramSessionDao.upsertQuestionState(
+                            existingState.copy(
+                                selectedChoiceLabel = action.previousSelectedChoiceLabel,
+                                evaluation = restoredEval,
+                                evaluatedAt = if (restoredEval != null) existingState.evaluatedAt ?: now else null,
+                                isRationaleRevealed = true,
+                                updatedAt = now
+                            )
+                        )
+                        val session = cramSessionDao.getSessionById(action.sessionId)
+                        if (session != null) {
+                            val states = cramSessionDao.getQuestionStatesForSessionOnce(action.sessionId)
+                            val summary = CramSessionEngine.computeScoreSummary(session.totalQuestions, states)
+                            cramSessionDao.upsertSession(
+                                session.copy(
+                                    evaluatedCount = summary.evaluatedCount,
+                                    correctCount = summary.correctCount,
+                                    wrongCount = summary.wrongCount,
+                                    scoreOutOf100 = summary.scoreOutOf100,
+                                    accuracyPercent = summary.accuracyPercent,
+                                    updatedAt = now
+                                )
+                            )
+                        }
+                    }
                 }
                 is UndoableAction.ToggleDeckFavorite -> deckDao.setFavorite(action.deckId, action.previousFavorite)
                 is UndoableAction.ToggleCardFavorite -> cardDao.setFavorite(action.cardId, action.previousFavorite)
@@ -3754,6 +3832,7 @@ class RushRepository(
     }
 
     suspend fun applyRedo(action: UndoableAction) {
+        val now = System.currentTimeMillis()
         db.withTransaction {
             when (action) {
                 is UndoableAction.ReviewAction -> {
@@ -3766,6 +3845,44 @@ class RushRepository(
                         deckDao.updateLastStudied(parentId, action.newDeckLastStudied)
                     }
                     historyDao.setDeletedAt(action.historyEntry.id, null)
+                    action.replacedHistoryEntryId?.takeIf { it.isNotBlank() }?.let { replacedId ->
+                        historyDao.setDeletedAt(replacedId, now)
+                    }
+                }
+                is UndoableAction.CramEvaluationAction -> {
+                    if (deckDao.getById(action.updatedCardState.deckId) != null) {
+                        cardDao.insertIgnore(listOf(action.updatedCardState))
+                        cardDao.updateAll(listOf(action.updatedCardState))
+                    }
+                    val existingState = cramSessionDao.getQuestionState(action.sessionId, action.updatedCardState.id)
+                    if (existingState != null) {
+                        val nextEval = action.newEvaluationName?.let { name ->
+                            runCatching { CramEvaluation.valueOf(name) }.getOrNull()
+                        }
+                        cramSessionDao.upsertQuestionState(
+                            existingState.copy(
+                                evaluation = nextEval,
+                                evaluatedAt = if (nextEval != null) now else null,
+                                isRationaleRevealed = true,
+                                updatedAt = now
+                            )
+                        )
+                        val session = cramSessionDao.getSessionById(action.sessionId)
+                        if (session != null) {
+                            val states = cramSessionDao.getQuestionStatesForSessionOnce(action.sessionId)
+                            val summary = CramSessionEngine.computeScoreSummary(session.totalQuestions, states)
+                            cramSessionDao.upsertSession(
+                                session.copy(
+                                    evaluatedCount = summary.evaluatedCount,
+                                    correctCount = summary.correctCount,
+                                    wrongCount = summary.wrongCount,
+                                    scoreOutOf100 = summary.scoreOutOf100,
+                                    accuracyPercent = summary.accuracyPercent,
+                                    updatedAt = now
+                                )
+                            )
+                        }
+                    }
                 }
                 is UndoableAction.ToggleDeckFavorite -> deckDao.setFavorite(action.deckId, !action.previousFavorite)
                 is UndoableAction.ToggleCardFavorite -> cardDao.setFavorite(action.cardId, !action.previousFavorite)

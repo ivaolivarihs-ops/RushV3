@@ -23,9 +23,32 @@ sealed interface UndoableAction {
         val newDeckLastStudied: Long,
         val historyEntry: ReviewHistoryEntity,
         val parentDeckId: String? = null,
-        val previousParentDeckLastStudied: Long? = null
+        val previousParentDeckLastStudied: Long? = null,
+        val txId: String = historyEntry.id,
+        val replacedHistoryEntryId: String? = null,
+        val previousSelectedChoiceLabel: String? = null,
+        val previousJudgment: String? = null,
+        val cardIndex: Int = 0,
+        val synced: Boolean = false,
+        val revertedAt: Long? = null
     ) : UndoableAction {
         override val description: String = "Review card"
+    }
+
+    @Serializable
+    data class CramEvaluationAction(
+        val txId: String,
+        val sessionId: String,
+        val cardIndex: Int,
+        val previousCardState: CardEntity,
+        val updatedCardState: CardEntity,
+        val previousSelectedChoiceLabel: String? = null,
+        val previousEvaluationName: String? = null,
+        val newEvaluationName: String? = null,
+        val synced: Boolean = false,
+        val revertedAt: Long? = null
+    ) : UndoableAction {
+        override val description: String = "Cram evaluation"
     }
 
     @Serializable

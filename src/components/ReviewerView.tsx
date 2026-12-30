@@ -1,5 +1,5 @@
-import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Clock, RotateCcw, XCircle } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Check, CheckCircle2, Clock, RotateCcw, Undo2 } from 'lucide-react';
 import type {
   CardEntity,
   CramDifficulty,
@@ -13,7 +13,16 @@ import {
   isMinuteBasedLearningCard,
   remainingSecondsUntil,
 } from '../utils/deckOrganizer';
-import { DEFAULT_RECALL_SCHEDULING_SETTINGS, previewRecallCardRatings, type RecallSchedulingSettings } from '../utils/recallScheduler';
+import {
+  DEFAULT_RECALL_SCHEDULING_SETTINGS,
+  previewRecallCardRatings,
+  type RecallSchedulingSettings,
+} from '../utils/recallScheduler';
+import {
+  formatProvenanceLabel,
+  recordStudentJudgmentInMetadata,
+  toggleSelectedChoice,
+} from '../utils/mcqAdaptive';
 import { parseClozeSegments, resolveEffectiveCardType, resolveMcqMetadata } from '../utils/noteCodec';
 import { AdaptiveFitText } from './AdaptiveFitText';
 
@@ -37,17 +46,58 @@ function formatScheduledDate(epochMs: number): string {
   });
 }
 
+export interface ReviewSubmissionContext {
+  cardIndex: number;
+  completedCount: number;
+  selectedChoices: string[];
+  judgment: 'RIGHT' | 'WRONG' | null;
+  preJudgmentCardSnapshot?: CardEntity;
+  nextTypeMetadataJson?: string | null;
+  isMultiSelect?: boolean;
+  /** If student pressed Mark Right/Wrong on this same card first, merge that tx into this review tx */
+  pendingEvidenceTxId?: string | null;
+}
+
+export interface McqJudgmentContext {
+  cardIndex: number;
+  completedCount: number;
+  selectedChoices: string[];
+  isMultiSelect: boolean;
+  preJudgmentCardSnapshot: CardEntity;
+  nextTypeMetadataJson: string;
+  previousJudgment: 'RIGHT' | 'WRONG' | null;
+  previousPendingTxId?: string | null;
+}
+
+export interface RevertRestoreToken {
+  tokenId: string;
+  cardId: string;
+  cardIndex: number;
+  completedCount: number;
+  selectedChoices: string[];
+  judgment: 'RIGHT' | 'WRONG' | null;
+  restoredCard: CardEntity;
+}
+
 interface ReviewerViewProps {
   deck: DeckEntity;
   cards: CardEntity[];
   mode: 'RECALL' | 'CRAM';
   filter: StudyCardFilter;
-  onRateCard: (cardId: string, rating: ReviewRating) => void;
+  onRateCard: (cardId: string, rating: ReviewRating, ctx?: ReviewSubmissionContext) => void;
+  onRecordMcqJudgment?: (
+    cardId: string,
+    judgment: 'RIGHT' | 'WRONG',
+    ctx: McqJudgmentContext,
+  ) => string | null;
+  canRevertLastReview?: boolean;
+  revertRestoreToken?: RevertRestoreToken | null;
+  onRevertLastReview?: () => void;
   schedulingSettings?: RecallSchedulingSettings;
   fsrsWeights?: readonly number[];
   alreadyNewToday?: number;
   alreadyReviewsToday?: number;
-  onTagCramDifficulty: (cardId: string, difficulty: CramDifficulty) => void;
+  onTagCramDifficulty: (cardId: string, difficulty: CramDifficulty, ctx?: ReviewSubmissionContext) => void;
   onExit: () => void;
 }
 
@@ -57,6 +107,10 @@ export function ReviewerView({
   mode,
   filter,
   onRateCard,
+  onRecordMcqJudgment,
+  canRevertLastReview = false,
+  revertRestoreToken = null,
+  onRevertLastReview,
   schedulingSettings = DEFAULT_RECALL_SCHEDULING_SETTINGS,
   fsrsWeights,
   alreadyNewToday = 0,
@@ -80,8 +134,6 @@ export function ReviewerView({
     [typedCards],
   );
 
-  // Initialize queue once per deck/mode/filter session with due + minute-based learning + NEW cards;
-  // day-based and week-based future cards stay locked until their actual FSRS due date.
   const queueOptions = useMemo(
     () => ({
       reviewOrder: schedulingSettings.reviewOrder ?? 'DUE_FIRST',
@@ -91,7 +143,14 @@ export function ReviewerView({
       alreadyNewToday,
       alreadyReviewsToday,
     }),
-    [schedulingSettings.reviewOrder, schedulingSettings.newCardsPerDay, schedulingSettings.maxReviewsPerDay, schedulingSettings.learnAheadMinutes, alreadyNewToday, alreadyReviewsToday],
+    [
+      schedulingSettings.reviewOrder,
+      schedulingSettings.newCardsPerDay,
+      schedulingSettings.maxReviewsPerDay,
+      schedulingSettings.learnAheadMinutes,
+      alreadyNewToday,
+      alreadyReviewsToday,
+    ],
   );
   const learnAheadCutoffMs = (nowMs: number) =>
     nowMs + Math.max(0, schedulingSettings.learnAheadMinutes ?? 20) * 60_000;
@@ -102,8 +161,12 @@ export function ReviewerView({
   });
   const [index, setIndex] = useState(0);
   const [revealed, setRevealed] = useState(false);
-  const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
+  const [selectedChoices, setSelectedChoices] = useState<string[]>([]);
+  const [studentJudgment, setStudentJudgment] = useState<'RIGHT' | 'WRONG' | null>(null);
+  const [pendingEvidenceTxId, setPendingEvidenceTxId] = useState<string | null>(null);
+  const [preJudgmentSnapshot, setPreJudgmentSnapshot] = useState<CardEntity | null>(null);
   const [completed, setCompleted] = useState(0);
+  const lastAppliedRevertTokenRef = useRef<string | null>(null);
 
   // Reset cleanly if user switches deck, mode, or card filter.
   useEffect(() => {
@@ -111,11 +174,45 @@ export function ReviewerView({
     setQueue(mode === 'RECALL' ? buildRecallStudyQueue(typedCards, now, queueOptions) : typedCards);
     setIndex(0);
     setRevealed(false);
-    setSelectedChoice(null);
+    setSelectedChoices([]);
+    setStudentJudgment(null);
+    setPendingEvidenceTxId(null);
+    setPreJudgmentSnapshot(null);
     setCompleted(0);
     setResumeVersion((v) => v + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deck.id, mode, filter]);
+
+  // Apply Revert restore signal: return to SAME card with Back STILL VISIBLE and previous selections restored.
+  useEffect(() => {
+    if (!revertRestoreToken) return;
+    if (lastAppliedRevertTokenRef.current === revertRestoreToken.tokenId) return;
+    lastAppliedRevertTokenRef.current = revertRestoreToken.tokenId;
+
+    setQueue((prev) => {
+      const targetIdx = Math.max(0, revertRestoreToken.cardIndex);
+      const next = [...prev];
+      const existingAt = next.findIndex((c) => c.id === revertRestoreToken.cardId);
+      if (existingAt === -1) {
+        if (targetIdx <= next.length) {
+          next.splice(targetIdx, 0, revertRestoreToken.restoredCard);
+        } else {
+          next.push(revertRestoreToken.restoredCard);
+        }
+      } else {
+        next[existingAt] = revertRestoreToken.restoredCard;
+      }
+      return next;
+    });
+    setIndex(Math.max(0, revertRestoreToken.cardIndex));
+    setCompleted(Math.max(0, revertRestoreToken.completedCount));
+    setSelectedChoices([...revertRestoreToken.selectedChoices]);
+    setStudentJudgment(revertRestoreToken.judgment);
+    setPendingEvidenceTxId(null);
+    setPreJudgmentSnapshot(null);
+    setRevealed(true);
+    setResumeVersion((v) => v + 1);
+  }, [revertRestoreToken]);
 
   const unreviewedCardIds = useMemo(() => {
     const set = new Set<string>();
@@ -125,13 +222,11 @@ export function ReviewerView({
     return set;
   }, [queue, index]);
 
-  // Cards NOT currently unreviewed in the active queue that belong to this deck/filter.
   const trackedPendingSource = useMemo(
     () => (mode === 'RECALL' ? typedCards.filter((c) => !unreviewedCardIds.has(c.id)) : []),
     [mode, typedCards, unreviewedCardIds],
   );
 
-  // Minute-based learning/relearning cards eligible inside the configured learnAheadMinutes window.
   const continuousMinuteCards = useMemo(() => {
     if (mode !== 'RECALL') return [];
     const cutoff = learnAheadCutoffMs(Date.now());
@@ -139,7 +234,6 @@ export function ReviewerView({
     return collectContinuousMinuteCards(eligible, unreviewedCardIds);
   }, [mode, trackedPendingSource, unreviewedCardIds, schedulingSettings.learnAheadMinutes, resumeVersion]);
 
-  // Earliest strictly day/week-based future review timestamp across this deck/filter.
   const earliestDayDueAtMs = useMemo(() => {
     if (mode !== 'RECALL') return null;
     const now = Date.now();
@@ -156,8 +250,6 @@ export function ReviewerView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, typedCards, resumeVersion]);
 
-  // Safety net: if the current batch reaches the end while any minute-based card remains,
-  // append them synchronously before paint so zero waiting or completion screen ever flashes.
   useLayoutEffect(() => {
     if (mode !== 'RECALL') return;
     if (index >= queue.length && continuousMinuteCards.length > 0) {
@@ -173,7 +265,6 @@ export function ReviewerView({
     }
   }, [mode, index, queue.length, continuousMinuteCards]);
 
-  // Recalculate day-based remaining time when returning from background.
   useEffect(() => {
     const syncOnResume = () => setResumeVersion((v) => v + 1);
     const onVisibility = () => {
@@ -200,7 +291,6 @@ export function ReviewerView({
     dayCountdownTargetMs !== null ? remainingSecondsUntil(dayCountdownTargetMs, Date.now()) : 0,
   );
 
-  // Update day-based due countdown only on the completion/day-locked screen (never for minute steps).
   useEffect(() => {
     if (!isCompletionScreen || dayCountdownTargetMs === null) {
       setDayRemainingSec(0);
@@ -231,21 +321,81 @@ export function ReviewerView({
   }, [isCompletionScreen, dayCountdownTargetMs, resumeVersion]);
 
   const ratingPreviews = useMemo(
-    () => (card && mode === 'RECALL' ? previewRecallCardRatings(card, Date.now(), schedulingSettings, fsrsWeights) : null),
+    () =>
+      card && mode === 'RECALL'
+        ? previewRecallCardRatings(card, Date.now(), schedulingSettings, fsrsWeights)
+        : null,
     [card, mode, schedulingSettings, fsrsWeights, resumeVersion],
   );
 
+  const resetCardInteractionState = () => {
+    setRevealed(false);
+    setSelectedChoices([]);
+    setStudentJudgment(null);
+    setPendingEvidenceTxId(null);
+    setPreJudgmentSnapshot(null);
+  };
+
+  const handleMcqJudgmentClick = (
+    activeCard: CardEntity,
+    mcqMeta: NonNullable<ReturnType<typeof resolveMcqMetadata>>,
+    judgment: 'RIGHT' | 'WRONG',
+  ) => {
+    const baseSnapshot = preJudgmentSnapshot ?? { ...activeCard };
+    if (!preJudgmentSnapshot) {
+      setPreJudgmentSnapshot(baseSnapshot);
+    }
+    const nextMetadataJson = recordStudentJudgmentInMetadata(
+      baseSnapshot,
+      mcqMeta.question,
+      mcqMeta.choices,
+      selectedChoices,
+      judgment,
+      mcqMeta.isMultiSelect,
+      Date.now(),
+    );
+    const prevJudgment = studentJudgment;
+    setStudentJudgment(judgment);
+
+    if (onRecordMcqJudgment) {
+      const txId = onRecordMcqJudgment(activeCard.id, judgment, {
+        cardIndex: index,
+        completedCount: completed,
+        selectedChoices: [...selectedChoices],
+        isMultiSelect: mcqMeta.isMultiSelect,
+        preJudgmentCardSnapshot: baseSnapshot,
+        nextTypeMetadataJson: nextMetadataJson,
+        previousJudgment: prevJudgment,
+        previousPendingTxId: pendingEvidenceTxId,
+      });
+      if (txId) setPendingEvidenceTxId(txId);
+    }
+  };
+
   const handleRecallRating = (ratedCard: CardEntity, rating: ReviewRating) => {
     const predicted = ratingPreviews?.[rating]?.updatedCard;
-    onRateCard(ratedCard.id, rating);
+    const eff = resolveEffectiveCardType(ratedCard);
+    const mcqMeta = eff === 'MULTIPLE_CHOICE' ? resolveMcqMetadata(ratedCard) : null;
 
-    // If this was the last card in the current batch, immediately append all minute-based
-    // cards (including this card if its new FSRS step is measured in minutes) in chronological
-    // dueAt order so reviewing continues smoothly without any waiting screen or interruption.
+    onRateCard(ratedCard.id, rating, {
+      cardIndex: index,
+      completedCount: completed,
+      selectedChoices: [...selectedChoices],
+      judgment: studentJudgment,
+      preJudgmentCardSnapshot: preJudgmentSnapshot ?? undefined,
+      nextTypeMetadataJson: ratedCard.typeMetadataJson,
+      isMultiSelect: mcqMeta?.isMultiSelect,
+      pendingEvidenceTxId,
+    });
+
     if (index + 1 >= queue.length) {
       const cutoff = learnAheadCutoffMs(Date.now());
       const candidates: CardEntity[] = continuousMinuteCards.filter((c) => c.id !== ratedCard.id);
-      if (predicted && isMinuteBasedLearningCard(predicted) && (predicted.dueAt ?? Number.POSITIVE_INFINITY) <= cutoff) {
+      if (
+        predicted &&
+        isMinuteBasedLearningCard(predicted) &&
+        (predicted.dueAt ?? Number.POSITIVE_INFINITY) <= cutoff
+      ) {
         candidates.push(predicted);
       }
       const nextBatch = collectContinuousMinuteCards(candidates, new Set());
@@ -254,15 +404,25 @@ export function ReviewerView({
       }
     }
 
-    setRevealed(false);
-    setSelectedChoice(null);
+    resetCardInteractionState();
     setCompleted((n) => n + 1);
     setIndex((i) => i + 1);
   };
 
-  const advanceCram = () => {
-    setRevealed(false);
-    setSelectedChoice(null);
+  const handleCramTag = (cramCard: CardEntity, difficulty: CramDifficulty) => {
+    const eff = resolveEffectiveCardType(cramCard);
+    const mcqMeta = eff === 'MULTIPLE_CHOICE' ? resolveMcqMetadata(cramCard) : null;
+    onTagCramDifficulty(cramCard.id, difficulty, {
+      cardIndex: index,
+      completedCount: completed,
+      selectedChoices: [...selectedChoices],
+      judgment: studentJudgment,
+      preJudgmentCardSnapshot: preJudgmentSnapshot ?? undefined,
+      nextTypeMetadataJson: cramCard.typeMetadataJson,
+      isMultiSelect: mcqMeta?.isMultiSelect,
+      pendingEvidenceTxId,
+    });
+    resetCardInteractionState();
     setCompleted((n) => n + 1);
     setIndex((i) => i + 1);
   };
@@ -313,14 +473,25 @@ export function ReviewerView({
           )}
 
           <div className="flex flex-wrap justify-center gap-2.5 pt-2">
+            {canRevertLastReview && onRevertLastReview && (
+              <button
+                type="button"
+                data-testid="revert-review-btn"
+                onClick={onRevertLastReview}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium border"
+                style={{ borderColor: 'var(--rush-border)', backgroundColor: 'var(--rush-surface)' }}
+              >
+                <Undo2 className="w-4 h-4" />
+                <span>Revert Last</span>
+              </button>
+            )}
             {!showingEmptyDayLock && queue.length > 0 && mode === 'CRAM' && (
               <button
                 type="button"
                 onClick={() => {
                   setIndex(0);
                   setCompleted(0);
-                  setRevealed(false);
-                  setSelectedChoice(null);
+                  resetCardInteractionState();
                 }}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium"
                 style={{ backgroundColor: 'var(--rush-surface-2)' }}
@@ -346,7 +517,7 @@ export function ReviewerView({
   const effType = resolveEffectiveCardType(card);
   const mcq = effType === 'MULTIPLE_CHOICE' ? resolveMcqMetadata(card) : null;
   const clozeSegs = effType === 'CLOZE' ? parseClozeSegments(card.front) : null;
-  const isCorrect = mcq && selectedChoice ? selectedChoice === mcq.correctLabel : null;
+  const answerText = mcq ? mcq.rationale || card.back : card.back;
 
   return (
     <div className="px-4 sm:px-6 py-5 max-w-3xl mx-auto space-y-5 pb-24">
@@ -362,9 +533,24 @@ export function ReviewerView({
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold leading-snug">{deck.title}</div>
           <div className="text-xs tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
-            {mode === 'RECALL' ? 'Recall' : 'Cram'} · {filter === 'MCQ' ? 'Multiple Choice' : 'Flashcards'} · {index + 1} / {queue.length}
+            {mode === 'RECALL' ? 'Recall' : 'Cram'} · {filter === 'MCQ' ? 'Multiple Choice' : 'Flashcards'} ·{' '}
+            {index + 1} / {queue.length}
           </div>
         </div>
+        {onRevertLastReview && (
+          <button
+            type="button"
+            data-testid="revert-review-btn"
+            disabled={!canRevertLastReview}
+            onClick={onRevertLastReview}
+            title={canRevertLastReview ? 'Revert last review and return to previous card' : 'Nothing to revert'}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-opacity disabled:opacity-40 disabled:cursor-not-allowed hover:opacity-85 shrink-0"
+            style={{ borderColor: 'var(--rush-border)', backgroundColor: 'var(--rush-surface)' }}
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            <span>Revert</span>
+          </button>
+        )}
       </div>
 
       {/* Progress bar */}
@@ -382,70 +568,162 @@ export function ReviewerView({
       <div className="rounded-3xl p-6 sm:p-8 rush-card space-y-6" data-testid="active-study-card">
         {mcq ? (
           <div className="space-y-5">
-            <h2 className="text-lg sm:text-xl font-semibold leading-snug">{mcq.question}</h2>
+            <div className="space-y-2">
+              {mcq.isMultiSelect && (
+                <div
+                  data-testid="mcq-sata-badge"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold tracking-wide uppercase"
+                  style={{
+                    borderColor: 'var(--rush-border)',
+                    backgroundColor: 'var(--rush-surface-2)',
+                    color: 'var(--rush-on-surface)',
+                  }}
+                >
+                  Select all that apply
+                </div>
+              )}
+              <h2 className="text-lg sm:text-xl font-semibold leading-snug">{mcq.question}</h2>
+            </div>
+
+            {/* Neutral choice indicators: NO automatic red/green coloring before or after reveal */}
             <div className="space-y-2.5">
               {mcq.choices.map((ch) => {
-                const chosen = selectedChoice === ch.label;
-                const isAnswer = ch.label === mcq.correctLabel;
-                let border = 'var(--rush-border)';
-                let bg = 'var(--rush-surface)';
-                if (revealed) {
-                  if (isAnswer) {
-                    border = '#16a34a';
-                    bg = 'rgba(22, 163, 74, 0.14)';
-                  } else if (chosen && !isAnswer) {
-                    border = '#dc2626';
-                    bg = 'rgba(220, 38, 38, 0.14)';
-                  }
-                }
+                const chosen = selectedChoices.includes(ch.label.toUpperCase());
                 return (
                   <button
-                    key={ch.label}
+                    key={ch.choiceId ?? ch.label}
                     type="button"
-                    disabled={revealed}
+                    data-testid={`mcq-choice-${ch.label}`}
+                    data-selected={chosen ? 'true' : 'false'}
+                    aria-pressed={chosen}
                     onClick={() => {
-                      setSelectedChoice(ch.label);
-                      setRevealed(true);
+                      setSelectedChoices((prev) => toggleSelectedChoice(prev, ch.label, mcq.isMultiSelect));
                     }}
                     className="w-full text-left p-4 rounded-2xl border flex items-start gap-3 transition-colors"
-                    style={{ borderColor: border, backgroundColor: bg }}
+                    style={{
+                      borderColor: chosen ? 'var(--rush-on-surface)' : 'var(--rush-border)',
+                      backgroundColor: chosen ? 'var(--rush-surface-2)' : 'var(--rush-surface)',
+                      boxShadow: chosen ? 'inset 0 0 0 1px var(--rush-on-surface)' : 'none',
+                    }}
                   >
-                    <span className="font-semibold text-sm w-5 shrink-0">{ch.label}.</span>
-                    <span className="text-sm leading-snug flex-1">{ch.text}</span>
-                    {revealed && isAnswer && <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />}
-                    {revealed && chosen && !isAnswer && <XCircle className="w-5 h-5 text-red-500 shrink-0" />}
+                    {/* Crisp neutral white indicator circle (single) or square (SATA) */}
+                    <span
+                      className={`mt-0.5 w-6 h-6 shrink-0 flex items-center justify-center border text-xs font-bold ${
+                        mcq.isMultiSelect ? 'rounded-md' : 'rounded-full'
+                      }`}
+                      style={{
+                        backgroundColor: '#ffffff',
+                        borderColor: chosen ? '#0f172a' : '#cbd5e1',
+                        color: '#0f172a',
+                        boxShadow: chosen ? '0 0 0 2px rgba(15, 23, 42, 0.18)' : 'none',
+                      }}
+                    >
+                      {chosen && mcq.isMultiSelect ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : ch.label}
+                    </span>
+                    <span className="text-sm leading-snug flex-1 pt-0.5">
+                      {mcq.isMultiSelect && <span className="font-semibold mr-1.5">{ch.label}.</span>}
+                      {ch.text}
+                    </span>
                   </button>
                 );
               })}
             </div>
 
             {revealed && (
-              <div className="pt-4 border-t space-y-2.5" style={{ borderColor: 'var(--rush-border)' }}>
-                <div className="text-sm font-semibold">
-                  {isCorrect ? (
-                    <span className="text-emerald-600 dark:text-emerald-400">Correct!</span>
-                  ) : (
-                    <span className="text-red-500">Incorrect — Correct answer: {mcq.correctLabel}</span>
-                  )}
+              <div
+                data-testid="mcq-answer-section"
+                className="pt-4 border-t space-y-3"
+                style={{ borderColor: 'var(--rush-border)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="text-xs font-semibold uppercase tracking-wide"
+                    style={{ color: 'var(--rush-on-muted)' }}
+                  >
+                    Answer &amp; Rationale
+                  </span>
+                  <span
+                    data-testid="mcq-provenance-label"
+                    className="text-[11px] font-medium px-2 py-0.5 rounded-md border"
+                    style={{
+                      borderColor: 'var(--rush-border)',
+                      color: 'var(--rush-on-muted)',
+                      backgroundColor: 'var(--rush-surface-2)',
+                    }}
+                  >
+                    {formatProvenanceLabel(mcq.answerStatus)}
+                  </span>
                 </div>
-                {mcq.rationale && (
-                  <div className="text-sm leading-relaxed">
-                    <span className="font-semibold">Rationale: </span>
-                    {mcq.rationale}
+
+                {answerText ? (
+                  <div className="text-sm leading-relaxed whitespace-pre-wrap">{answerText}</div>
+                ) : (
+                  <div className="text-sm italic" style={{ color: 'var(--rush-on-muted)' }}>
+                    No answer text saved on this card.
                   </div>
                 )}
+
                 {card.notes && (
-                  <div className="text-xs leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
+                  <div
+                    className="text-xs leading-relaxed whitespace-pre-wrap pt-1"
+                    style={{ color: 'var(--rush-on-muted)' }}
+                  >
                     <span className="font-semibold">Notes: </span>
                     {card.notes}
                   </div>
                 )}
+
+                {/* Student-controlled self-judgment (silent offline evidence; never auto-colors choices) */}
+                <div className="pt-2 space-y-2">
+                  <div className="flex items-center justify-between text-xs" style={{ color: 'var(--rush-on-muted)' }}>
+                    <span>How did you do?</span>
+                    {selectedChoices.length > 0 ? (
+                      <span className="tabular-nums">Selected: {selectedChoices.join(', ')}</span>
+                    ) : (
+                      <span>No choice selected (evidence won&apos;t be recorded)</span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      data-testid="mcq-mark-wrong-btn"
+                      aria-pressed={studentJudgment === 'WRONG'}
+                      onClick={() => handleMcqJudgmentClick(card, mcq, 'WRONG')}
+                      className="min-h-[42px] px-3 py-2 rounded-xl border text-sm font-semibold transition-opacity hover:opacity-90"
+                      style={{
+                        borderColor: studentJudgment === 'WRONG' ? 'var(--rush-on-surface)' : 'var(--rush-border)',
+                        backgroundColor:
+                          studentJudgment === 'WRONG' ? 'var(--rush-surface-2)' : 'var(--rush-surface)',
+                        boxShadow:
+                          studentJudgment === 'WRONG' ? 'inset 0 0 0 1px var(--rush-on-surface)' : 'none',
+                      }}
+                    >
+                      {studentJudgment === 'WRONG' ? 'Marked Wrong' : 'Wrong'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="mcq-mark-right-btn"
+                      aria-pressed={studentJudgment === 'RIGHT'}
+                      onClick={() => handleMcqJudgmentClick(card, mcq, 'RIGHT')}
+                      className="min-h-[42px] px-3 py-2 rounded-xl border text-sm font-semibold transition-opacity hover:opacity-90"
+                      style={{
+                        borderColor: studentJudgment === 'RIGHT' ? 'var(--rush-on-surface)' : 'var(--rush-border)',
+                        backgroundColor:
+                          studentJudgment === 'RIGHT' ? 'var(--rush-surface-2)' : 'var(--rush-surface)',
+                        boxShadow:
+                          studentJudgment === 'RIGHT' ? 'inset 0 0 0 1px var(--rush-on-surface)' : 'none',
+                      }}
+                    >
+                      {studentJudgment === 'RIGHT' ? 'Marked Right' : 'Right'}
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>
         ) : (
           <div className="space-y-6">
-            <div className="text-lg sm:text-xl font-semibold leading-relaxed">
+            <div className="text-lg sm:text-xl font-semibold leading-relaxed whitespace-pre-wrap">
               {clozeSegs ? (
                 clozeSegs.map((seg, i) =>
                   seg.isCloze ? (
@@ -480,9 +758,9 @@ export function ReviewerView({
 
             {revealed && (
               <div className="pt-5 border-t space-y-3" style={{ borderColor: 'var(--rush-border)' }}>
-                <div className="text-base leading-relaxed">{card.back}</div>
+                <div className="text-base leading-relaxed whitespace-pre-wrap">{card.back}</div>
                 {card.notes && (
-                  <p className="text-xs leading-relaxed" style={{ color: 'var(--rush-on-muted)' }}>
+                  <p className="text-xs leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--rush-on-muted)' }}>
                     {card.notes}
                   </p>
                 )}
@@ -496,6 +774,7 @@ export function ReviewerView({
       {!revealed ? (
         <button
           type="button"
+          data-testid="show-answer-btn"
           onClick={() => setRevealed(true)}
           className="w-full min-h-[50px] rounded-2xl text-sm font-semibold"
           style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
@@ -553,10 +832,7 @@ export function ReviewerView({
             <button
               key={btn.d}
               type="button"
-              onClick={() => {
-                onTagCramDifficulty(card.id, btn.d);
-                advanceCram();
-              }}
+              onClick={() => handleCramTag(card, btn.d)}
               className="h-full min-h-[3rem] px-2 py-2 rounded-2xl font-semibold rush-card hover:opacity-85 flex items-center justify-center min-w-0"
             >
               <AdaptiveFitText

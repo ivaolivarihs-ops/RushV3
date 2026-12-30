@@ -1,0 +1,341 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { CardEntity, ReviewHistoryEntity } from '../types/rush';
+import {
+  applyReversibleReviewRollback,
+  computeChoiceFingerprint,
+  decodeSelectedLabels,
+  detectSataQuestion,
+  encodeSelectedLabels,
+  ensureStableChoices,
+  formatProvenanceLabel,
+  parseCardTypeMetadataSafe,
+  reconcileChoicesAndEvidence,
+  recordStudentJudgmentInMetadata,
+  resolveAnswerProvenance,
+  resolveEffectiveMultiSelect,
+  toggleSelectedChoice,
+  type ReversibleReviewTransaction,
+} from './mcqAdaptive';
+import { scheduleRecallCard } from './recallScheduler';
+
+function makeMcqCard(overrides: Partial<CardEntity> = {}): CardEntity {
+  return {
+    id: overrides.id ?? 'card-mcq-1',
+    deckId: overrides.deckId ?? 'deck-1',
+    front: overrides.front ?? 'Which intervention is priority?\nA. Assess airway\nB. Call family\nC. Offer food',
+    back: overrides.back ?? 'Assess airway first (ABCs).',
+    notes: overrides.notes ?? 'Always ABC.',
+    categoryId: null,
+    cardType: overrides.cardType ?? 'MULTIPLE_CHOICE',
+    typeMetadataJson: overrides.typeMetadataJson ?? null,
+    isFavorite: false,
+    cramDifficulty: overrides.cramDifficulty ?? 'NONE',
+    cramReviewCount: overrides.cramReviewCount ?? 0,
+    lastCramStudiedAt: overrides.lastCramStudiedAt ?? null,
+    status: overrides.status ?? 'NEW',
+    difficulty: overrides.difficulty ?? 5,
+    stability: overrides.stability ?? 0,
+    intervalDays: overrides.intervalDays ?? 0,
+    previousIntervalDays: overrides.previousIntervalDays ?? 0,
+    learningStepIndex: overrides.learningStepIndex ?? 0,
+    reviewCount: overrides.reviewCount ?? 0,
+    correctCount: overrides.correctCount ?? 0,
+    lapses: overrides.lapses ?? 0,
+    lastReviewedAt: overrides.lastReviewedAt ?? null,
+    dueAt: overrides.dueAt ?? null,
+    sortOrder: 0,
+    createdAt: 1_750_000_000_000,
+    updatedAt: 1_750_000_000_000,
+    deletedAt: null,
+  };
+}
+
+test('detectSataQuestion detects valid SATA stems and avoids false positives', () => {
+  assert.equal(detectSataQuestion('Which findings indicate increased ICP? (SATA)'), true);
+  assert.equal(detectSataQuestion('What are manifestations of hypoglycemia? Select all that apply.'), true);
+  assert.equal(detectSataQuestion('Select all applicable nursing interventions.'), true);
+  assert.equal(detectSataQuestion('Which statements are true? Select all correct answers.'), true);
+  assert.equal(detectSataQuestion('Choose all that apply for Digoxin toxicity:'), true);
+  assert.equal(detectSataQuestion('Mark all that apply'), true);
+  assert.equal(detectSataQuestion('Check all that apply'), true);
+  assert.equal(detectSataQuestion('Which labs are abnormal? (select all correct options)'), true);
+
+  // False positive guards
+  assert.equal(detectSataQuestion('Which finding is the single priority action?'), false);
+  assert.equal(detectSataQuestion('What is the antidote for heparin?'), false);
+  assert.equal(detectSataQuestion('Unlike SATA questions, choose the one best answer for this patient.'), false);
+  assert.equal(detectSataQuestion('Do not select all that apply here; pick the primary symptom.'), false);
+  assert.equal(detectSataQuestion('Remember SATA tips when reviewing pharmacology.'), false);
+  assert.equal(detectSataQuestion(''), false);
+});
+
+test('resolveEffectiveMultiSelect honors manual override over auto detection', () => {
+  assert.equal(resolveEffectiveMultiSelect('Select all that apply', { multiSelectOverride: false }), false);
+  assert.equal(resolveEffectiveMultiSelect('Pick one best answer', { multiSelectOverride: true }), true);
+  assert.equal(resolveEffectiveMultiSelect('Select all that apply', { multiSelectOverride: null }), true);
+  assert.equal(resolveEffectiveMultiSelect('Pick one best answer', undefined), false);
+});
+
+test('toggleSelectedChoice & label codec handle single and multi-select deterministically', () => {
+  assert.deepEqual(toggleSelectedChoice([], 'B', false), ['B']);
+  assert.deepEqual(toggleSelectedChoice(['B'], 'C', false), ['C']);
+  assert.deepEqual(toggleSelectedChoice(['C'], 'C', false), []);
+
+  assert.deepEqual(toggleSelectedChoice([], 'C', true), ['C']);
+  assert.deepEqual(toggleSelectedChoice(['C'], 'A', true), ['A', 'C']);
+  assert.deepEqual(toggleSelectedChoice(['A', 'C'], 'B', true), ['A', 'B', 'C']);
+  assert.deepEqual(toggleSelectedChoice(['A', 'B', 'C'], 'B', true), ['A', 'C']);
+
+  assert.equal(encodeSelectedLabels(['c', 'a', 'c']), 'A,C');
+  assert.equal(encodeSelectedLabels([]), null);
+  assert.deepEqual(decodeSelectedLabels('C, A'), ['A', 'C']);
+  assert.deepEqual(decodeSelectedLabels('B'), ['B']);
+  assert.deepEqual(decodeSelectedLabels(null), []);
+});
+
+test('single-select adaptive evidence records Right/Wrong cleanly, never infers other choices, never fabricates when unselected', () => {
+  const choices = [
+    { label: 'A', text: 'Assess airway' },
+    { label: 'B', text: 'Call family' },
+    { label: 'C', text: 'Offer food' },
+  ];
+  const card = makeMcqCard();
+
+  // Unselected judgment MUST NOT fabricate any choice evidence
+  const afterUnselected = recordStudentJudgmentInMetadata(card, 'Priority?', choices, [], 'WRONG', false, 1000);
+  const parsedUnselected = parseCardTypeMetadataSafe(afterUnselected);
+  assert.equal(parsedUnselected.mcq?.studentEvidence?.totalUnselectedJudgments, 1);
+  assert.equal(Object.keys(parsedUnselected.mcq?.studentEvidence?.singleByKey ?? {}).length, 0);
+  assert.equal(resolveAnswerProvenance(parsedUnselected.mcq!, false), 'UNRESOLVED');
+
+  // Wrong on B must NOT mark A or C as correct
+  const card2 = { ...card, typeMetadataJson: afterUnselected };
+  const afterWrongB = recordStudentJudgmentInMetadata(card2, 'Priority?', choices, ['B'], 'WRONG', false, 2000);
+  const parsedWrongB = parseCardTypeMetadataSafe(afterWrongB);
+  const singleEntries = Object.values(parsedWrongB.mcq?.studentEvidence?.singleByKey ?? {});
+  assert.equal(singleEntries.length, 1);
+  assert.equal(singleEntries[0].wrongCount, 1);
+  assert.equal(singleEntries[0].rightCount, 0);
+  assert.equal(resolveAnswerProvenance(parsedWrongB.mcq!, false), 'UNRESOLVED');
+
+  // Right on A records student evidence (NEVER labeled medically verified)
+  const card3 = { ...card, typeMetadataJson: afterWrongB };
+  const afterRightA = recordStudentJudgmentInMetadata(card3, 'Priority?', choices, ['A'], 'RIGHT', false, 3000);
+  const parsedRightA = parseCardTypeMetadataSafe(afterRightA);
+  assert.equal(resolveAnswerProvenance(parsedRightA.mcq!, false), 'STUDENT_EVIDENCE');
+  assert.equal(formatProvenanceLabel('STUDENT_EVIDENCE'), 'Student-Reported Evidence');
+
+  // Conflicting feedback on A flips status to CONFLICTING without overwriting imported key
+  const card4 = { ...card, typeMetadataJson: afterRightA };
+  const afterConflict = recordStudentJudgmentInMetadata(card4, 'Priority?', choices, ['A'], 'WRONG', false, 4000);
+  const parsedConflict = parseCardTypeMetadataSafe(afterConflict);
+  assert.equal(parsedConflict.mcq?.studentEvidence?.derivedStatus, 'CONFLICTING');
+  assert.equal(resolveAnswerProvenance(parsedConflict.mcq!, false), 'CONFLICTING');
+});
+
+test('multi-select (SATA) evidence tracks combinations separately from single-select', () => {
+  const choices = [
+    { label: 'A', text: 'Fever' },
+    { label: 'B', text: 'Oriented' },
+    { label: 'C', text: 'Decorticate posturing' },
+  ];
+  const card = makeMcqCard({ front: 'Signs of increased ICP? (SATA)' });
+
+  const json1 = recordStudentJudgmentInMetadata(card, 'Signs of increased ICP? (SATA)', choices, ['A', 'C'], 'RIGHT', true, 1000);
+  const parsed1 = parseCardTypeMetadataSafe(json1);
+  assert.equal(Object.keys(parsed1.mcq?.studentEvidence?.singleByKey ?? {}).length, 0);
+  assert.equal(Object.keys(parsed1.mcq?.studentEvidence?.multiByCombo ?? {}).length, 1);
+  assert.equal(parsed1.mcq?.studentEvidence?.derivedStatus, 'STUDENT_EVIDENCE');
+
+  // Different wrong combo does not corrupt winning combo
+  const json2 = recordStudentJudgmentInMetadata(
+    { ...card, typeMetadataJson: json1 },
+    'Signs of increased ICP? (SATA)',
+    choices,
+    ['A', 'B'],
+    'WRONG',
+    true,
+    2000,
+  );
+  const parsed2 = parseCardTypeMetadataSafe(json2);
+  assert.equal(Object.keys(parsed2.mcq?.studentEvidence?.multiByCombo ?? {}).length, 2);
+  assert.equal(parsed2.mcq?.studentEvidence?.derivedStatus, 'STUDENT_EVIDENCE');
+});
+
+test('reordering preserves choice evidence while editing or removing invalidates ONLY affected evidence', () => {
+  const originalChoices = ensureStableChoices([
+    { label: 'A', text: 'Assess airway' },
+    { label: 'B', text: 'Call family' },
+    { label: 'C', text: 'Offer food' },
+  ]);
+  const card = makeMcqCard({
+    typeMetadataJson: JSON.stringify({
+      mcq: {
+        question: 'Priority?',
+        choices: originalChoices,
+        correctLabel: '',
+        importedCorrectAnswer: 'A',
+      },
+    }),
+  });
+  const withA = recordStudentJudgmentInMetadata(card, 'Priority?', originalChoices, ['A'], 'RIGHT', false, 1000);
+  const withAB = recordStudentJudgmentInMetadata(
+    { ...card, typeMetadataJson: withA },
+    'Priority?',
+    originalChoices,
+    ['B'],
+    'WRONG',
+    false,
+    2000,
+  );
+  const evidence = parseCardTypeMetadataSafe(withAB).mcq!.studentEvidence!;
+
+  // 1. Reorder A and B -> zero invalidations, both records preserved!
+  const reordered = reconcileChoicesAndEvidence(
+    originalChoices,
+    [
+      { label: 'A', text: 'Call family', choiceId: originalChoices[1].choiceId },
+      { label: 'B', text: 'Assess airway', choiceId: originalChoices[0].choiceId },
+      { label: 'C', text: 'Offer food', choiceId: originalChoices[2].choiceId },
+    ],
+    evidence,
+    false,
+  );
+  assert.equal(reordered.invalidatedCount, 0);
+  assert.equal(Object.keys(reordered.studentEvidence?.singleByKey ?? {}).length, 2);
+  assert.equal(reordered.choices[1].choiceId, originalChoices[0].choiceId);
+
+  // 2. Edit B ("Call family" -> "Notify provider") -> ONLY B's evidence invalidated; A stays!
+  const edited = reconcileChoicesAndEvidence(
+    originalChoices,
+    [
+      { label: 'A', text: 'Assess airway', choiceId: originalChoices[0].choiceId },
+      { label: 'B', text: 'Notify provider', choiceId: originalChoices[1].choiceId },
+      { label: 'C', text: 'Offer food', choiceId: originalChoices[2].choiceId },
+    ],
+    evidence,
+    false,
+  );
+  assert.equal(edited.invalidatedCount, 1);
+  assert.ok(edited.studentEvidence?.singleByKey?.[originalChoices[0].choiceId!]);
+  assert.equal(edited.studentEvidence?.singleByKey?.[originalChoices[1].choiceId!], undefined);
+
+  // 3. Remove B -> ONLY B's evidence invalidated; A stays!
+  const removed = reconcileChoicesAndEvidence(
+    originalChoices,
+    [
+      { label: 'A', text: 'Assess airway', choiceId: originalChoices[0].choiceId },
+      { label: 'B', text: 'Offer food', choiceId: originalChoices[2].choiceId },
+    ],
+    evidence,
+    false,
+  );
+  assert.equal(removed.invalidatedCount, 1);
+  assert.ok(removed.studentEvidence?.singleByKey?.[originalChoices[0].choiceId!]);
+  assert.equal(computeChoiceFingerprint('  Assess   Airway '), computeChoiceFingerprint('assess airway'));
+});
+
+test('full reversible review transaction restores FSRS, adaptive metadata, history, selection, Back visible, and is idempotent', () => {
+  const beforeCard = makeMcqCard({
+    status: 'NEW',
+    difficulty: 5.0,
+    stability: 0,
+    intervalDays: 0,
+    reviewCount: 0,
+    correctCount: 0,
+    dueAt: null,
+  });
+  const otherCard = makeMcqCard({ id: 'card-other', reviewCount: 3, correctCount: 3 });
+
+  const choices = [
+    { label: 'A', text: 'Assess airway' },
+    { label: 'B', text: 'Call family' },
+    { label: 'C', text: 'Offer food' },
+  ];
+  const metaAfterJudge = recordStudentJudgmentInMetadata(beforeCard, 'Priority?', choices, ['A'], 'RIGHT', false, 1000);
+  const cardWithEvidence: CardEntity = { ...beforeCard, typeMetadataJson: metaAfterJudge };
+  const scheduled = scheduleRecallCard(cardWithEvidence, 'GOOD', 2000);
+
+  const unrelatedLog: ReviewHistoryEntity = {
+    id: 'log-other',
+    cardId: 'card-other',
+    deckId: 'deck-1',
+    rating: 'GOOD',
+    previousIntervalDays: 1,
+    newIntervalDays: 4,
+    dueAt: 500_000,
+    difficultyAfter: 4.2,
+    stabilityAfter: 3.1,
+    reviewedAt: 500,
+    sessionId: 'prev',
+    durationMs: 1200,
+    deletedAt: null,
+  };
+  const createdLog: ReviewHistoryEntity = {
+    id: 'log-new',
+    cardId: beforeCard.id,
+    deckId: 'deck-1',
+    rating: 'GOOD',
+    previousIntervalDays: 0,
+    newIntervalDays: scheduled.intervalDays,
+    dueAt: scheduled.dueAt,
+    difficultyAfter: scheduled.updatedCard.difficulty,
+    stabilityAfter: scheduled.updatedCard.stability,
+    reviewedAt: 2000,
+    sessionId: 's1',
+    durationMs: 1500,
+    deletedAt: null,
+  };
+
+  const tx: ReversibleReviewTransaction = {
+    txId: 'tx-1',
+    deckId: 'deck-1',
+    parentDeckId: null,
+    mode: 'RECALL',
+    cardId: beforeCard.id,
+    cardIndex: 0,
+    previousCompletedCount: 0,
+    previousCardSnapshot: beforeCard,
+    updatedCardSnapshot: scheduled.updatedCard,
+    previousDeckLastStudiedAt: null,
+    createdHistoryEntryId: 'log-new',
+    replacedHistoryEntryId: null,
+    previousSelectedChoices: ['A'],
+    previousJudgment: 'RIGHT',
+    previousCramEvaluation: null,
+    previousCramDifficulty: 'NONE',
+    recordedAt: 2000,
+  };
+
+  const rolled = applyReversibleReviewRollback(
+    tx,
+    [scheduled.updatedCard, otherCard],
+    [unrelatedLog, createdLog],
+    3000,
+  );
+  assert.equal(rolled.alreadyReverted, false);
+  assert.equal(rolled.restoredShowAnswer, true);
+  assert.deepEqual(rolled.cards[0], beforeCard);
+  assert.deepEqual(rolled.cards[1], otherCard);
+  assert.deepEqual(rolled.reviewHistory, [unrelatedLog]);
+
+  // Idempotency: rolling back the same transaction again is a guaranteed no-op
+  tx.revertedAt = 3000;
+  const second = applyReversibleReviewRollback(tx, rolled.cards, rolled.reviewHistory, 4000);
+  assert.equal(second.alreadyReverted, true);
+  assert.deepEqual(second.cards, rolled.cards);
+  assert.deepEqual(second.reviewHistory, rolled.reviewHistory);
+
+  // Synced compensating tombstone keeps history row soft-deleted instead of hard-deleting
+  const syncedTx: ReversibleReviewTransaction = { ...tx, txId: 'tx-2', synced: true, revertedAt: null };
+  const syncedRoll = applyReversibleReviewRollback(
+    syncedTx,
+    [scheduled.updatedCard, otherCard],
+    [unrelatedLog, createdLog],
+    5000,
+  );
+  const tombstoned = syncedRoll.reviewHistory.find((h) => h.id === 'log-new');
+  assert.ok(tombstoned);
+  assert.equal(tombstoned!.deletedAt, 5000);
+});

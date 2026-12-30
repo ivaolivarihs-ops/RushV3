@@ -42,6 +42,14 @@ import {
   type ManualCategorizationInput,
 } from '../utils/hierarchyCategorizer';
 import { resolveEffectiveCardType } from '../utils/noteCodec';
+import {
+  MCQ_LABELS,
+  ensureStableChoices,
+  parseCardTypeMetadataSafe,
+  reconcileChoicesAndEvidence,
+  resolveAnswerProvenance,
+  resolveEffectiveMultiSelect,
+} from '../utils/mcqAdaptive';
 import { createUuid } from '../utils/sha256';
 import { AdaptiveFitText } from './AdaptiveFitText';
 import { DeckGridTile } from './DeckGridTile';
@@ -877,54 +885,111 @@ export function CardEditorModal({
   const [front, setFront] = useState(initialCard?.front ?? '');
   const [back, setBack] = useState(initialCard?.back ?? '');
   const [notes, setNotes] = useState(initialCard?.notes ?? '');
-  const [choices, setChoices] = useState<string[]>(() => {
-    try {
-      const parsed = initialCard?.typeMetadataJson ? JSON.parse(initialCard.typeMetadataJson) : null;
-      if (parsed?.mcq?.choices?.length) {
-        return parsed.mcq.choices.map((c: { text: string }) => c.text);
-      }
-    } catch {
-      // ignore
+  const existingMeta = parseCardTypeMetadataSafe(initialCard?.typeMetadataJson);
+  const existingMcq = existingMeta.mcq;
+  const [choiceItems, setChoiceItems] = useState<{ choiceId?: string; text: string }[]>(() => {
+    if (existingMcq?.choices?.length) {
+      const stable = ensureStableChoices(existingMcq.choices);
+      return stable.map((c) => ({ choiceId: c.choiceId, text: c.text }));
     }
-    return ['', '', '', ''];
+    return [{ text: '' }, { text: '' }, { text: '' }, { text: '' }];
   });
-  const [correctIdx, setCorrectIdx] = useState(() => {
-    try {
-      const parsed = initialCard?.typeMetadataJson ? JSON.parse(initialCard.typeMetadataJson) : null;
-      const lbl = parsed?.mcq?.correctLabel as string | undefined;
-      if (lbl) return Math.max(0, lbl.charCodeAt(0) - 65);
-    } catch {
-      // ignore
+  const [multiSelectOverride, setMultiSelectOverride] = useState<'AUTO' | 'SATA' | 'SINGLE'>(() => {
+    if (existingMcq?.multiSelectOverride === true) return 'SATA';
+    if (existingMcq?.multiSelectOverride === false) return 'SINGLE';
+    return 'AUTO';
+  });
+  const [manualVerifiedIndices, setManualVerifiedIndices] = useState<number[]>(() => {
+    const manual = existingMcq?.manuallyVerifiedLabels ?? [];
+    if (manual.length > 0) {
+      return manual
+        .map((lbl) => MCQ_LABELS.indexOf(lbl.toUpperCase() as (typeof MCQ_LABELS)[number]))
+        .filter((i) => i >= 0);
     }
-    return 0;
+    return [];
   });
+
+  const moveChoice = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= choiceItems.length) return;
+    setChoiceItems((prev) => {
+      const next = [...prev];
+      const [item] = next.splice(idx, 1);
+      next.splice(target, 0, item);
+      return next;
+    });
+    setManualVerifiedIndices((prev) =>
+      prev.map((i) => {
+        if (i === idx) return target;
+        if (i === target) return idx;
+        return i;
+      }),
+    );
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!front.trim()) return;
     const now = Date.now();
-    const labels = ['A', 'B', 'C', 'D'];
-    const mcqChoices = choices
-      .map((text, idx) => ({ label: labels[idx], text: text.trim() }))
-      .filter((c) => c.text.length > 0);
+    const overrideVal =
+      multiSelectOverride === 'SATA' ? true : multiSelectOverride === 'SINGLE' ? false : null;
+    const nonEmptyWithIndex = choiceItems
+      .map((item, origIdx) => ({ item, origIdx, text: item.text.trim() }))
+      .filter((entry) => entry.text.length > 0);
+    const inputChoices = nonEmptyWithIndex.map((entry, idx) => ({
+      label: MCQ_LABELS[idx] ?? String(idx + 1),
+      text: entry.text,
+      choiceId: entry.item.choiceId,
+    }));
+
+    const isMulti = resolveEffectiveMultiSelect(front.trim(), {
+      multiSelectOverride: overrideVal,
+      isMultiSelect: overrideVal ?? undefined,
+    });
+
+    const reconciled = reconcileChoicesAndEvidence(
+      existingMcq?.choices ?? [],
+      inputChoices,
+      existingMcq?.studentEvidence,
+      isMulti,
+    );
+
+    const verifiedLabels = nonEmptyWithIndex
+      .map((entry, newIdx) =>
+        manualVerifiedIndices.includes(entry.origIdx) ? MCQ_LABELS[newIdx] : null,
+      )
+      .filter((x): x is (typeof MCQ_LABELS)[number] => x !== null);
+
+    const nextMcq = {
+      ...(existingMcq ?? {}),
+      question: front.trim(),
+      choices: reconciled.choices,
+      correctLabel:
+        verifiedLabels.length > 0
+          ? verifiedLabels.join(',')
+          : (existingMcq?.correctLabel ?? ''),
+      importedCorrectAnswer: existingMcq?.importedCorrectAnswer ?? null,
+      importedCorrectLabels: existingMcq?.importedCorrectLabels ?? [],
+      manuallyVerifiedLabels: verifiedLabels,
+      isMultiSelect: isMulti,
+      multiSelectOverride: overrideVal,
+      rationale: back.trim(),
+      studentEvidence: reconciled.studentEvidence,
+    };
+    const answerStatus = resolveAnswerProvenance(nextMcq, isMulti);
 
     const typeMetadataJson =
       cardType === 'MULTIPLE_CHOICE'
         ? JSON.stringify({
             manualOverride: true,
             mcq: {
-              question: front.trim(),
-              choices: mcqChoices,
-              correctLabel: labels[correctIdx] || 'A',
-              rationale: back.trim(),
+              ...nextMcq,
+              answerStatus,
             },
           })
         : JSON.stringify({ manualOverride: true });
 
-    const finalBack =
-      cardType === 'MULTIPLE_CHOICE' && !back.trim()
-        ? `${labels[correctIdx]}. ${choices[correctIdx] || ''}`
-        : back.trim();
+    const finalBack = back.trim();
 
     onSave({
       id: initialCard?.id ?? createUuid(),
@@ -1012,34 +1077,113 @@ export function CardEditorModal({
         </div>
 
         {cardType === 'MULTIPLE_CHOICE' && (
-          <div className="space-y-2">
-            <div className="text-xs font-medium" style={{ color: 'var(--rush-on-muted)' }}>
-              Choices (select correct answer)
-            </div>
-            {choices.map((val, idx) => (
-              <div key={idx} className="flex items-center gap-2">
-                <input
-                  type="radio"
-                  name="correctChoice"
-                  checked={correctIdx === idx}
-                  onChange={() => setCorrectIdx(idx)}
-                  aria-label={`Mark choice ${String.fromCharCode(65 + idx)} correct`}
-                />
-                <span className="text-xs font-semibold w-4">{String.fromCharCode(65 + idx)}</span>
-                <input
-                  type="text"
-                  value={val}
-                  onChange={(e) => {
-                    const next = [...choices];
-                    next[idx] = e.target.value;
-                    setChoices(next);
-                  }}
-                  placeholder={`Option ${String.fromCharCode(65 + idx)}`}
-                  className="flex-1 px-3 py-1.5 rounded-lg border bg-transparent text-sm outline-none"
-                  style={{ borderColor: 'var(--rush-border)' }}
-                />
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-medium" style={{ color: 'var(--rush-on-muted)' }}>
+                Choices (optional manual key; reordering preserves evidence)
               </div>
-            ))}
+              <div className="flex gap-1">
+                {(['AUTO', 'SATA', 'SINGLE'] as const).map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    data-testid={`editor-multiselect-${opt.toLowerCase()}`}
+                    onClick={() => setMultiSelectOverride(opt)}
+                    className="px-2 py-1 rounded-lg border text-[11px] font-medium"
+                    style={{
+                      borderColor: multiSelectOverride === opt ? 'var(--rush-primary)' : 'var(--rush-border)',
+                      backgroundColor:
+                        multiSelectOverride === opt ? 'var(--rush-primary-container)' : 'transparent',
+                      color:
+                        multiSelectOverride === opt
+                          ? 'var(--rush-on-primary-container)'
+                          : 'var(--rush-on-surface)',
+                    }}
+                  >
+                    {opt === 'AUTO' ? 'Auto' : opt === 'SATA' ? 'SATA' : 'Single'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {choiceItems.map((item, idx) => {
+              const label = MCQ_LABELS[idx] ?? String(idx + 1);
+              const checked = manualVerifiedIndices.includes(idx);
+              return (
+                <div key={item.choiceId ?? `new-${idx}`} className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => {
+                      setManualVerifiedIndices((prev) =>
+                        prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx],
+                      );
+                    }}
+                    aria-label={`Mark choice ${label} as manually verified`}
+                    title="Manually verified answer key"
+                  />
+                  <span className="text-xs font-semibold w-4">{label}</span>
+                  <input
+                    type="text"
+                    value={item.text}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setChoiceItems((prev) =>
+                        prev.map((entry, i) => (i === idx ? { ...entry, text: val } : entry)),
+                      );
+                    }}
+                    placeholder={`Option ${label}`}
+                    className="flex-1 px-3 py-1.5 rounded-lg border bg-transparent text-sm outline-none min-w-0"
+                    style={{ borderColor: 'var(--rush-border)' }}
+                  />
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => moveChoice(idx, -1)}
+                    aria-label={`Move choice ${label} up`}
+                    className="px-1.5 py-1 rounded border text-xs disabled:opacity-30"
+                    style={{ borderColor: 'var(--rush-border)' }}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === choiceItems.length - 1}
+                    onClick={() => moveChoice(idx, 1)}
+                    aria-label={`Move choice ${label} down`}
+                    className="px-1.5 py-1 rounded border text-xs disabled:opacity-30"
+                    style={{ borderColor: 'var(--rush-border)' }}
+                  >
+                    ↓
+                  </button>
+                  {choiceItems.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChoiceItems((prev) => prev.filter((_, i) => i !== idx));
+                        setManualVerifiedIndices((prev) =>
+                          prev.filter((i) => i !== idx).map((i) => (i > idx ? i - 1 : i)),
+                        );
+                      }}
+                      aria-label={`Remove choice ${label}`}
+                      className="px-1.5 py-1 rounded border text-xs opacity-70 hover:opacity-100"
+                      style={{ borderColor: 'var(--rush-border)' }}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {choiceItems.length < MCQ_LABELS.length && (
+              <button
+                type="button"
+                onClick={() => setChoiceItems((prev) => [...prev, { text: '' }])}
+                className="text-xs font-medium px-2.5 py-1 rounded-lg border"
+                style={{ borderColor: 'var(--rush-border)' }}
+              >
+                + Add choice
+              </button>
+            )}
           </div>
         )}
 

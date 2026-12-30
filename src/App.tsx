@@ -78,7 +78,19 @@ import { CardEditorModal, DeckDetailView } from './components/DeckDetailView';
 import { CategorizeDeckModal } from './components/DeckModals';
 import { DeckNotesView } from './components/DeckNotesView';
 import { ExportView, ImportView } from './components/ExportImportViews';
-import { ReviewerView } from './components/ReviewerView';
+import {
+  MAX_REVIEW_TRANSACTIONS,
+  applyReversibleReviewRollback,
+  loadPersistedReviewTransactions,
+  savePersistedReviewTransactions,
+  type ReversibleReviewTransaction,
+} from './utils/mcqAdaptive';
+import {
+  ReviewerView,
+  type McqJudgmentContext,
+  type RevertRestoreToken,
+  type ReviewSubmissionContext,
+} from './components/ReviewerView';
 import { RushBrandIcon } from './components/RushSurface';
 import {
   CategoriesView,
@@ -837,68 +849,264 @@ export default function App() {
     }
   }, [categoryUndoStack, commit, handleRestoreCategorySnapshot, notify]);
 
-  const handleRateCard = (cardId: string, rating: ReviewRating, reviewType: ReviewType = 'SCHEDULED') => {
-    const now = Date.now();
-    commit((prev) => {
-      const target = prev.cards.find((c) => c.id === cardId);
-      if (!target) return prev;
-      const activeScheduling = sanitizeRecallSchedulingSettings(prev.settings.schedulingSettings);
-      const resolvedWeights = resolveEffectiveFsrsWeights(prev.fsrsParameterSets);
-      const outcome = scheduleRecallCard(target, rating, now, activeScheduling, resolvedWeights.weights);
-      const nextCard: CardEntity = outcome.updatedCard;
-      return {
-        ...prev,
-        cards: prev.cards.map((c) => (c.id === cardId ? nextCard : c)),
-        decks: prev.decks.map((d) => (d.id === target.deckId ? { ...d, lastStudiedAt: now } : d)),
-        reviewHistory: [
-          ...prev.reviewHistory,
-          {
-            id: createUuid(),
-            cardId,
-            deckId: target.deckId,
-            rating,
-            previousIntervalDays: target.intervalDays,
-            newIntervalDays: outcome.intervalDays,
-            dueAt: outcome.dueAt,
-            difficultyAfter: nextCard.difficulty,
-            stabilityAfter: nextCard.stability,
-            reviewedAt: now,
-            sessionId: 'web-session',
-            durationMs: 2500,
-            deletedAt: null,
-            reviewType,
-            schedulerVersion: !activeScheduling.fsrsEnabled
-              ? SM2_FALLBACK_SCHEDULER_VERSION
-              : resolvedWeights.activeSet && !resolvedWeights.usedDefaultWeights
-                ? resolvedWeights.activeSet.schedulerVersion
-                : DEFAULT_SCHEDULER_VERSION,
-            parameterSetId: !activeScheduling.fsrsEnabled
-              ? SM2_FALLBACK_PARAMETER_SET_ID
-              : resolvedWeights.activeSet && !resolvedWeights.usedDefaultWeights
-                ? resolvedWeights.activeSet.parameterSetId
-                : DEFAULT_PARAMETER_SET_ID,
-          },
-        ],
+  const [reviewTxStack, setReviewTxStack] = useState<ReversibleReviewTransaction[]>(() =>
+    loadPersistedReviewTransactions(),
+  );
+  const [revertRestoreToken, setRevertRestoreToken] = useState<RevertRestoreToken | null>(null);
+
+  const handleRecordMcqJudgment = useCallback(
+    (cardId: string, judgment: 'RIGHT' | 'WRONG', ctx: McqJudgmentContext): string | null => {
+      if (!collection) return null;
+      const now = Date.now();
+      const target = collection.cards.find((c) => c.id === cardId);
+      if (!target) return null;
+      const deck = collection.decks.find((d) => d.id === target.deckId);
+      const txId = createUuid();
+      const preCard = ctx.preJudgmentCardSnapshot ?? target;
+      const updatedCard: CardEntity = {
+        ...target,
+        typeMetadataJson: ctx.nextTypeMetadataJson,
+        updatedAt: now,
       };
+
+      commit((prev) => ({
+        ...prev,
+        cards: prev.cards.map((c) => (c.id === cardId ? updatedCard : c)),
+      }));
+
+      setReviewTxStack((prev) => {
+        const base = ctx.previousPendingTxId
+          ? prev.filter((t) => t.txId !== ctx.previousPendingTxId)
+          : prev;
+        const next: ReversibleReviewTransaction[] = [
+          ...base,
+          {
+            txId,
+            deckId: target.deckId,
+            parentDeckId: deck?.parentDeckId ?? null,
+            mode: route.name === 'review' ? route.mode : 'RECALL',
+            cardId,
+            cardIndex: ctx.cardIndex,
+            previousCompletedCount: ctx.completedCount,
+            previousCardSnapshot: { ...preCard },
+            updatedCardSnapshot: { ...updatedCard },
+            previousDeckLastStudiedAt: deck?.lastStudiedAt ?? null,
+            createdHistoryEntryId: null,
+            replacedHistoryEntryId: null,
+            previousSelectedChoices: [...ctx.selectedChoices],
+            previousJudgment: null,
+            previousCramEvaluation: null,
+            previousCramDifficulty: preCard.cramDifficulty,
+            recordedAt: now,
+            synced: false,
+            revertedAt: null,
+          },
+        ].slice(-MAX_REVIEW_TRANSACTIONS);
+        savePersistedReviewTransactions(next);
+        return next;
+      });
+      return txId;
+    },
+    [collection, commit, route],
+  );
+
+  const handleRateCard = (
+    cardId: string,
+    rating: ReviewRating,
+    reviewType: ReviewType = 'SCHEDULED',
+    ctx?: ReviewSubmissionContext,
+  ) => {
+    if (!collection) return;
+    const target = collection.cards.find((c) => c.id === cardId);
+    if (!target) return;
+    const deck = collection.decks.find((d) => d.id === target.deckId);
+    const now = Date.now();
+    const txId = createUuid();
+    const historyId = createUuid();
+    const activeScheduling = sanitizeRecallSchedulingSettings(collection.settings.schedulingSettings);
+    const resolvedWeights = resolveEffectiveFsrsWeights(collection.fsrsParameterSets);
+    const outcome = scheduleRecallCard(target, rating, now, activeScheduling, resolvedWeights.weights);
+    const nextCard: CardEntity = outcome.updatedCard;
+
+    const preSnapshot = ctx?.preJudgmentCardSnapshot
+      ? { ...ctx.preJudgmentCardSnapshot }
+      : { ...target };
+
+    const txToPush: ReversibleReviewTransaction = {
+      txId,
+      deckId: target.deckId,
+      parentDeckId: deck?.parentDeckId ?? null,
+      mode: reviewType === 'CRAM' ? 'CRAM' : 'RECALL',
+      cardId,
+      cardIndex: ctx?.cardIndex ?? 0,
+      previousCompletedCount: ctx?.completedCount ?? 0,
+      previousCardSnapshot: preSnapshot,
+      updatedCardSnapshot: { ...nextCard },
+      previousDeckLastStudiedAt: deck?.lastStudiedAt ?? null,
+      createdHistoryEntryId: historyId,
+      replacedHistoryEntryId: null,
+      previousSelectedChoices: [...(ctx?.selectedChoices ?? [])],
+      previousJudgment: ctx?.pendingEvidenceTxId ? null : (ctx?.judgment ?? null),
+      previousCramEvaluation: ctx?.pendingEvidenceTxId ? null : (ctx?.judgment ?? null),
+      previousCramDifficulty: preSnapshot.cramDifficulty,
+      recordedAt: now,
+      synced: false,
+      revertedAt: null,
+    };
+
+    commit((prev) => ({
+      ...prev,
+      cards: prev.cards.map((c) => (c.id === cardId ? nextCard : c)),
+      decks: prev.decks.map((d) => (d.id === target.deckId ? { ...d, lastStudiedAt: now } : d)),
+      reviewHistory: [
+        ...prev.reviewHistory,
+        {
+          id: historyId,
+          cardId,
+          deckId: target.deckId,
+          rating,
+          previousIntervalDays: target.intervalDays,
+          newIntervalDays: outcome.intervalDays,
+          dueAt: outcome.dueAt,
+          difficultyAfter: nextCard.difficulty,
+          stabilityAfter: nextCard.stability,
+          reviewedAt: now,
+          sessionId: 'web-session',
+          durationMs: 2500,
+          deletedAt: null,
+          reviewType,
+          schedulerVersion: !activeScheduling.fsrsEnabled
+            ? SM2_FALLBACK_SCHEDULER_VERSION
+            : resolvedWeights.activeSet && !resolvedWeights.usedDefaultWeights
+              ? resolvedWeights.activeSet.schedulerVersion
+              : DEFAULT_SCHEDULER_VERSION,
+          parameterSetId: !activeScheduling.fsrsEnabled
+            ? SM2_FALLBACK_PARAMETER_SET_ID
+            : resolvedWeights.activeSet && !resolvedWeights.usedDefaultWeights
+              ? resolvedWeights.activeSet.parameterSetId
+              : DEFAULT_PARAMETER_SET_ID,
+        },
+      ],
+    }));
+
+    setReviewTxStack((prev) => {
+      const base = ctx?.pendingEvidenceTxId
+        ? prev.filter((t) => t.txId !== ctx.pendingEvidenceTxId)
+        : prev;
+      const next = [...base, txToPush].slice(-MAX_REVIEW_TRANSACTIONS);
+      savePersistedReviewTransactions(next);
+      return next;
     });
   };
 
-  const handleTagCram = (cardId: string, difficulty: CramDifficulty) => {
+  const handleTagCram = (
+    cardId: string,
+    difficulty: CramDifficulty,
+    ctx?: ReviewSubmissionContext,
+  ) => {
+    if (!collection) return;
+    const target = collection.cards.find((c) => c.id === cardId);
+    if (!target) return;
+    const deck = collection.decks.find((d) => d.id === target.deckId);
     const now = Date.now();
+    const txId = createUuid();
+    const nextCard: CardEntity = {
+      ...target,
+      cramDifficulty: difficulty,
+      cramReviewCount: target.cramReviewCount + 1,
+      lastCramStudiedAt: now,
+    };
+    const preSnapshot = ctx?.preJudgmentCardSnapshot
+      ? { ...ctx.preJudgmentCardSnapshot }
+      : { ...target };
+
+    const txToPush: ReversibleReviewTransaction = {
+      txId,
+      deckId: target.deckId,
+      parentDeckId: deck?.parentDeckId ?? null,
+      mode: 'CRAM',
+      cardId,
+      cardIndex: ctx?.cardIndex ?? 0,
+      previousCompletedCount: ctx?.completedCount ?? 0,
+      previousCardSnapshot: preSnapshot,
+      updatedCardSnapshot: { ...nextCard },
+      previousDeckLastStudiedAt: deck?.lastStudiedAt ?? null,
+      createdHistoryEntryId: null,
+      replacedHistoryEntryId: null,
+      previousSelectedChoices: [...(ctx?.selectedChoices ?? [])],
+      previousJudgment: ctx?.pendingEvidenceTxId ? null : (ctx?.judgment ?? null),
+      previousCramEvaluation: ctx?.pendingEvidenceTxId ? null : (ctx?.judgment ?? null),
+      previousCramDifficulty: preSnapshot.cramDifficulty,
+      recordedAt: now,
+      synced: false,
+      revertedAt: null,
+    };
+
     commit((prev) => ({
       ...prev,
-      cards: prev.cards.map((c) =>
-        c.id === cardId
-          ? {
-              ...c,
-              cramDifficulty: difficulty,
-              cramReviewCount: c.cramReviewCount + 1,
-              lastCramStudiedAt: now,
-            }
-          : c,
-      ),
+      cards: prev.cards.map((c) => (c.id === cardId ? nextCard : c)),
     }));
+
+    setReviewTxStack((prev) => {
+      const base = ctx?.pendingEvidenceTxId
+        ? prev.filter((t) => t.txId !== ctx.pendingEvidenceTxId)
+        : prev;
+      const next = [...base, txToPush].slice(-MAX_REVIEW_TRANSACTIONS);
+      savePersistedReviewTransactions(next);
+      return next;
+    });
   };
+
+  const handleRevertLastReview = useCallback(
+    (activeScopeDeckIds?: Set<string>) => {
+      let targetIdx = -1;
+      for (let i = reviewTxStack.length - 1; i >= 0; i--) {
+        const candidate = reviewTxStack[i];
+        if (candidate.revertedAt != null) continue;
+        if (!activeScopeDeckIds || activeScopeDeckIds.has(candidate.deckId)) {
+          targetIdx = i;
+          break;
+        }
+      }
+      if (targetIdx === -1) {
+        notify('Nothing to revert');
+        return;
+      }
+      const tx = reviewTxStack[targetIdx];
+      const now = Date.now();
+
+      commit((prev) => {
+        const rolled = applyReversibleReviewRollback(tx, prev.cards, prev.reviewHistory, now);
+        if (rolled.alreadyReverted) return prev;
+        return {
+          ...prev,
+          cards: rolled.cards,
+          reviewHistory: rolled.reviewHistory,
+          decks: prev.decks.map((d) =>
+            d.id === tx.deckId ? { ...d, lastStudiedAt: tx.previousDeckLastStudiedAt } : d,
+          ),
+        };
+      });
+
+      setReviewTxStack((prev) => {
+        const next = prev.map((t) => (t.txId === tx.txId ? { ...t, revertedAt: now } : t));
+        savePersistedReviewTransactions(next);
+        return next;
+      });
+
+      setRevertRestoreToken({
+        tokenId: createUuid(),
+        cardId: tx.cardId,
+        cardIndex: tx.cardIndex,
+        completedCount: tx.previousCompletedCount,
+        selectedChoices: [...tx.previousSelectedChoices],
+        judgment: tx.previousJudgment,
+        restoredCard: { ...tx.previousCardSnapshot },
+      });
+      notify('Reverted last review');
+    },
+    [commit, notify, reviewTxStack],
+  );
 
   if (!collection) {
     return (
@@ -1073,6 +1281,9 @@ export default function App() {
       const scopeIds = new Set(collectDescendantDeckIds(deck.id, collection.decks));
       const activeScheduling = sanitizeRecallSchedulingSettings(collection.settings.schedulingSettings);
       const dailyCounts = computeTodayScheduledStudyCounts(collection.reviewHistory, scopeIds);
+      const canRevertInScope = reviewTxStack.some(
+        (tx) => tx.revertedAt == null && scopeIds.has(tx.deckId),
+      );
       return (
         <ReviewerView
           deck={deck}
@@ -1083,9 +1294,13 @@ export default function App() {
           fsrsWeights={resolveEffectiveFsrsWeights(collection.fsrsParameterSets).weights}
           alreadyNewToday={dailyCounts.newDoneToday}
           alreadyReviewsToday={dailyCounts.reviewsDoneToday}
-          onRateCard={(cardId, rating) =>
-            handleRateCard(cardId, rating, route.mode === 'CRAM' ? 'CRAM' : 'SCHEDULED')
+          onRateCard={(cardId, rating, ctx) =>
+            handleRateCard(cardId, rating, route.mode === 'CRAM' ? 'CRAM' : 'SCHEDULED', ctx)
           }
+          onRecordMcqJudgment={handleRecordMcqJudgment}
+          canRevertLastReview={canRevertInScope}
+          revertRestoreToken={revertRestoreToken}
+          onRevertLastReview={() => handleRevertLastReview(scopeIds)}
           onTagCramDifficulty={handleTagCram}
           onExit={() => setRoute({ name: 'deck', deckId: deck.id })}
         />

@@ -289,4 +289,17 @@ object CramSessionEngine {
         val safeIdx = fromIndex.coerceIn(0, currentOrder.size)
         return currentOrder.take(safeIdx) + shuffledRemainingIds
     }
+
+    fun decodeSelectedChoices(rawSelectedLabel: String?): List<String> =
+        McqAdaptiveEngine.decodeSelectedLabels(rawSelectedLabel)
+
+    fun toggleSelectedChoiceLabel(
+        currentRaw: String?,
+        tappedLabel: String,
+        isMultiSelect: Boolean
+    ): String? {
+        val currentList = McqAdaptiveEngine.decodeSelectedLabels(currentRaw)
+        val nextList = McqAdaptiveEngine.toggleSelectedChoice(currentList, tappedLabel, isMultiSelect)
+        return McqAdaptiveEngine.encodeSelectedLabels(nextList)
+    }
 }

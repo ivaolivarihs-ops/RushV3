@@ -55,9 +55,9 @@ Evidence is grounded in static inspection of `app/src/main/` (96 production file
 ---
 
 ## 2. Partially Implemented Features
-- **Undo/Redo Persistence Across App Restarts**:
-  - *Implemented:* `UndoRedoManager` defines `@Serializable` `UndoableAction` and `UndoRedoSerializedState` with `serializeState()` and `restoreSerializedState(raw)` methods (covered by serialization tests in `UndoRedoManagerTest.kt`, not executed here).
-  - *Incomplete:* `RushViewModel` holds an in-memory `UndoRedoManager()` instance only and does not persist or restore the serialized undo/redo stack across app restarts or process death.
+- **Undo/Redo & Full Review Revert Persistence Across App Restarts**:
+  - *Implemented:* `UndoRedoManager` defines `@Serializable` `UndoableAction` (including extended `ReviewAction` tx fields and `CramEvaluationAction`) and `UndoRedoSerializedState`. `RushRepository` persists/restores the snapshot via `app_settings` (`rush_undo_redo_state_v1`), and `RushViewModel` loads it in `init {}` and saves it via `syncUndoState()`.
+  - *Not Runtime-Verified Here:* Android Gradle/JUnit execution and on-device process-death verification were not run in this container (no JDK/Gradle/Android SDK).
 - **Anki `.apkg` / Quizlet / Bulk Importer `CardType` / `typeMetadataJson` Persistence**:
   - *Implemented:* Native `.rush` exports/imports (`ApkjFormat` / `ApkjBackupManager`) serialize full `CardType`, `typeMetadataJson`, choices, rationales, and categories; `CardTypeDetector`, `CardEditorDialog`, `DeckDetailScreen` format selection, and `ReviewerScreen` interactive MCQ UI are present in the codebase.
   - *Incomplete:* External `.apkg` (`ApkgPackageManager`), `QuizletImporter`, and `BulkImporter` do not yet populate explicit `typeMetadataJson` metadata during import (legacy imported `BASIC` cards with consecutive `A./B./C.` choices are auto-detected dynamically via `CardTypeDetector.resolveEffectiveCardType`).

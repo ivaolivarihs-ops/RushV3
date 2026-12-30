@@ -1,16 +1,23 @@
 import JSZip from 'jszip';
 import type {
+  AnswerProvenance,
   CardEntity,
   CardType,
   CardTypeMetadata,
   DeckNoteEntity,
   McqChoice,
+  McqStudentEvidence,
   NoteBlock,
   NoteBlockType,
   NoteRichDocument,
   NoteTextAlign,
 } from '../types/rush';
 import { createUuid, sha256Hex, syncFingerprint } from './sha256';
+import {
+  ensureStableChoices,
+  resolveAnswerProvenance,
+  resolveEffectiveMultiSelect,
+} from './mcqAdaptive';
 
 export function createNoteBlock(partial: Partial<NoteBlock> = {}): NoteBlock {
   return {
@@ -1047,28 +1054,82 @@ export function resolveMcqMetadata(card: CardEntity): {
   choices: McqChoice[];
   correctLabel: string;
   rationale: string;
+  isMultiSelect: boolean;
+  multiSelectOverride: boolean | null;
+  importedCorrectAnswer: string | null;
+  importedCorrectLabels: string[];
+  manuallyVerifiedLabels: string[];
+  answerStatus: AnswerProvenance;
+  studentEvidence?: McqStudentEvidence;
 } | null {
   const effective = resolveEffectiveCardType(card);
   if (effective !== 'MULTIPLE_CHOICE') return null;
 
   const meta = parseCardTypeMetadata(card.typeMetadataJson);
   if (meta?.mcq && meta.mcq.choices.length >= 2) {
+    const question = meta.mcq.question || card.front;
+    const stableChoices = ensureStableChoices(meta.mcq.choices);
+    const isMultiSelect = resolveEffectiveMultiSelect(question, meta.mcq);
+    const importedCorrectAnswer =
+      meta.mcq.importedCorrectAnswer !== undefined
+        ? meta.mcq.importedCorrectAnswer
+        : meta.mcq.correctLabel?.trim() || null;
+    const importedCorrectLabels = meta.mcq.importedCorrectLabels ?? [];
+    const manuallyVerifiedLabels = meta.mcq.manuallyVerifiedLabels ?? [];
+    const normalizedMcq: NonNullable<CardTypeMetadata['mcq']> = {
+      ...meta.mcq,
+      question,
+      choices: stableChoices,
+      correctLabel: (meta.mcq.correctLabel ?? '').trim().toUpperCase(),
+      importedCorrectAnswer,
+      importedCorrectLabels,
+      manuallyVerifiedLabels,
+      isMultiSelect,
+    };
     return {
-      question: meta.mcq.question || card.front,
-      choices: meta.mcq.choices,
-      correctLabel: meta.mcq.correctLabel.toUpperCase(),
+      question,
+      choices: stableChoices,
+      correctLabel: normalizedMcq.correctLabel,
       rationale: meta.mcq.rationale || '',
+      isMultiSelect,
+      multiSelectOverride: meta.mcq.multiSelectOverride ?? null,
+      importedCorrectAnswer,
+      importedCorrectLabels,
+      manuallyVerifiedLabels,
+      answerStatus: resolveAnswerProvenance(normalizedMcq, isMultiSelect),
+      studentEvidence: meta.mcq.studentEvidence,
     };
   }
 
   const detected = detectMcqChoicesFromFront(card.front);
   if (!detected) return null;
+  const stableChoices = ensureStableChoices(detected.choices);
   const backCleaned = card.back.trim().replace(/^(?:correct\s+answer|answer)\s*[:\-]\s*/i, '').trim();
   const backLabelMatch = backCleaned.match(/^([A-J])(?:[.):\s]|$)/i);
+  const extractedLabel = backLabelMatch ? backLabelMatch[1].toUpperCase() : '';
+  const isMultiSelect = resolveEffectiveMultiSelect(detected.question, null);
+  const syntheticMcq: NonNullable<CardTypeMetadata['mcq']> = {
+    question: detected.question,
+    choices: stableChoices,
+    // NEVER fabricate 'A' when no explicit key exists
+    correctLabel: extractedLabel,
+    rationale: card.back.trim(),
+    importedCorrectAnswer: extractedLabel || null,
+    importedCorrectLabels: extractedLabel ? [extractedLabel] : [],
+    manuallyVerifiedLabels: [],
+    isMultiSelect,
+  };
   return {
     question: detected.question,
-    choices: detected.choices,
-    correctLabel: backLabelMatch ? backLabelMatch[1].toUpperCase() : 'A',
+    choices: stableChoices,
+    correctLabel: extractedLabel,
     rationale: card.back.trim(),
+    isMultiSelect,
+    multiSelectOverride: null,
+    importedCorrectAnswer: extractedLabel || null,
+    importedCorrectLabels: extractedLabel ? [extractedLabel] : [],
+    manuallyVerifiedLabels: [],
+    answerStatus: resolveAnswerProvenance(syntheticMcq, isMultiSelect),
+    studentEvidence: undefined,
   };
 }

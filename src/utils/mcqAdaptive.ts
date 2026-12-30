@@ -1,0 +1,657 @@
+import type {
+  CardEntity,
+  CardTypeMetadata,
+  ComboEvidenceRecord,
+  ChoiceEvidenceRecord,
+  McqChoice,
+  McqStudentEvidence,
+  AnswerProvenance,
+  ReviewHistoryEntity,
+} from '../types/rush';
+
+export const MCQ_LABELS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'] as const;
+
+/**
+ * Deterministic 32-bit FNV-1a hex fingerprint for normalized choice text.
+ * Matches Android McqAdaptiveEngine.choiceFingerprint() byte-for-byte.
+ */
+export function computeChoiceFingerprint(text: string): string {
+  const normalized = normalizeChoiceText(text);
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `cf_${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export function normalizeChoiceText(text: string): string {
+  return (text ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+export function makeStableChoiceId(label: string, text: string, occurrence = 0): string {
+  const fp = computeChoiceFingerprint(text);
+  const cleanLabel = (label || 'X').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return occurrence > 0 ? `ch_${cleanLabel}_${fp}_${occurrence}` : `ch_${cleanLabel}_${fp}`;
+}
+
+/**
+ * Ensures every choice has a stable choiceId and content fingerprint while preserving
+ * any existing choiceId when its text matches. Reordering preserves IDs cleanly.
+ */
+export function ensureStableChoices(choices: readonly McqChoice[]): McqChoice[] {
+  const seenIds = new Set<string>();
+  return choices.map((choice) => {
+    const label = (choice.label || '').trim().toUpperCase();
+    const text = choice.text ?? '';
+    const fp = computeChoiceFingerprint(text);
+    const existingId = choice.choiceId?.trim();
+    const existingFp = choice.fingerprint?.trim();
+    let choiceId: string;
+    if (existingId && (!existingFp || existingFp === fp) && !seenIds.has(existingId)) {
+      choiceId = existingId;
+    } else {
+      let occ = 0;
+      choiceId = makeStableChoiceId(label, text, occ);
+      while (seenIds.has(choiceId)) {
+        occ += 1;
+        choiceId = makeStableChoiceId(label, text, occ);
+      }
+    }
+    seenIds.add(choiceId);
+    return {
+      ...choice,
+      label,
+      text,
+      choiceId,
+      fingerprint: fp,
+    };
+  });
+}
+
+// Stem-only SATA patterns; deliberately avoid matching negations or explanatory notes.
+const SATA_NEGATION_RE = /\b(?:not|never|avoid|unlike|except|instead\s+of|without)\s+(?:a\s+)?(?:sata|select\s+all|choose\s+all|mark\s+all|check\s+all)\b/i;
+const SATA_POSITIVE_PATTERNS: readonly RegExp[] = [
+  /\(\s*sata\s*\)/i,
+  /\bsata\s*[?:.!]*\s*$/i,
+  /\bsata\b/i,
+  /\bselect\s+all\s+that\s+apply\b/i,
+  /\bselect\s+all\s+applicable\b/i,
+  /\bselect\s+all\s+(?:of\s+)?(?:the\s+)?correct\s+(?:answers?|options?|choices?|statements?|responses?|findings?|actions?|interventions?)\b/i,
+  /\bselect\s+all\s+(?:correct|true|appropriate|priority)\s+(?:answers?|options?|choices?|statements?|responses?|findings?|actions?|interventions?)\b/i,
+  /\bchoose\s+all\s+that\s+apply\b/i,
+  /\bchoose\s+all\s+(?:of\s+)?(?:the\s+)?correct\s+(?:answers?|options?|choices?|statements?|responses?)\b/i,
+  /\bmark\s+all\s+that\s+apply\b/i,
+  /\bcheck\s+all\s+that\s+apply\b/i,
+  /\bselect\s+more\s+than\s+one\b/i,
+  /\bselect\s+all\s+answers\s+that\s+apply\b/i,
+];
+
+/**
+ * Case-insensitive SATA detection strictly against the question stem.
+ * Never scans rationale, Back, or choice text. Defaults to false (single-select) when uncertain.
+ */
+export function detectSataQuestion(questionStem: string): boolean {
+  const stem = (questionStem ?? '').trim();
+  if (!stem) return false;
+  // Strip any accidental trailing answer lines if unparsed
+  const cleaned = stem.replace(/\r\n/g, '\n').trim();
+  // Remove explicitly negated SATA mentions (e.g. "Unlike SATA questions, choose one best answer")
+  const withoutNegatedMentions = cleaned.replace(
+    /\b(?:not|never|avoid|unlike|except|instead\s+of|without)\s+(?:a\s+)?(?:sata(?:\s+questions?)?|select\s+all(?:\s+that\s+apply|\s+applicable)?|choose\s+all(?:\s+that\s+apply)?|mark\s+all(?:\s+that\s+apply)?|check\s+all(?:\s+that\s+apply)?)\b/gi,
+    ' ',
+  );
+  // Explicit single-best-answer wording wins unless a direct parenthetical/trailing SATA directive remains
+  if (
+    /\b(?:choose|select)\s+(?:the\s+)?(?:one|single)\s+best\s+(?:answer|option|choice)\b/i.test(withoutNegatedMentions) &&
+    !/\(\s*select\s+all[^)]*\)/i.test(withoutNegatedMentions) &&
+    !/\(\s*sata\s*\)/i.test(withoutNegatedMentions)
+  ) {
+    return false;
+  }
+  if (SATA_NEGATION_RE.test(cleaned) && !/\(\s*(?:sata|select\s+all[^)]*)\)/i.test(cleaned)) {
+    return SATA_POSITIVE_PATTERNS.some((re) => re.test(withoutNegatedMentions));
+  }
+  // Guard prose referencing "SATA format" or "SATA study tips" without interrogative/directive framing
+  const strippedTips = withoutNegatedMentions.replace(
+    /\bsata\s+(?:format|tips?|questions?\s+are|strategy|strategies|pitfalls?)\b/gi,
+    ' ',
+  );
+  return SATA_POSITIVE_PATTERNS.some((re) => re.test(strippedTips));
+}
+
+export function resolveEffectiveMultiSelect(
+  questionStem: string,
+  meta?: Pick<NonNullable<CardTypeMetadata['mcq']>, 'isMultiSelect' | 'multiSelectOverride'> | null,
+): boolean {
+  if (typeof meta?.multiSelectOverride === 'boolean') {
+    return meta.multiSelectOverride;
+  }
+  if (typeof meta?.isMultiSelect === 'boolean' && meta.isMultiSelect) {
+    return true;
+  }
+  return detectSataQuestion(questionStem);
+}
+
+/**
+ * Encodes selected choice labels canonically (sorted, unique, uppercase) for storage in
+ * single-string fields like CramQuestionStateEntity.selectedChoiceLabel.
+ */
+export function encodeSelectedLabels(labels: readonly string[]): string | null {
+  const unique = Array.from(
+    new Set(
+      labels
+        .map((l) => l.trim().toUpperCase())
+        .filter((l) => l.length > 0 && MCQ_LABELS.includes(l as (typeof MCQ_LABELS)[number])),
+    ),
+  ).sort(
+    (a, b) =>
+      MCQ_LABELS.indexOf(a as (typeof MCQ_LABELS)[number]) -
+      MCQ_LABELS.indexOf(b as (typeof MCQ_LABELS)[number]),
+  );
+  return unique.length > 0 ? unique.join(',') : null;
+}
+
+export function decodeSelectedLabels(raw: string | null | undefined): string[] {
+  if (!raw || !raw.trim()) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const token of raw.split(/[,\s;|]+/)) {
+    const upper = token.trim().toUpperCase();
+    if (upper && MCQ_LABELS.includes(upper as (typeof MCQ_LABELS)[number]) && !seen.has(upper)) {
+      seen.add(upper);
+      out.push(upper);
+    }
+  }
+  out.sort(
+    (a, b) =>
+      MCQ_LABELS.indexOf(a as (typeof MCQ_LABELS)[number]) -
+      MCQ_LABELS.indexOf(b as (typeof MCQ_LABELS)[number]),
+  );
+  return out;
+}
+
+export function toggleSelectedChoice(
+  current: readonly string[],
+  label: string,
+  isMultiSelect: boolean,
+): string[] {
+  const clean = label.trim().toUpperCase();
+  if (!clean) return [...current];
+  if (!isMultiSelect) {
+    return current.length === 1 && current[0] === clean ? [] : [clean];
+  }
+  const set = new Set(current.map((c) => c.trim().toUpperCase()).filter(Boolean));
+  if (set.has(clean)) set.delete(clean);
+  else set.add(clean);
+  return Array.from(set).sort(
+    (a, b) =>
+      MCQ_LABELS.indexOf(a as (typeof MCQ_LABELS)[number]) -
+      MCQ_LABELS.indexOf(b as (typeof MCQ_LABELS)[number]),
+  );
+}
+
+export function buildComboKey(choiceIds: readonly string[]): string {
+  return Array.from(new Set(choiceIds.map((id) => id.trim()).filter(Boolean)))
+    .sort()
+    .join('|');
+}
+
+function deriveEvidenceStatus(
+  evidence: McqStudentEvidence,
+  isMultiSelect: boolean,
+  referenceLabels?: readonly string[] | null,
+  choices?: readonly McqChoice[],
+): 'STUDENT_EVIDENCE' | 'UNRESOLVED' | 'CONFLICTING' {
+  if (isMultiSelect) {
+    const combos = Object.values(evidence.multiByCombo ?? {});
+    if (combos.length === 0) return 'UNRESOLVED';
+    const hasMixedCombo = combos.some((c) => c.rightCount > 0 && c.wrongCount > 0);
+    if (hasMixedCombo) return 'CONFLICTING';
+    const positiveCombos = combos.filter((c) => c.rightCount > c.wrongCount);
+    if (positiveCombos.length > 1) return 'CONFLICTING';
+    if (positiveCombos.length === 1 && referenceLabels && referenceLabels.length > 0 && choices) {
+      const refIds = choices
+        .filter((ch) => referenceLabels.includes(ch.label.toUpperCase()))
+        .map((ch) => ch.choiceId ?? '')
+        .filter(Boolean);
+      const refKey = buildComboKey(refIds);
+      if (refKey && positiveCombos[0].comboKey !== refKey) {
+        return 'CONFLICTING';
+      }
+    }
+    return positiveCombos.length === 1 ? 'STUDENT_EVIDENCE' : 'UNRESOLVED';
+  }
+
+  const singles = Object.values(evidence.singleByKey ?? {});
+  if (singles.length === 0) return 'UNRESOLVED';
+  const hasMixed = singles.some((s) => s.rightCount > 0 && s.wrongCount > 0);
+  if (hasMixed) return 'CONFLICTING';
+  const positiveChoices = singles.filter((s) => s.rightCount > s.wrongCount);
+  if (positiveChoices.length > 1) return 'CONFLICTING';
+  if (positiveChoices.length === 1 && referenceLabels && referenceLabels.length > 0 && choices) {
+    const matchedChoice = choices.find((ch) => ch.choiceId === positiveChoices[0].choiceId);
+    if (matchedChoice && !referenceLabels.includes(matchedChoice.label.toUpperCase())) {
+      return 'CONFLICTING';
+    }
+  }
+  return positiveChoices.length === 1 ? 'STUDENT_EVIDENCE' : 'UNRESOLVED';
+}
+
+/**
+ * Computes the overall provenance status while keeping imported/manual keys strictly
+ * separate from student-reported evidence (never labels student evidence as medically verified).
+ */
+export function resolveAnswerProvenance(
+  mcq: NonNullable<CardTypeMetadata['mcq']>,
+  isMultiSelect: boolean,
+): AnswerProvenance {
+  const manualLabels = (mcq.manuallyVerifiedLabels ?? []).filter(Boolean);
+  const importedLabels =
+    mcq.importedCorrectLabels && mcq.importedCorrectLabels.length > 0
+      ? mcq.importedCorrectLabels
+      : [];
+  const hasImportedKey = Boolean(mcq.importedCorrectAnswer?.trim() || importedLabels.length > 0);
+
+  const evidence = mcq.studentEvidence;
+  const studentStatus = evidence
+    ? deriveEvidenceStatus(
+        evidence,
+        isMultiSelect,
+        manualLabels.length > 0 ? manualLabels : importedLabels,
+        mcq.choices,
+      )
+    : 'UNRESOLVED';
+
+  if (studentStatus === 'CONFLICTING') return 'CONFLICTING';
+  if (manualLabels.length > 0) return 'MANUALLY_VERIFIED';
+  if (hasImportedKey) return 'IMPORTED_KEY';
+  if (studentStatus === 'STUDENT_EVIDENCE') return 'STUDENT_EVIDENCE';
+  return 'UNRESOLVED';
+}
+
+export function formatProvenanceLabel(status: AnswerProvenance): string {
+  switch (status) {
+    case 'MANUALLY_VERIFIED':
+      return 'Manually Verified Key';
+    case 'IMPORTED_KEY':
+      return 'Imported Answer Key';
+    case 'STUDENT_EVIDENCE':
+      return 'Student-Reported Evidence';
+    case 'CONFLICTING':
+      return 'Conflicting Evidence';
+    case 'UNRESOLVED':
+    default:
+      return 'Unresolved';
+  }
+}
+
+export function parseCardTypeMetadataSafe(rawJson: string | null | undefined): CardTypeMetadata {
+  if (!rawJson || !rawJson.trim()) return {};
+  try {
+    const parsed = JSON.parse(rawJson) as CardTypeMetadata;
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch {
+    // ignore malformed metadata
+  }
+  return {};
+}
+
+/**
+ * Records silent offline student Right/Wrong evidence inside CardEntity.typeMetadataJson.
+ * - Never mutates original card.front, card.back, card.notes, importedCorrectAnswer, or FSRS fields.
+ * - Wrong never implies another choice is correct.
+ * - Pressing Right/Wrong with NO selected choices does NOT fabricate choice evidence.
+ * - Single-select and multi-select (SATA) evidence are tracked separately.
+ */
+export function recordStudentJudgmentInMetadata(
+  card: Pick<CardEntity, 'front' | 'back' | 'notes' | 'typeMetadataJson'>,
+  fallbackQuestion: string,
+  fallbackChoices: readonly McqChoice[],
+  selectedLabels: readonly string[],
+  judgment: 'RIGHT' | 'WRONG',
+  isMultiSelect: boolean,
+  nowMs = Date.now(),
+): string {
+  const existingEnvelope = parseCardTypeMetadataSafe(card.typeMetadataJson);
+  const existingMcq = existingEnvelope.mcq;
+  const rawChoices =
+    existingMcq?.choices && existingMcq.choices.length >= 2
+      ? existingMcq.choices
+      : fallbackChoices;
+  const stableChoices = ensureStableChoices(rawChoices);
+  const byLabel = new Map(stableChoices.map((c) => [c.label.toUpperCase(), c]));
+
+  const cleanSelected = Array.from(
+    new Set(selectedLabels.map((l) => l.trim().toUpperCase()).filter((l) => byLabel.has(l))),
+  );
+  const selectedChoices = cleanSelected.map((l) => byLabel.get(l)!);
+
+  const prevEvidence: McqStudentEvidence = existingMcq?.studentEvidence ?? {};
+  const singleByKey: Record<string, ChoiceEvidenceRecord> = { ...(prevEvidence.singleByKey ?? {}) };
+  const multiByCombo: Record<string, ComboEvidenceRecord> = { ...(prevEvidence.multiByCombo ?? {}) };
+
+  let totalRightJudgments = prevEvidence.totalRightJudgments ?? 0;
+  let totalWrongJudgments = prevEvidence.totalWrongJudgments ?? 0;
+  let totalUnselectedJudgments = prevEvidence.totalUnselectedJudgments ?? 0;
+
+  if (judgment === 'RIGHT') totalRightJudgments += 1;
+  else totalWrongJudgments += 1;
+
+  if (selectedChoices.length === 0) {
+    // Do NOT fabricate choice evidence when student judged without selecting any option.
+    totalUnselectedJudgments += 1;
+  } else if (isMultiSelect) {
+    const choiceIds = selectedChoices.map((c) => c.choiceId!).sort();
+    const fingerprints = selectedChoices.map((c) => c.fingerprint!);
+    const comboKey = buildComboKey(choiceIds);
+    const prevCombo = multiByCombo[comboKey];
+    multiByCombo[comboKey] = {
+      comboKey,
+      choiceIds,
+      fingerprints,
+      rightCount: (prevCombo?.rightCount ?? 0) + (judgment === 'RIGHT' ? 1 : 0),
+      wrongCount: (prevCombo?.wrongCount ?? 0) + (judgment === 'WRONG' ? 1 : 0),
+      lastMarkedAt: nowMs,
+      lastOutcome: judgment,
+    };
+  } else {
+    // Single-select: record strictly on the single chosen choice.
+    const chosen = selectedChoices[0];
+    const cid = chosen.choiceId!;
+    const fp = chosen.fingerprint!;
+    const prev = singleByKey[cid];
+    const sameFp = !prev || prev.fingerprint === fp;
+    singleByKey[cid] = {
+      choiceId: cid,
+      fingerprint: fp,
+      rightCount: (sameFp ? prev?.rightCount ?? 0 : 0) + (judgment === 'RIGHT' ? 1 : 0),
+      wrongCount: (sameFp ? prev?.wrongCount ?? 0 : 0) + (judgment === 'WRONG' ? 1 : 0),
+      lastMarkedAt: nowMs,
+      lastOutcome: judgment,
+    };
+  }
+
+  const nextEvidence: McqStudentEvidence = {
+    singleByKey,
+    multiByCombo,
+    totalRightJudgments,
+    totalWrongJudgments,
+    totalUnselectedJudgments,
+    lastJudgedAt: nowMs,
+  };
+
+  // Preserve original imported key separately from student evidence
+  const importedCorrectAnswer =
+    existingMcq?.importedCorrectAnswer !== undefined
+      ? existingMcq.importedCorrectAnswer
+      : existingMcq?.correctLabel?.trim() || null;
+
+  const nextMcq: NonNullable<CardTypeMetadata['mcq']> = {
+    ...(existingMcq ?? {
+      question: fallbackQuestion,
+      choices: stableChoices,
+      correctLabel: '',
+      rationale: '',
+    }),
+    question: existingMcq?.question || fallbackQuestion,
+    choices: stableChoices,
+    // Keep legacy correctLabel untouched if present; never overwrite with student-learned evidence
+    correctLabel: existingMcq?.correctLabel ?? '',
+    importedCorrectAnswer,
+    isMultiSelect,
+    studentEvidence: nextEvidence,
+  };
+
+  nextEvidence.derivedStatus = deriveEvidenceStatus(
+    nextEvidence,
+    isMultiSelect,
+    nextMcq.manuallyVerifiedLabels?.length ? nextMcq.manuallyVerifiedLabels : nextMcq.importedCorrectLabels,
+    stableChoices,
+  );
+  nextMcq.answerStatus = resolveAnswerProvenance(nextMcq, isMultiSelect);
+
+  return JSON.stringify({
+    ...existingEnvelope,
+    mcq: nextMcq,
+  } satisfies CardTypeMetadata);
+}
+
+/**
+ * Reconciles adaptive evidence when choices are edited, reordered, or removed in the Card Editor.
+ * - Reordering preserves evidence 100% via stable choiceId + content fingerprint.
+ * - Editing a choice's text invalidates ONLY evidence referencing that modified choice.
+ * - Removing a choice invalidates ONLY evidence referencing the removed choice.
+ */
+export function reconcileChoicesAndEvidence(
+  oldChoices: readonly McqChoice[],
+  newChoicesInput: readonly { label: string; text: string; choiceId?: string }[],
+  oldEvidence?: McqStudentEvidence | null,
+  isMultiSelect = false,
+): {
+  choices: McqChoice[];
+  studentEvidence: McqStudentEvidence | undefined;
+  invalidatedCount: number;
+} {
+  const stableOld = ensureStableChoices(oldChoices);
+  const oldById = new Map(stableOld.map((c) => [c.choiceId!, c]));
+  const oldByFpPool = new Map<string, McqChoice[]>();
+  for (const c of stableOld) {
+    const fp = c.fingerprint!;
+    const list = oldByFpPool.get(fp);
+    if (list) list.push(c);
+    else oldByFpPool.set(fp, [c]);
+  }
+
+  const claimedOldIds = new Set<string>();
+  const newChoices: McqChoice[] = newChoicesInput.map((input, idx) => {
+    const label = (input.label || MCQ_LABELS[idx] || String(idx + 1)).trim().toUpperCase();
+    const text = input.text ?? '';
+    const fp = computeChoiceFingerprint(text);
+
+    // 1. Same choiceId AND unchanged content fingerprint -> keep exact choiceId (handles reordering)
+    if (input.choiceId && !claimedOldIds.has(input.choiceId)) {
+      const prev = oldById.get(input.choiceId);
+      if (prev && prev.fingerprint === fp) {
+        claimedOldIds.add(prev.choiceId!);
+        return { label, text, choiceId: prev.choiceId!, fingerprint: fp };
+      }
+    }
+
+    // 2. Match unclaimed old choice with identical normalized text fingerprint
+    const pool = oldByFpPool.get(fp) ?? [];
+    const matched = pool.find((c) => !claimedOldIds.has(c.choiceId!));
+    if (matched) {
+      claimedOldIds.add(matched.choiceId!);
+      return { label, text, choiceId: matched.choiceId!, fingerprint: fp };
+    }
+
+    // 3. Brand new or modified choice text -> fresh choiceId so stale evidence never transfers
+    let occ = 0;
+    let freshId = makeStableChoiceId(label, text, occ);
+    while (oldById.has(freshId) || newChoicesInput.some((_, j) => j < idx && false)) {
+      occ += 1;
+      freshId = makeStableChoiceId(label, text, occ);
+    }
+    return { label, text, choiceId: freshId, fingerprint: fp };
+  });
+
+  if (!oldEvidence) {
+    return { choices: newChoices, studentEvidence: undefined, invalidatedCount: 0 };
+  }
+
+  const survivingIds = new Map(newChoices.map((c) => [c.choiceId!, c.fingerprint!]));
+  let invalidatedCount = 0;
+
+  const nextSingle: Record<string, ChoiceEvidenceRecord> = {};
+  for (const [cid, rec] of Object.entries(oldEvidence.singleByKey ?? {})) {
+    const fp = survivingIds.get(cid);
+    if (fp && fp === rec.fingerprint) {
+      nextSingle[cid] = rec;
+    } else {
+      invalidatedCount += 1;
+    }
+  }
+
+  const nextMulti: Record<string, ComboEvidenceRecord> = {};
+  for (const [key, combo] of Object.entries(oldEvidence.multiByCombo ?? {})) {
+    const allIntact =
+      combo.choiceIds.length > 0 &&
+      combo.choiceIds.every((cid, i) => {
+        const fp = survivingIds.get(cid);
+        const oldFp = combo.fingerprints[i] ?? oldById.get(cid)?.fingerprint;
+        return Boolean(fp && (!oldFp || fp === oldFp));
+      });
+    if (allIntact) {
+      nextMulti[key] = combo;
+    } else {
+      invalidatedCount += 1;
+    }
+  }
+
+  const nextEvidence: McqStudentEvidence = {
+    ...oldEvidence,
+    singleByKey: nextSingle,
+    multiByCombo: nextMulti,
+  };
+  nextEvidence.derivedStatus = deriveEvidenceStatus(nextEvidence, isMultiSelect, null, newChoices);
+
+  return {
+    choices: newChoices,
+    studentEvidence: nextEvidence,
+    invalidatedCount,
+  };
+}
+
+/**
+ * Full Reversible Review Transaction for Web/Desktop.
+ * Captures pre-submission FSRS state, adaptive metadata snapshot, review history delta,
+ * session position/progress, and selected choices so Revert returns the SAME card with
+ * Back STILL VISIBLE and previous choices restored — exactly once.
+ */
+export interface ReversibleReviewTransaction {
+  txId: string;
+  deckId: string;
+  parentDeckId: string | null;
+  mode: 'RECALL' | 'CRAM';
+  cardId: string;
+  cardIndex: number;
+  previousCompletedCount: number;
+  previousCardSnapshot: CardEntity;
+  updatedCardSnapshot: CardEntity;
+  previousDeckLastStudiedAt: number | null;
+  createdHistoryEntryId: string | null;
+  replacedHistoryEntryId: string | null;
+  previousSelectedChoices: string[];
+  previousJudgment: 'RIGHT' | 'WRONG' | null;
+  previousCramEvaluation: 'RIGHT' | 'WRONG' | null;
+  previousCramDifficulty: CardEntity['cramDifficulty'];
+  recordedAt: number;
+  synced?: boolean;
+  revertedAt?: number | null;
+}
+
+export const MAX_REVIEW_TRANSACTIONS = 50;
+export const REVIEW_TX_STORAGE_KEY = 'rush_web_review_tx_v1';
+
+export interface ReviewRevertResult {
+  canRevert: boolean;
+  alreadyReverted: boolean;
+  updatedCards: CardEntity[];
+  updatedHistory: ReviewHistoryEntity[];
+  updatedDeckLastStudiedAt: { deckId: string; lastStudiedAt: number | null } | null;
+  restoredCardIndex: number;
+  restoredCompletedCount: number;
+  restoredSelectedChoices: string[];
+  restoredJudgment: 'RIGHT' | 'WRONG' | null;
+  restoredShowAnswer: true;
+  remainingStack: ReversibleReviewTransaction[];
+}
+
+/**
+ * Applies an exactly-once rollback of a single reversible review transaction.
+ * Never alters unrelated review history or unrelated cards.
+ * If the transaction was already marked synced, keeps a soft-deleted tombstone
+ * (`deletedAt` + `revertedTxId`) so sync cannot resurrect the reverted review.
+ */
+export function applyReversibleReviewRollback(
+  tx: ReversibleReviewTransaction,
+  cards: readonly CardEntity[],
+  reviewHistory: readonly ReviewHistoryEntity[],
+  nowMs = Date.now(),
+): {
+  cards: CardEntity[];
+  reviewHistory: ReviewHistoryEntity[];
+  alreadyReverted: boolean;
+  restoredShowAnswer: true;
+} {
+  if (tx.revertedAt != null) {
+    return {
+      cards: [...cards],
+      reviewHistory: [...reviewHistory],
+      alreadyReverted: true,
+      restoredShowAnswer: true,
+    };
+  }
+
+  // Restore exact pre-submission card state (FSRS scheduling, counters, typeMetadataJson, cramDifficulty)
+  const nextCards = cards.map((c) => (c.id === tx.cardId ? { ...tx.previousCardSnapshot } : c));
+
+  // Roll back ONLY the history entry created by this transaction (and restore any replaced entry)
+  let nextHistory: ReviewHistoryEntity[];
+  if (tx.createdHistoryEntryId) {
+    if (tx.synced) {
+      // Compensating soft-delete tombstone for synced history
+      nextHistory = reviewHistory.map((h) => {
+        if (h.id === tx.createdHistoryEntryId) {
+          return { ...h, deletedAt: nowMs, revertedTxId: tx.txId } as ReviewHistoryEntity;
+        }
+        if (tx.replacedHistoryEntryId && h.id === tx.replacedHistoryEntryId) {
+          return { ...h, deletedAt: null };
+        }
+        return h;
+      });
+    } else {
+      nextHistory = reviewHistory
+        .filter((h) => h.id !== tx.createdHistoryEntryId)
+        .map((h) =>
+          tx.replacedHistoryEntryId && h.id === tx.replacedHistoryEntryId
+            ? { ...h, deletedAt: null }
+            : h,
+        );
+    }
+  } else {
+    nextHistory = [...reviewHistory];
+  }
+
+  return {
+    cards: nextCards,
+    reviewHistory: nextHistory,
+    alreadyReverted: false,
+    restoredShowAnswer: true,
+  };
+}
+
+export function loadPersistedReviewTransactions(): ReversibleReviewTransaction[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(REVIEW_TX_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(-MAX_REVIEW_TRANSACTIONS) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePersistedReviewTransactions(txs: readonly ReversibleReviewTransaction[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(REVIEW_TX_STORAGE_KEY, JSON.stringify(txs.slice(-MAX_REVIEW_TRANSACTIONS)));
+  } catch {
+    // ignore storage quota errors
+  }
+}

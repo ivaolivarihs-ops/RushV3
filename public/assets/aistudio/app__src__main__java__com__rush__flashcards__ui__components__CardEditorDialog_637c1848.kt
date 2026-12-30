@@ -31,6 +31,7 @@ import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.data.local.entity.CardType
 import com.rush.flashcards.domain.CardTypeDetector
 import com.rush.flashcards.domain.ClozeParser
+import com.rush.flashcards.domain.McqAdaptiveEngine
 import com.rush.flashcards.domain.McqChoice
 import com.rush.flashcards.domain.McqMetadata
 import kotlinx.coroutines.delay
@@ -135,6 +136,15 @@ fun CardEditorDialog(
         val initialCount = maxOf(3, initialMcq?.choices?.size ?: 3).coerceIn(3, 8)
         mutableStateOf(MCQ_LABELS.take(initialCount).map { label -> map[label] ?: "" })
     }
+    var mcqChoiceIds by remember(existingCard?.id) {
+        val stable = initialMcq?.choices?.let { McqAdaptiveEngine.ensureStableChoices(it) }.orEmpty()
+        val map = stable.associate { it.label.uppercase() to it.choiceId }
+        val initialCount = maxOf(3, initialMcq?.choices?.size ?: 3).coerceIn(3, 8)
+        mutableStateOf(MCQ_LABELS.take(initialCount).map { label -> map[label] })
+    }
+    var multiSelectOverride by remember(existingCard?.id) {
+        mutableStateOf(initialMcq?.multiSelectOverride)
+    }
     var mcqMetadataEdited by remember(existingCard?.id) { mutableStateOf(false) }
 
     val front = frontValue.text
@@ -195,20 +205,46 @@ fun CardEditorDialog(
             }
         }
 
-        val choices = mcqChoiceTexts.mapIndexedNotNull { idx, txt ->
+        val rawInputs = mcqChoiceTexts.mapIndexedNotNull { idx, txt ->
             val clean = txt.trim()
-            if (clean.isNotEmpty()) McqChoice(MCQ_LABELS[idx], clean) else null
+            if (clean.isNotEmpty()) {
+                McqChoice(
+                    label = MCQ_LABELS[idx],
+                    text = clean,
+                    choiceId = mcqChoiceIds.getOrNull(idx)
+                )
+            } else null
         }
-        val finalChoices = if (choices.isNotEmpty()) {
-            choices
+        val finalInputs = if (rawInputs.isNotEmpty()) {
+            rawInputs
         } else {
             autoDetection.mcqMetadata?.choices ?: MCQ_LABELS.take(3).map { McqChoice(it, "") }
         }
-        return McqMetadata(
-            question = mcqQuestion.trim().ifBlank { front.trim() },
-            choices = finalChoices,
+        val questionStem = mcqQuestion.trim().ifBlank { front.trim() }
+        val effectiveMulti = McqAdaptiveEngine.resolveEffectiveMultiSelect(
+            questionStem,
+            (initialMcq ?: autoDetection.mcqMetadata)?.copy(multiSelectOverride = multiSelectOverride)
+        )
+        val reconciled = McqAdaptiveEngine.reconcileChoicesAndEvidence(
+            oldChoices = initialMcq?.choices.orEmpty(),
+            newChoicesInput = finalInputs,
+            oldEvidence = initialMcq?.studentEvidence,
+            isMultiSelect = effectiveMulti
+        )
+        val nextMcq = McqMetadata(
+            question = questionStem,
+            choices = reconciled.choices,
             correctAnswer = mcqCorrectAnswer.trim().takeIf { it.isNotEmpty() } ?: back.trim().takeIf { it.isNotEmpty() },
-            rationale = mcqRationale.trim().takeIf { it.isNotEmpty() } ?: notes.trim().takeIf { it.isNotEmpty() }
+            rationale = mcqRationale.trim().takeIf { it.isNotEmpty() } ?: notes.trim().takeIf { it.isNotEmpty() },
+            importedCorrectAnswer = initialMcq?.importedCorrectAnswer,
+            importedCorrectLabels = initialMcq?.importedCorrectLabels.orEmpty(),
+            manuallyVerifiedLabels = initialMcq?.manuallyVerifiedLabels.orEmpty(),
+            isMultiSelect = effectiveMulti,
+            multiSelectOverride = multiSelectOverride,
+            studentEvidence = reconciled.studentEvidence
+        )
+        return nextMcq.copy(
+            answerStatus = McqAdaptiveEngine.resolveAnswerProvenance(nextMcq, effectiveMulti)
         )
     }
 
@@ -235,7 +271,7 @@ fun CardEditorDialog(
     }
 
     if (existingCard != null) {
-        LaunchedEffect(front, back, notes, selectedDeckId, selectedCardType, isManualOverride, mcqQuestion, mcqCorrectAnswer, mcqRationale, mcqChoiceTexts) {
+        LaunchedEffect(front, back, notes, selectedDeckId, selectedCardType, isManualOverride, mcqQuestion, mcqCorrectAnswer, mcqRationale, mcqChoiceTexts, mcqChoiceIds, multiSelectOverride, mcqMetadataEdited) {
             val builtMeta = buildCurrentMcqMetadata()
             val prevMeta = CardTypeDetector.parseMcqMetadata(existingCard.typeMetadataJson)
             val prevManual = CardTypeDetector.isManualOverride(existingCard.typeMetadataJson)
@@ -713,20 +749,72 @@ fun CardEditorDialog(
                                     maxLines = 4,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Mode:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    listOf(null to "Auto", true to "SATA", false to "Single").forEach { (value, labelText) ->
+                                        FilterChip(
+                                            selected = multiSelectOverride == value,
+                                            onClick = {
+                                                mcqMetadataEdited = true
+                                                multiSelectOverride = value
+                                            },
+                                            label = { Text(labelText, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
                                 mcqChoiceTexts.forEachIndexed { idx, choiceVal ->
                                     val label = MCQ_LABELS[idx]
-                                    OutlinedTextField(
-                                        value = choiceVal,
-                                        onValueChange = { updatedText ->
-                                            mcqMetadataEdited = true
-                                            mcqChoiceTexts = mcqChoiceTexts.mapIndexed { i, cur ->
-                                                if (i == idx) updatedText else cur
-                                            }
-                                        },
-                                        label = { Text("Choice $label") },
-                                        singleLine = true,
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         modifier = Modifier.fillMaxWidth()
-                                    )
+                                    ) {
+                                        OutlinedTextField(
+                                            value = choiceVal,
+                                            onValueChange = { updatedText ->
+                                                mcqMetadataEdited = true
+                                                mcqChoiceTexts = mcqChoiceTexts.mapIndexed { i, cur ->
+                                                    if (i == idx) updatedText else cur
+                                                }
+                                            },
+                                            label = { Text("Choice $label") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Column {
+                                            TextButton(
+                                                enabled = idx > 0,
+                                                onClick = {
+                                                    mcqMetadataEdited = true
+                                                    val nextTexts = mcqChoiceTexts.toMutableList()
+                                                    val nextIds = mcqChoiceIds.toMutableList()
+                                                    val t = nextTexts.removeAt(idx); nextTexts.add(idx - 1, t)
+                                                    while (nextIds.size <= idx) nextIds.add(null)
+                                                    val cid = nextIds.removeAt(idx); nextIds.add(idx - 1, cid)
+                                                    mcqChoiceTexts = nextTexts
+                                                    mcqChoiceIds = nextIds
+                                                },
+                                                contentPadding = PaddingValues(0.dp)
+                                            ) { Text("↑") }
+                                            TextButton(
+                                                enabled = idx < mcqChoiceTexts.lastIndex,
+                                                onClick = {
+                                                    mcqMetadataEdited = true
+                                                    val nextTexts = mcqChoiceTexts.toMutableList()
+                                                    val nextIds = mcqChoiceIds.toMutableList()
+                                                    val t = nextTexts.removeAt(idx); nextTexts.add(idx + 1, t)
+                                                    while (nextIds.size <= idx + 1) nextIds.add(null)
+                                                    val cid = nextIds.removeAt(idx); nextIds.add(idx + 1, cid)
+                                                    mcqChoiceTexts = nextTexts
+                                                    mcqChoiceIds = nextIds
+                                                },
+                                                contentPadding = PaddingValues(0.dp)
+                                            ) { Text("↓") }
+                                        }
+                                    }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (mcqChoiceTexts.size < MCQ_LABELS.size) {
@@ -734,6 +822,7 @@ fun CardEditorDialog(
                                             onClick = {
                                                 mcqMetadataEdited = true
                                                 mcqChoiceTexts = mcqChoiceTexts + ""
+                                                mcqChoiceIds = mcqChoiceIds + null
                                             }
                                         ) {
                                             Text("+ Choice ${MCQ_LABELS[mcqChoiceTexts.size]}")
@@ -744,6 +833,9 @@ fun CardEditorDialog(
                                             onClick = {
                                                 mcqMetadataEdited = true
                                                 mcqChoiceTexts = mcqChoiceTexts.dropLast(1)
+                                                if (mcqChoiceIds.size > mcqChoiceTexts.size) {
+                                                    mcqChoiceIds = mcqChoiceIds.dropLast(1)
+                                                }
                                             }
                                         ) {
                                             Text("Remove Last")
