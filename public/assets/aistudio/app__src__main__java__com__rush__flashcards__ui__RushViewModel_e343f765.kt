@@ -132,7 +132,8 @@ data class ImportDuplicateReviewItem(
     val matchedFront: String,
     val matchedBack: String,
     val similarityPercent: Int,
-    val keep: Boolean = false
+    val keep: Boolean = true,
+    val isExactMatch: Boolean = similarityPercent == 100
 )
 
 private data class PendingQuizletSetImport(
@@ -2113,10 +2114,15 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = quizletImporter.parseWebViewPayload(payloadJson, req.url, req.fallbackTitle)) {
                 is ImportResult.Success -> {
                     _quizletWebViewRequest.value = null
+                    val resolvedTitle = QuizletImporter.resolveImportTitle(
+                        explicitUserTitle = customTitle,
+                        extractedTitle = res.studySet.extractedTitle,
+                        fallbackTitle = req.fallbackTitle
+                    )
                     stageQuizletImports(
                         imports = listOf(PendingQuizletSetImport(
                             studySet = res.studySet,
-                            title = customTitle,
+                            title = resolvedTitle,
                             parentDeckId = quizletWebViewParentDeckId,
                             url = req.url,
                             setId = req.setId
@@ -2146,14 +2152,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         pendingQuizletFolderTitle = folderTitle
         pendingSingleQuizletSuccess = onSingleSuccess
 
-        val existingCards = repo.getAllCardsOnce()
+        val duplicateIndex = withContext(Dispatchers.IO) { repo.buildExactDuplicateIndexFromDb() }
         val duplicateRows = withContext(Dispatchers.Default) {
-            val seenPairs = existingCards
-            .asSequence()
-            .filter { it.deletedAt == null }
-            .map { it.front to it.back }
-            .toList()
-            val duplicateIndex = ImportDuplicateDetector.index(seenPairs)
             buildList {
                 imports.forEachIndexed { setIndex, item ->
                     item.studySet.cards.forEachIndexed { cardIndex, card ->
@@ -2166,7 +2166,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                                     importedBack = card.back,
                                     matchedFront = match.matchedFront,
                                     matchedBack = match.matchedBack,
-                                    similarityPercent = match.similarityPercent
+                                    similarityPercent = match.similarityPercent,
+                                    keep = true,
+                                    isExactMatch = match.isExactMatch
                                 )
                             )
                         }
@@ -2179,7 +2181,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         if (duplicateRows.isEmpty()) {
             commitPendingQuizletImports()
         } else {
-            _statusMessage.value = "Review ${duplicateRows.size} likely duplicate card(s) before import"
+            val incompleteHint = imports.firstOrNull { it.studySet.isIncomplete }?.studySet?.warningMessage
+            _statusMessage.value = buildString {
+                append("Review ${duplicateRows.size} exact duplicate card(s) (checked cards are kept by default)")
+                if (!incompleteHint.isNullOrBlank()) {
+                    append(" • ")
+                    append(incompleteHint)
+                }
+            }
         }
     }
 
@@ -2251,6 +2260,16 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     customTitle = item.title,
                     parentDeckId = parentId
                 )
+                val itemWarning = item.studySet.warningMessage
+                val itemMessage = buildString {
+                    append("Imported ${keptCards.size}")
+                    if (item.studySet.expectedCardCount != null && keptCards.size < item.studySet.expectedCardCount) {
+                        append(" of ${item.studySet.expectedCardCount} expected")
+                    }
+                    append(" card(s)")
+                    if (skipped > 0) append(" • $skipped exact duplicate(s) skipped")
+                    if (!itemWarning.isNullOrBlank()) append(" • $itemWarning")
+                }
                 successRows.add(
                     QuizletBatchItemResult(
                         url = item.url,
@@ -2259,22 +2278,31 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                         status = QuizletBatchItemStatus.SUCCESS,
                         cardCount = keptCards.size,
                         createdDeckId = saved.id,
-                        message = "Imported ${keptCards.size} card(s)${if (skipped > 0) " • $skipped duplicate(s) skipped" else ""}"
+                        message = itemMessage
                     )
                 )
                 if (context == QuizletReviewContext.SINGLE) {
-                    _statusMessage.value = "Imported '${saved.title}' (${keptCards.size} cards)"
+                    _statusMessage.value = buildString {
+                        append("Imported '${saved.title}' (${keptCards.size} cards")
+                        if (skipped > 0) append(", $skipped exact duplicate(s) skipped")
+                        append(")")
+                        if (!itemWarning.isNullOrBlank()) append(" • $itemWarning")
+                    }
                     pendingSingleQuizletSuccess?.invoke(saved.id)
                 }
             }
+            val incompleteCount = imports.count { it.studySet.isIncomplete }
             when (context) {
-                QuizletReviewContext.SINGLE -> if (successRows.isEmpty()) _statusMessage.value = "All duplicate cards were skipped"
+                QuizletReviewContext.SINGLE -> if (successRows.isEmpty()) _statusMessage.value = "All exact duplicate cards were skipped"
                 QuizletReviewContext.BULK -> {
                     val results = _quizletBulkState.value.results + successRows
                     _quizletBulkState.update { it.copy(results = results, isRunning = false, currentTitle = "") }
                     val ok = successRows.count { it.status == QuizletBatchItemStatus.SUCCESS }
                     val failed = results.count { it.status == QuizletBatchItemStatus.FAILED || it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
-                    _statusMessage.value = "Bulk Quizlet import: $ok set(s) imported, $failed failed/blocked"
+                    _statusMessage.value = buildString {
+                        append("Bulk Quizlet import: $ok set(s) imported, $failed failed/blocked")
+                        if (incompleteCount > 0) append(", $incompleteCount incomplete")
+                    }
                 }
                 QuizletReviewContext.FOLDER -> {
                     val results = _quizletFolderState.value.results + successRows
@@ -2287,7 +2315,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     val ok = successRows.count { it.status == QuizletBatchItemStatus.SUCCESS }
-                    _statusMessage.value = "Folder '${pendingQuizletFolderTitle ?: "Quizlet Folder"}': $ok set(s) imported"
+                    _statusMessage.value = buildString {
+                        append("Folder '${pendingQuizletFolderTitle ?: "Quizlet Folder"}': $ok set(s) imported")
+                        if (incompleteCount > 0) append(" ($incompleteCount incomplete)")
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -2905,23 +2936,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     existingFronts = emptySet()
                 )
             }
-            val existingCards = withContext(Dispatchers.IO) { repo.getAllCardsOnce() }
+            val duplicateIndex = withContext(Dispatchers.IO) { repo.buildExactDuplicateIndexFromDb() }
             val reviewedRows = withContext(Dispatchers.Default) {
-            val seenPairs = existingCards
-                .asSequence()
-                .filter { it.deletedAt == null }
-                .map { it.front to it.back }
-                .toList()
-            val duplicateIndex = ImportDuplicateDetector.index(seenPairs)
-            parsed.previewCards.map { row ->
-                val match = duplicateIndex.findMatch(row.front, row.back)
-                duplicateIndex.add(row.front, row.back)
-                row.copy(
-                    isDuplicate = match != null,
-                    duplicateMatch = match,
-                    keepDuplicate = false
-                )
-            }
+                parsed.previewCards.map { row ->
+                    val match = duplicateIndex.findMatch(row.front, row.back)
+                    duplicateIndex.add(row.front, row.back)
+                    row.copy(
+                        isDuplicate = match != null,
+                        duplicateMatch = match,
+                        keepDuplicate = true
+                    )
+                }
             }
             _bulkParseResult.value = parsed.copy(
                 previewCards = reviewedRows,
@@ -2950,8 +2975,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         val result = _bulkParseResult.value ?: return
         if (result.previewCards.isEmpty()) return
         val selectedRows = result.previewCards.filter { !skipDuplicates || !it.isDuplicate || it.keepDuplicate }
+        val skippedCount = result.previewCards.size - selectedRows.size
         if (selectedRows.isEmpty()) {
-            _statusMessage.value = "No cards imported; all duplicate cards were skipped"
+            _statusMessage.value = "No cards imported; all $skippedCount exact duplicate card(s) were skipped"
             _bulkParseResult.value = null
             return
         }
@@ -2971,7 +2997,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             _bulkRawText.value = ""
             _bulkFileName.value = null
             _isImporting.value = false
-            _statusMessage.value = "Imported $count card(s) into '${deck.title}'"
+            _statusMessage.value = buildString {
+                append("Imported $count card(s) into '${deck.title}'")
+                if (skippedCount > 0) append(" • $skippedCount exact duplicate(s) skipped")
+            }
             onSuccess(deck.id)
         }
     }

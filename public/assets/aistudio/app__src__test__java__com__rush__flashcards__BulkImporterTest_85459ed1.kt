@@ -17,7 +17,8 @@ class BulkImporterTest {
             2,"Cell, ""Basic"" Unit","Smallest structural unit of life","Line 1"
             3,"Duplicate","First",""
             4,"Duplicate","Second",""
-            5,"MissingBack","","Skip me"
+            5,"Duplicate","First",""
+            6,"MissingBack","","Skip me"
         """.trimIndent()
 
         val result = importer.parse(
@@ -31,12 +32,14 @@ class BulkImporterTest {
 
         assertEquals(BulkFormat.CSV, result.detectedFormat)
         assertEquals(SeparatorOption.COMMA, result.detectedSeparator)
-        assertEquals(4, result.previewCards.size)
+        assertEquals(5, result.previewCards.size)
         assertEquals(1, result.malformedRows.size)
         assertEquals(1, result.duplicateCount)
         assertEquals("Photosynthesis", result.previewCards[0].front)
         assertEquals("Cell, \"Basic\" Unit", result.previewCards[1].front)
-        assertTrue(result.previewCards[3].isDuplicate)
+        assertFalse(result.previewCards[3].isDuplicate)
+        assertTrue(result.previewCards[4].isDuplicate)
+        assertTrue(result.previewCards[4].keepDuplicate)
     }
 
     @Test

@@ -31,7 +31,37 @@ fun QuizletWebViewDialog(
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var isPageLoading by remember { mutableStateOf(true) }
-    var autoAttempted by remember { mutableStateOf(false) }
+    var isExtracting by remember { mutableStateOf(false) }
+    var statusText by remember {
+        mutableStateOf("Loading Quizlet page. Complete any security check or login if prompted.")
+    }
+    var autoAttemptCount by remember { mutableIntStateOf(0) }
+    var lastAutoFinishedUrl by remember { mutableStateOf<String?>(null) }
+    var destroyed by remember { mutableStateOf(false) }
+
+    fun triggerExtraction(view: WebView?, isAuto: Boolean) {
+        if (view == null || destroyed) return
+        if (isAuto && autoAttemptCount >= 3) return
+        if (isAuto) autoAttemptCount++
+        isExtracting = true
+        statusText = if (isFolder) {
+            "Scanning Quizlet folder for study sets..."
+        } else if (isAuto) {
+            "Preparing page & extracting flashcards (attempt $autoAttemptCount/3)..."
+        } else {
+            "Scrolling to load all cards & extracting..."
+        }
+        val script = if (isFolder) {
+            QuizletImporter.buildWebViewFolderExtractionJs()
+        } else {
+            QuizletImporter.buildWebViewPrepareAndExtractJs(setId, scrollBeforeExtract = true)
+        }
+        view.evaluateJavascript(script, null)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { destroyed = true }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -57,7 +87,7 @@ fun QuizletWebViewDialog(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            "If Quizlet shows a security check, complete it below then tap Extract.",
+                            statusText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -71,7 +101,7 @@ fun QuizletWebViewDialog(
                     }
                 }
 
-                if (isPageLoading) {
+                if (isPageLoading || isExtracting) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
 
@@ -89,22 +119,49 @@ fun QuizletWebViewDialog(
                                     object {
                                         @JavascriptInterface
                                         fun onExtracted(jsonPayload: String) {
-                                            post { onExtractedJson(jsonPayload) }
+                                            post {
+                                                if (destroyed) return@post
+                                                isExtracting = false
+                                                val isChallenge = jsonPayload.contains("\"challengeDetected\":true")
+                                                val looksEmpty = jsonPayload.contains("\"apiItems\":[]") &&
+                                                    jsonPayload.contains("\"domPairs\":[]")
+                                                if (isChallenge) {
+                                                    statusText = "Complete the security check below, then tap Extract."
+                                                    return@post
+                                                }
+                                                if (!isFolder && looksEmpty && autoAttemptCount < 3) {
+                                                    statusText = "Waiting for cards to finish loading (retrying...)"
+                                                    val retryDelayMs = 1500L * autoAttemptCount
+                                                    webViewRef?.postDelayed({
+                                                        triggerExtraction(webViewRef, isAuto = true)
+                                                    }, retryDelayMs)
+                                                    return@post
+                                                }
+                                                statusText = "Processing extracted cards..."
+                                                onExtractedJson(jsonPayload)
+                                            }
                                         }
                                     },
                                     "RushQuizletBridge"
                                 )
                                 webViewClient = object : WebViewClient() {
+                                    override fun onPageStarted(view: WebView?, startedUrl: String?, favicon: android.graphics.Bitmap?) {
+                                        isPageLoading = true
+                                    }
+
                                     override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                                         isPageLoading = false
-                                        if (!autoAttempted && view != null) {
-                                            autoAttempted = true
+                                        if (view == null || destroyed) return
+                                        // Allow SPA hydration and redirects to settle; retry on redirect URLs
+                                        val isSameUrl = finishedUrl != null && finishedUrl == lastAutoFinishedUrl
+                                        if (!isSameUrl && autoAttemptCount < 3) {
+                                            lastAutoFinishedUrl = finishedUrl
+                                            val delayMs = if (autoAttemptCount == 0) 1200L else 2200L
                                             view.postDelayed({
-                                                view.evaluateJavascript(
-                                                    if (isFolder) QuizletImporter.buildWebViewFolderExtractionJs() else QuizletImporter.buildWebViewExtractionJs(setId),
-                                                    null
-                                                )
-                                            }, 1200L)
+                                                if (!destroyed && !isExtracting) {
+                                                    triggerExtraction(view, isAuto = true)
+                                                }
+                                            }, delayMs)
                                         }
                                     }
                                 }
@@ -127,15 +184,12 @@ fun QuizletWebViewDialog(
                     ) { Text("Cancel") }
                     Button(
                         onClick = {
-                            webViewRef?.evaluateJavascript(
-                                if (isFolder) QuizletImporter.buildWebViewFolderExtractionJs() else QuizletImporter.buildWebViewExtractionJs(setId),
-                                null
-                            )
+                            triggerExtraction(webViewRef, isAuto = false)
                         }
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Extract")
+                        Text(if (isExtracting) "Re-Extract" else "Extract")
                     }
                 }
             }

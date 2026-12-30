@@ -33,7 +33,7 @@ data class BulkRowPreview(
     val notes: String,
     val isDuplicate: Boolean,
     val duplicateMatch: ImportDuplicateMatch? = null,
-    val keepDuplicate: Boolean = false
+    val keepDuplicate: Boolean = true
 )
 
 data class BulkParseResult(
@@ -58,7 +58,8 @@ class BulkImporter {
         backCol: Int = 1,
         notesCol: Int? = null,
         hasHeaderRow: Boolean = false,
-        existingFronts: Set<String> = emptySet()
+        existingFronts: Set<String> = emptySet(),
+        existingPairs: Iterable<Pair<String, String>> = emptyList()
     ): BulkParseResult {
         val trimmed = rawContent.trimStart('\uFEFF').trim()
         if (trimmed.isBlank()) {
@@ -80,7 +81,7 @@ class BulkImporter {
         }
 
         if (format == BulkFormat.JSON) {
-            return parseJsonContent(trimmed, existingFronts)
+            return parseJsonContent(trimmed, existingPairs)
         }
 
         val sep = if (separatorOverride != SeparatorOption.AUTO) {
@@ -120,7 +121,7 @@ class BulkImporter {
         }
 
         val dataRows = if (hasHeaderRow) nonEmptyRecords.drop(1) else nonEmptyRecords
-        val seenFronts = existingFronts.map { normalizeKey(it) }.toMutableSet()
+        val duplicateIndex = ImportDuplicateDetector.index(existingPairs)
         val cards = mutableListOf<BulkRowPreview>()
         val malformed = mutableListOf<String>()
         var duplicateCount = 0
@@ -134,16 +135,19 @@ class BulkImporter {
             if (front.isBlank() || back.isBlank()) {
                 malformed.add("Row $rowNum: missing front or back (${row.joinToString(" | ").take(60)})")
             } else {
-                val key = normalizeKey(front)
-                val isDup = !seenFronts.add(key)
+                val match = duplicateIndex.findMatch(front, back)
+                val isDup = match != null
                 if (isDup) duplicateCount++
+                duplicateIndex.add(front, back)
                 cards.add(
                     BulkRowPreview(
                         rowNumber = rowNum,
                         front = front,
                         back = back,
                         notes = notes,
-                        isDuplicate = isDup
+                        isDuplicate = isDup,
+                        duplicateMatch = match,
+                        keepDuplicate = true
                     )
                 )
             }
@@ -160,10 +164,10 @@ class BulkImporter {
         )
     }
 
-    private fun parseJsonContent(raw: String, existingFronts: Set<String>): BulkParseResult {
+    private fun parseJsonContent(raw: String, existingPairs: Iterable<Pair<String, String>>): BulkParseResult {
         val cards = mutableListOf<BulkRowPreview>()
         val malformed = mutableListOf<String>()
-        val seenFronts = existingFronts.map { normalizeKey(it) }.toMutableSet()
+        val duplicateIndex = ImportDuplicateDetector.index(existingPairs)
         var dupCount = 0
 
         val parsed = runCatching { json.parseToJsonElement(raw) }.getOrNull()
@@ -200,9 +204,11 @@ class BulkImporter {
             if (front.isBlank() || back.isBlank()) {
                 malformed.add("Item ${idx + 1}: missing front/back field")
             } else {
-                val isDup = !seenFronts.add(normalizeKey(front))
+                val match = duplicateIndex.findMatch(front, back)
+                val isDup = match != null
                 if (isDup) dupCount++
-                cards.add(BulkRowPreview(idx + 1, front, back, notes, isDup))
+                duplicateIndex.add(front, back)
+                cards.add(BulkRowPreview(idx + 1, front, back, notes, isDup, match, keepDuplicate = true))
             }
         }
 

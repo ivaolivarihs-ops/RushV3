@@ -1178,7 +1178,7 @@ class RushRepository(
                 val detectedType = CardTypeDetector.detect(
                     front = pair.front,
                     back = pair.back,
-                    notes = ""
+                    notes = pair.notes
                 )
                 cards.add(
                     CardEntity(
@@ -1186,6 +1186,7 @@ class RushRepository(
                         deckId = deck.id,
                         front = pair.front,
                         back = pair.back,
+                        notes = pair.notes,
                         cardType = detectedType.cardType,
                         typeMetadataJson = detectedType.metadataJson,
                         sortOrder = idx,
@@ -1219,14 +1220,40 @@ class RushRepository(
         }
         notifyMutated()
         if (importPairs.isNotEmpty()) {
+            val statusDetail = buildString {
+                append(if (studySet.sourceUrl != null) "Quizlet" else "Study set")
+                append(" import • ${importPairs.size} cards")
+                if (studySet.expectedCardCount != null && importPairs.size < studySet.expectedCardCount) {
+                    append(" of ${studySet.expectedCardCount} expected (incomplete)")
+                } else if (studySet.isIncomplete) {
+                    append(" (incomplete)")
+                }
+            }
             logActivity(
                 type = ActivityType.IMPORTED,
                 itemName = saved.title,
                 deckId = saved.id,
-                details = "${if (studySet.sourceUrl != null) "Quizlet" else "Study set"} import • ${importPairs.size} cards"
+                details = statusDetail
             )
         }
         return saved
+    }
+
+    /**
+     * Builds a low-RAM, collision-safe 100% exact duplicate index by streaming only
+     * (front, back) columns for non-deleted cards in bounded pages.
+     */
+    suspend fun buildExactDuplicateIndexFromDb(pageSize: Int = 1000): ImportDuplicateDetector.DuplicateIndex {
+        val index = ImportDuplicateDetector.index()
+        var offset = 0
+        while (true) {
+            val page = cardDao.getFrontBackPagedOnce(pageSize, offset)
+            if (page.isEmpty()) break
+            page.forEach { row -> index.add(row.front, row.back) }
+            if (page.size < pageSize) break
+            offset += page.size
+        }
+        return index
     }
 
     suspend fun saveBulkImport(
@@ -1407,8 +1434,7 @@ class RushRepository(
         }
 
         val duplicateRows = mutableListOf<ApkgDuplicateCard>()
-        val existingCards = cardDao.getAllOnce().filter { it.deletedAt == null }
-        val duplicateIndex = ImportDuplicateDetector.index(existingCards.map { it.front to it.back })
+        val duplicateIndex = buildExactDuplicateIndexFromDb()
         val cardsByDeck = activeCards.groupBy { it.deckId }
         var totalCards = 0
         activeDecks.forEach { deck ->
@@ -1659,7 +1685,7 @@ class RushRepository(
                 val existingDeckCards = cardDao.getByDeckOnce(targetDeckId).filter { it.deletedAt == null }
                 val existingById = existingDeckCards.associateBy { it.id }.toMutableMap()
                 val existingByKey = existingDeckCards
-                    .associateBy { it.front.trim().lowercase() to it.back.trim().lowercase() }
+                    .associateBy { ImportDuplicateDetector.exactKey(it.front, it.back) }
                     .toMutableMap()
 
                 val cardsToUpsert = mutableListOf<CardEntity>()
@@ -1668,12 +1694,15 @@ class RushRepository(
 
                 cardsByIncomingDeckId[incDeck.id].orEmpty().forEachIndexed { idx, incCard ->
                     val reviewKey = "${incDeck.id}#$idx"
-                    if (duplicateReviewKeys?.contains(reviewKey) == true && reviewKey !in keepDuplicateKeys) {
+                    if (duplicateStrategy == ApkgDuplicateStrategy.KEEP_EXISTING &&
+                        duplicateReviewKeys?.contains(reviewKey) == true &&
+                        reviewKey !in keepDuplicateKeys
+                    ) {
                         duplicatesSkipped++
                         return@forEachIndexed
                     }
                     val cardCatId = if (includeCategorization) incCard.categoryId?.let { categoryIdRemap[it] } else null
-                    val key = incCard.front.trim().lowercase() to incCard.back.trim().lowercase()
+                    val key = ImportDuplicateDetector.exactKey(incCard.front, incCard.back)
                     val existingCard = existingById[incCard.id] ?: existingByKey[key]
                     val incomingImages = imagesByIncomingCardId[incCard.id].orEmpty()
                     val incomingHistory = historyByIncomingCardId[incCard.id].orEmpty()
@@ -1932,8 +1961,7 @@ class RushRepository(
 
         var totalCards = 0
         val duplicateRows = mutableListOf<ApkgDuplicateCard>()
-        val existingCards = cardDao.getAllOnce()
-        val duplicateIndex = ImportDuplicateDetector.index(existingCards.map { it.front to it.back })
+        val duplicateIndex = buildExactDuplicateIndexFromDb()
 
         importedDecks.forEach { impDeck ->
             totalCards += impDeck.cards.size
@@ -2216,7 +2244,7 @@ class RushRepository(
                 }
 
                 val existingCardsByKey = cardDao.getByDeckOnce(deck.id)
-                    .associateBy { it.front.trim().lowercase() to it.back.trim().lowercase() }
+                    .associateBy { ImportDuplicateDetector.exactKey(it.front, it.back) }
                     .toMutableMap()
 
                 val cardEntities = mutableListOf<CardEntity>()
@@ -2225,13 +2253,17 @@ class RushRepository(
 
                 impDeck.cards.forEachIndexed { idx, c ->
                     val reviewKey = "${impDeck.fullPathName}#$idx"
-                    if (duplicateReviewKeys?.contains(reviewKey) == true && reviewKey !in keepDuplicateKeys) {
+                    if (duplicateStrategy == ApkgDuplicateStrategy.KEEP_EXISTING &&
+                        duplicateReviewKeys?.contains(reviewKey) == true &&
+                        reviewKey !in keepDuplicateKeys
+                    ) {
                         duplicatesSkipped++
                         return@forEachIndexed
                     }
-                    val key = c.front.trim().lowercase() to c.back.trim().lowercase()
+                    val key = ImportDuplicateDetector.exactKey(c.front, c.back)
+                    val legacyLowerKey = c.front.trim().lowercase() to c.back.trim().lowercase()
                     val cardCatId = if (includeCategorization) {
-                        val cardCatName = cardCategoryByKey[Triple(impDeck.fullPathName.trim().lowercase(), key.first, key.second)]
+                        val cardCatName = cardCategoryByKey[Triple(impDeck.fullPathName.trim().lowercase(), legacyLowerKey.first, legacyLowerKey.second)]
                         resolveOrCreateCategoryId(cardCatName)
                     } else null
                     val existingCard = existingCardsByKey[key]

@@ -16,6 +16,11 @@ data class CardStatProjection(
     val cardType: CardType = CardType.BASIC
 )
 
+data class CardFrontBackProjection(
+    val front: String,
+    val back: String
+)
+
 data class DeckCardAggregate(
     val deckId: String,
     val totalCount: Int,
@@ -180,6 +185,9 @@ interface CardDao {
 
     @Query("SELECT * FROM cards WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<CardEntity>
+
+    @Query("SELECT front, back FROM cards WHERE deletedAt IS NULL ORDER BY id LIMIT :limit OFFSET :offset")
+    suspend fun getFrontBackPagedOnce(limit: Int, offset: Int): List<CardFrontBackProjection>
 
     @Query("SELECT MAX(updatedAt) FROM cards WHERE deletedAt IS NULL")
     suspend fun getLatestUpdatedAt(): Long?

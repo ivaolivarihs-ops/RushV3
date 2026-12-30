@@ -916,7 +916,7 @@ fun ImportScreen(
                     }
                     if (bulkParseResult.duplicateCount > 0) {
                         Text(
-                            "${bulkParseResult.duplicateCount} likely duplicate(s). Review each match below and choose which duplicates to keep.",
+                            "${bulkParseResult.duplicateCount} exact duplicate(s) (100% match). Checked cards will be kept.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.tertiary
                         )
@@ -1058,7 +1058,11 @@ fun ImportScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.padding(10.dp)
                             ) {
-                                Text("Possible duplicate • ${match?.similarityPercent ?: 80}% similar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (match == null || match.isExactMatch) "Exact duplicate (100% match)" else "Similar card • ${match.similarityPercent}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("Import", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -1089,7 +1093,11 @@ fun ImportScreen(
                         enabled = bulkParseResult.previewCards.isNotEmpty() && !isImporting,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        val importCount = bulkParseResult.previewCards.count { !it.isDuplicate || it.keepDuplicate }
+                        val importCount = if (!skipDuplicates) {
+                            bulkParseResult.previewCards.size
+                        } else {
+                            bulkParseResult.previewCards.count { !it.isDuplicate || it.keepDuplicate }
+                        }
                         Text("Import $importCount Cards")
                     }
                 }
@@ -1156,7 +1164,11 @@ fun ImportScreen(
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                             modifier = Modifier.padding(10.dp)
                                         ) {
-                                            Text("Possible duplicate • ${duplicate.similarityPercent}% similar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                if (duplicate.similarityPercent == 100) "Exact duplicate (100% match)" else "Similar card • ${duplicate.similarityPercent}%",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text("Import", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -1318,20 +1330,24 @@ fun ImportScreen(
     if (importDuplicateReview.isNotEmpty()) {
         RushDialog(
             onDismissRequest = onCancelDuplicateImportReview,
-            title = { Text("Review Possible Duplicates (${importDuplicateReview.size})") },
+            title = { Text("Review Exact Duplicates (${importDuplicateReview.size})") },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Each card matched at least 80% on both question and answer. Choose which flagged cards to keep.")
+                    Text("Each flagged card matches an existing or earlier card 100% on both question and answer. Checked cards are kept and imported.")
                     importDuplicateReview.forEach { duplicate ->
                         RushModernCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.padding(10.dp)
                             ) {
-                                Text("${duplicate.similarityPercent}% similar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (duplicate.similarityPercent == 100) "Exact duplicate (100% match)" else "${duplicate.similarityPercent}% similar",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("Import", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -1423,7 +1439,7 @@ fun ImportScreen(
             onExtractedJson = { payload ->
                 onQuizletWebViewExtracted(
                     payload,
-                    req.fallbackTitle.ifBlank { customDeckTitle.ifBlank { null } }
+                    customDeckTitle.ifBlank { null }
                 )
             },
             onDismiss = onDismissQuizletWebView
