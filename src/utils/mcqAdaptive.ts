@@ -573,15 +573,20 @@ export interface ReversibleReviewTransaction {
   cardId: string;
   cardIndex: number;
   previousCompletedCount: number;
+  newCompletedCount?: number;
   previousCardSnapshot: CardEntity;
   updatedCardSnapshot: CardEntity;
   previousDeckLastStudiedAt: number | null;
+  newDeckLastStudiedAt?: number | null;
   createdHistoryEntryId: string | null;
+  createdHistoryEntry?: ReviewHistoryEntity | null;
   replacedHistoryEntryId: string | null;
   previousSelectedChoices: string[];
   previousJudgment: 'RIGHT' | 'WRONG' | null;
+  newJudgment?: 'RIGHT' | 'WRONG' | null;
   previousCramEvaluation: 'RIGHT' | 'WRONG' | null;
   previousCramDifficulty: CardEntity['cramDifficulty'];
+  advancesCard?: boolean;
   recordedAt: number;
   synced?: boolean;
   revertedAt?: number | null;
@@ -613,6 +618,36 @@ export function findLatestRevertibleTransactionIndex(
     return i;
   }
   return -1;
+}
+
+/**
+ * Finds the most recently reverted transaction matching the active study scope, mode,
+ * filter, and active card set so Redo restores undone actions in exact reverse order.
+ */
+export function findLatestRedoableTransactionIndex(
+  stack: readonly ReversibleReviewTransaction[],
+  options: {
+    scopeDeckIds?: ReadonlySet<string>;
+    mode?: 'RECALL' | 'CRAM';
+    filter?: StudyCardFilter;
+    allowedCardIds?: ReadonlySet<string>;
+  },
+): number {
+  let bestIdx = -1;
+  let bestRevertedAt = -1;
+  for (let i = 0; i < stack.length; i++) {
+    const candidate = stack[i];
+    if (candidate.revertedAt == null) continue;
+    if (options.mode && candidate.mode !== options.mode) continue;
+    if (options.scopeDeckIds && !options.scopeDeckIds.has(candidate.deckId)) continue;
+    if (options.filter && candidate.filter && candidate.filter !== options.filter) continue;
+    if (options.allowedCardIds && !options.allowedCardIds.has(candidate.cardId)) continue;
+    if (bestIdx === -1 || candidate.revertedAt > bestRevertedAt) {
+      bestIdx = i;
+      bestRevertedAt = candidate.revertedAt;
+    }
+  }
+  return bestIdx;
 }
 
 /**
@@ -725,6 +760,57 @@ export function applyReversibleReviewRollback(
     reviewHistory: nextHistory,
     alreadyReverted: false,
     restoredShowAnswer: true,
+  };
+}
+
+/**
+ * Re-applies a single previously reverted review transaction (Redo).
+ * Restores updatedCardSnapshot and the transaction's reviewHistory entry without touching unrelated cards.
+ */
+export function applyReversibleReviewRedo(
+  tx: ReversibleReviewTransaction,
+  cards: readonly CardEntity[],
+  reviewHistory: readonly ReviewHistoryEntity[],
+  nowMs = Date.now(),
+): {
+  cards: CardEntity[];
+  reviewHistory: ReviewHistoryEntity[];
+  alreadyActive: boolean;
+} {
+  if (tx.revertedAt == null) {
+    return {
+      cards: [...cards],
+      reviewHistory: [...reviewHistory],
+      alreadyActive: true,
+    };
+  }
+
+  const nextCards = cards.map((c) => (c.id === tx.cardId ? { ...tx.updatedCardSnapshot } : c));
+  let nextHistory: ReviewHistoryEntity[];
+  if (tx.createdHistoryEntryId) {
+    let foundExisting = false;
+    nextHistory = reviewHistory.map((h) => {
+      if (h.id === tx.createdHistoryEntryId) {
+        foundExisting = true;
+        const { revertedTxId: _ignored, ...rest } = h as ReviewHistoryEntity & { revertedTxId?: string };
+        return { ...rest, deletedAt: null };
+      }
+      if (tx.replacedHistoryEntryId && h.id === tx.replacedHistoryEntryId) {
+        return { ...h, deletedAt: nowMs };
+      }
+      return h;
+    });
+    if (!foundExisting && tx.createdHistoryEntry) {
+      nextHistory = [...nextHistory, { ...tx.createdHistoryEntry, deletedAt: null }];
+    }
+  } else {
+    nextHistory = [...reviewHistory];
+  }
+
+  return {
+    cards: nextCards,
+    reviewHistory: nextHistory,
+    alreadyActive: false,
   };
 }
 

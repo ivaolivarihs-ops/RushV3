@@ -7,6 +7,7 @@ import {
   Menu,
   Monitor,
   Plus,
+  Redo2,
   Search,
   Settings,
   Smartphone,
@@ -81,7 +82,9 @@ import { DeckNotesView } from './components/DeckNotesView';
 import { ExportView, ImportView } from './components/ExportImportViews';
 import {
   MAX_REVIEW_TRANSACTIONS,
+  applyReversibleReviewRedo,
   applyReversibleReviewRollback,
+  findLatestRedoableTransactionIndex,
   findLatestRevertibleTransactionIndex,
   loadPersistedReviewTransactions,
   savePersistedReviewTransactions,
@@ -879,9 +882,10 @@ export default function App() {
       }));
 
       setReviewTxStack((prev) => {
+        const activePrev = prev.filter((t) => t.revertedAt == null);
         const base = ctx.previousPendingTxId
-          ? prev.filter((t) => t.txId !== ctx.previousPendingTxId)
-          : prev;
+          ? activePrev.filter((t) => t.txId !== ctx.previousPendingTxId)
+          : activePrev;
         const next: ReversibleReviewTransaction[] = [
           ...base,
           {
@@ -893,15 +897,20 @@ export default function App() {
             cardId,
             cardIndex: ctx.cardIndex,
             previousCompletedCount: ctx.completedCount,
+            newCompletedCount: ctx.completedCount,
             previousCardSnapshot: { ...preCard },
             updatedCardSnapshot: { ...updatedCard },
             previousDeckLastStudiedAt: deck?.lastStudiedAt ?? null,
+            newDeckLastStudiedAt: deck?.lastStudiedAt ?? null,
             createdHistoryEntryId: null,
+            createdHistoryEntry: null,
             replacedHistoryEntryId: null,
             previousSelectedChoices: [...ctx.selectedChoices],
             previousJudgment: ctx.previousJudgment,
+            newJudgment: judgment,
             previousCramEvaluation: ctx.previousJudgment,
             previousCramDifficulty: preCard.cramDifficulty,
+            advancesCard: false,
             recordedAt: now,
             synced: false,
             revertedAt: null,
@@ -943,6 +952,33 @@ export default function App() {
       studyFilter ??
       (resolveEffectiveCardType(target) === 'MULTIPLE_CHOICE' ? 'MCQ' : 'FLASHCARDS');
 
+    const createdHistoryEntry = {
+      id: historyId,
+      cardId,
+      deckId: target.deckId,
+      rating,
+      previousIntervalDays: target.intervalDays,
+      newIntervalDays: outcome.intervalDays,
+      dueAt: outcome.dueAt,
+      difficultyAfter: nextCard.difficulty,
+      stabilityAfter: nextCard.stability,
+      reviewedAt: now,
+      sessionId: 'web-session',
+      durationMs: 2500,
+      deletedAt: null,
+      reviewType,
+      schedulerVersion: !activeScheduling.fsrsEnabled
+        ? SM2_FALLBACK_SCHEDULER_VERSION
+        : resolvedWeights.activeSet && !resolvedWeights.usedDefaultWeights
+          ? resolvedWeights.activeSet.schedulerVersion
+          : DEFAULT_SCHEDULER_VERSION,
+      parameterSetId: !activeScheduling.fsrsEnabled
+        ? SM2_FALLBACK_PARAMETER_SET_ID
+        : resolvedWeights.activeSet && !resolvedWeights.usedDefaultWeights
+          ? resolvedWeights.activeSet.parameterSetId
+          : DEFAULT_PARAMETER_SET_ID,
+    };
+
     const txToPush: ReversibleReviewTransaction = {
       txId,
       deckId: target.deckId,
@@ -952,15 +988,20 @@ export default function App() {
       cardId,
       cardIndex: ctx?.cardIndex ?? 0,
       previousCompletedCount: ctx?.completedCount ?? 0,
+      newCompletedCount: (ctx?.completedCount ?? 0) + 1,
       previousCardSnapshot: preSnapshot,
       updatedCardSnapshot: { ...nextCard },
       previousDeckLastStudiedAt: deck?.lastStudiedAt ?? null,
+      newDeckLastStudiedAt: now,
       createdHistoryEntryId: historyId,
+      createdHistoryEntry,
       replacedHistoryEntryId: null,
       previousSelectedChoices: [...(ctx?.selectedChoices ?? [])],
       previousJudgment: ctx?.pendingEvidenceTxId ? null : (ctx?.judgment ?? null),
+      newJudgment: ctx?.judgment ?? null,
       previousCramEvaluation: ctx?.pendingEvidenceTxId ? null : (ctx?.judgment ?? null),
       previousCramDifficulty: preSnapshot.cramDifficulty,
+      advancesCard: true,
       recordedAt: now,
       synced: false,
       revertedAt: null,
@@ -970,41 +1011,14 @@ export default function App() {
       ...prev,
       cards: prev.cards.map((c) => (c.id === cardId ? nextCard : c)),
       decks: prev.decks.map((d) => (d.id === target.deckId ? { ...d, lastStudiedAt: now } : d)),
-      reviewHistory: [
-        ...prev.reviewHistory,
-        {
-          id: historyId,
-          cardId,
-          deckId: target.deckId,
-          rating,
-          previousIntervalDays: target.intervalDays,
-          newIntervalDays: outcome.intervalDays,
-          dueAt: outcome.dueAt,
-          difficultyAfter: nextCard.difficulty,
-          stabilityAfter: nextCard.stability,
-          reviewedAt: now,
-          sessionId: 'web-session',
-          durationMs: 2500,
-          deletedAt: null,
-          reviewType,
-          schedulerVersion: !activeScheduling.fsrsEnabled
-            ? SM2_FALLBACK_SCHEDULER_VERSION
-            : resolvedWeights.activeSet && !resolvedWeights.usedDefaultWeights
-              ? resolvedWeights.activeSet.schedulerVersion
-              : DEFAULT_SCHEDULER_VERSION,
-          parameterSetId: !activeScheduling.fsrsEnabled
-            ? SM2_FALLBACK_PARAMETER_SET_ID
-            : resolvedWeights.activeSet && !resolvedWeights.usedDefaultWeights
-              ? resolvedWeights.activeSet.parameterSetId
-              : DEFAULT_PARAMETER_SET_ID,
-        },
-      ],
+      reviewHistory: [...prev.reviewHistory, createdHistoryEntry],
     }));
 
     setReviewTxStack((prev) => {
+      const activePrev = prev.filter((t) => t.revertedAt == null);
       const base = ctx?.pendingEvidenceTxId
-        ? prev.filter((t) => t.txId !== ctx.pendingEvidenceTxId)
-        : prev;
+        ? activePrev.filter((t) => t.txId !== ctx.pendingEvidenceTxId)
+        : activePrev;
       const next = [...base, txToPush].slice(-MAX_REVIEW_TRANSACTIONS);
       savePersistedReviewTransactions(next);
       return next;
@@ -1047,15 +1061,20 @@ export default function App() {
       cardId,
       cardIndex: ctx?.cardIndex ?? 0,
       previousCompletedCount: ctx?.completedCount ?? 0,
+      newCompletedCount: (ctx?.completedCount ?? 0) + 1,
       previousCardSnapshot: preSnapshot,
       updatedCardSnapshot: { ...nextCard },
       previousDeckLastStudiedAt: deck?.lastStudiedAt ?? null,
+      newDeckLastStudiedAt: deck?.lastStudiedAt ?? null,
       createdHistoryEntryId: null,
+      createdHistoryEntry: null,
       replacedHistoryEntryId: null,
       previousSelectedChoices: [...(ctx?.selectedChoices ?? [])],
       previousJudgment: ctx?.pendingEvidenceTxId ? null : (ctx?.judgment ?? null),
+      newJudgment: ctx?.judgment ?? null,
       previousCramEvaluation: ctx?.pendingEvidenceTxId ? null : (ctx?.judgment ?? null),
       previousCramDifficulty: preSnapshot.cramDifficulty,
+      advancesCard: true,
       recordedAt: now,
       synced: false,
       revertedAt: null,
@@ -1067,9 +1086,10 @@ export default function App() {
     }));
 
     setReviewTxStack((prev) => {
+      const activePrev = prev.filter((t) => t.revertedAt == null);
       const base = ctx?.pendingEvidenceTxId
-        ? prev.filter((t) => t.txId !== ctx.pendingEvidenceTxId)
-        : prev;
+        ? activePrev.filter((t) => t.txId !== ctx.pendingEvidenceTxId)
+        : activePrev;
       const next = [...base, txToPush].slice(-MAX_REVIEW_TRANSACTIONS);
       savePersistedReviewTransactions(next);
       return next;
@@ -1095,7 +1115,11 @@ export default function App() {
         return;
       }
       const tx = reviewTxStack[targetIdx];
-      const now = Date.now();
+      const maxExistingRevertedAt = reviewTxStack.reduce(
+        (acc, t) => (t.revertedAt != null && t.revertedAt > acc ? t.revertedAt : acc),
+        0,
+      );
+      const now = Math.max(Date.now(), maxExistingRevertedAt + 1);
 
       commit((prev) => {
         const rolled = applyReversibleReviewRollback(tx, prev.cards, prev.reviewHistory, now);
@@ -1118,6 +1142,8 @@ export default function App() {
 
       setRevertRestoreToken({
         tokenId: createUuid(),
+        direction: 'UNDO',
+        advancesCard: false,
         scopeDeckId,
         mode: activeMode ?? tx.mode,
         filter: activeFilter ?? tx.filter,
@@ -1128,10 +1154,155 @@ export default function App() {
         judgment: tx.previousJudgment,
         restoredCard: { ...tx.previousCardSnapshot },
       });
-      notify('Reverted last review');
+      notify('Reverted last action');
     },
     [commit, notify, reviewTxStack],
   );
+
+  const handleRedoLastReview = useCallback(
+    (
+      scopeDeckId?: string,
+      activeScopeDeckIds?: Set<string>,
+      activeMode?: 'RECALL' | 'CRAM',
+      activeFilter?: StudyCardFilter,
+      allowedCardIds?: Set<string>,
+    ) => {
+      const targetIdx = findLatestRedoableTransactionIndex(reviewTxStack, {
+        scopeDeckIds: activeScopeDeckIds,
+        mode: activeMode,
+        filter: activeFilter,
+        allowedCardIds,
+      });
+      if (targetIdx === -1) {
+        notify('Nothing to redo');
+        return;
+      }
+      const tx = reviewTxStack[targetIdx];
+      const now = Date.now();
+
+      commit((prev) => {
+        const redone = applyReversibleReviewRedo(tx, prev.cards, prev.reviewHistory, now);
+        if (redone.alreadyActive) return prev;
+        return {
+          ...prev,
+          cards: redone.cards,
+          reviewHistory: redone.reviewHistory,
+          decks: prev.decks.map((d) =>
+            d.id === tx.deckId
+              ? { ...d, lastStudiedAt: tx.newDeckLastStudiedAt ?? tx.recordedAt }
+              : d,
+          ),
+        };
+      });
+
+      setReviewTxStack((prev) => {
+        const next = prev.map((t) => (t.txId === tx.txId ? { ...t, revertedAt: null } : t));
+        savePersistedReviewTransactions(next);
+        return next;
+      });
+
+      setRevertRestoreToken({
+        tokenId: createUuid(),
+        direction: 'REDO',
+        advancesCard: tx.advancesCard ?? tx.createdHistoryEntryId != null,
+        scopeDeckId,
+        mode: activeMode ?? tx.mode,
+        filter: activeFilter ?? tx.filter,
+        cardId: tx.cardId,
+        cardIndex: tx.cardIndex,
+        completedCount: tx.newCompletedCount ?? tx.previousCompletedCount,
+        selectedChoices: [...tx.previousSelectedChoices],
+        judgment: tx.newJudgment !== undefined ? tx.newJudgment : tx.previousJudgment,
+        restoredCard: { ...tx.updatedCardSnapshot },
+      });
+      notify('Redid action');
+    },
+    [commit, notify, reviewTxStack],
+  );
+
+  // Compute active reviewer scope once so main toolbar Revert/Redo and keyboard shortcuts stay in sync.
+  const activeReviewScope = (() => {
+    if (!collection || route.name !== 'review') return null;
+    const deck = collection.decks.find((d) => !d.deletedAt && d.id === route.deckId);
+    if (!deck) return null;
+    const scopeIds = new Set(collectDescendantDeckIds(deck.id, collection.decks));
+    const scopedCards = collection.cards.filter((c) => !c.deletedAt && scopeIds.has(c.deckId));
+    const allowedCardIds = new Set(
+      scopedCards
+        .filter((c) => {
+          const eff = resolveEffectiveCardType(c);
+          return route.filter === 'MCQ' ? eff === 'MULTIPLE_CHOICE' : eff !== 'MULTIPLE_CHOICE';
+        })
+        .map((c) => c.id),
+    );
+    const canRevert =
+      findLatestRevertibleTransactionIndex(reviewTxStack, {
+        scopeDeckIds: scopeIds,
+        mode: route.mode,
+        filter: route.filter,
+        allowedCardIds,
+      }) !== -1;
+    const canRedo =
+      findLatestRedoableTransactionIndex(reviewTxStack, {
+        scopeDeckIds: scopeIds,
+        mode: route.mode,
+        filter: route.filter,
+        allowedCardIds,
+      }) !== -1;
+    return {
+      deck,
+      scopeIds,
+      scopedCards,
+      allowedCardIds,
+      mode: route.mode,
+      filter: route.filter,
+      canRevert,
+      canRedo,
+    };
+  })();
+
+  useEffect(() => {
+    if (!activeReviewScope) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        targetEl &&
+        (targetEl.tagName === 'INPUT' ||
+          targetEl.tagName === 'TEXTAREA' ||
+          targetEl.isContentEditable)
+      ) {
+        return;
+      }
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (activeReviewScope.canRevert) {
+          e.preventDefault();
+          handleRevertLastReview(
+            activeReviewScope.deck.id,
+            activeReviewScope.scopeIds,
+            activeReviewScope.mode,
+            activeReviewScope.filter,
+            activeReviewScope.allowedCardIds,
+          );
+        }
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if (activeReviewScope.canRedo) {
+          e.preventDefault();
+          handleRedoLastReview(
+            activeReviewScope.deck.id,
+            activeReviewScope.scopeIds,
+            activeReviewScope.mode,
+            activeReviewScope.filter,
+            activeReviewScope.allowedCardIds,
+          );
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeReviewScope, handleRedoLastReview, handleRevertLastReview]);
 
   if (!collection) {
     return (
@@ -1304,27 +1475,10 @@ export default function App() {
     }
 
     if (route.name === 'review') {
-      const deck = collection.decks.find((d) => !d.deletedAt && d.id === route.deckId);
-      if (!deck) return null;
-      const scopeIds = new Set(collectDescendantDeckIds(deck.id, collection.decks));
-      const scopedCards = collection.cards.filter((c) => !c.deletedAt && scopeIds.has(c.deckId));
-      const allowedCardIds = new Set(
-        scopedCards
-          .filter((c) => {
-            const eff = resolveEffectiveCardType(c);
-            return route.filter === 'MCQ' ? eff === 'MULTIPLE_CHOICE' : eff !== 'MULTIPLE_CHOICE';
-          })
-          .map((c) => c.id),
-      );
+      if (!activeReviewScope) return null;
+      const { deck, scopeIds, scopedCards } = activeReviewScope;
       const activeScheduling = sanitizeRecallSchedulingSettings(collection.settings.schedulingSettings);
       const dailyCounts = computeTodayScheduledStudyCounts(collection.reviewHistory, scopeIds);
-      const canRevertInScope =
-        findLatestRevertibleTransactionIndex(reviewTxStack, {
-          scopeDeckIds: scopeIds,
-          mode: route.mode,
-          filter: route.filter,
-          allowedCardIds,
-        }) !== -1;
       return (
         <ReviewerView
           deck={deck}
@@ -1345,11 +1499,7 @@ export default function App() {
             )
           }
           onRecordMcqJudgment={handleRecordMcqJudgment}
-          canRevertLastReview={canRevertInScope}
           revertRestoreToken={revertRestoreToken}
-          onRevertLastReview={() =>
-            handleRevertLastReview(deck.id, scopeIds, route.mode, route.filter, allowedCardIds)
-          }
           onTagCramDifficulty={(cardId, difficulty, ctx) =>
             handleTagCram(cardId, difficulty, ctx, route.filter)
           }
@@ -1684,10 +1834,11 @@ export default function App() {
           }`}
           style={phonePreviewMode ? { borderColor: 'var(--rush-border-top)' } : undefined}
         >
-          {/* Android TopAppBar: shown on mobile and inside desktop Phone Preview */}
+          {/* Main TopAppBar: always shown on mobile, Phone Preview, and reviewer routes so Revert & Redo live in one main toolbar */}
           <header
+            data-testid="main-toolbar"
             className={`${
-              phonePreviewMode ? 'flex' : 'flex md:hidden'
+              phonePreviewMode || route.name === 'review' ? 'flex' : 'flex md:hidden'
             } sticky top-0 z-30 h-14 px-2.5 items-center justify-between gap-2 border-b rush-topbar shrink-0`}
           >
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -1696,14 +1847,16 @@ export default function App() {
                 data-testid="mobile-drawer-toggle"
                 onClick={() => setDrawerOpen(true)}
                 aria-label="Open navigation menu"
-                className="w-10 h-10 rounded-xl flex items-center justify-center hover:opacity-80 shrink-0"
+                className={`${
+                  phonePreviewMode ? 'flex' : 'flex md:hidden'
+                } w-10 h-10 rounded-xl items-center justify-center hover:opacity-80 shrink-0`}
               >
                 <Menu className="w-5 h-5" />
               </button>
               <button
                 type="button"
                 onClick={() => handleNavigateRoute({ name: 'home' })}
-                className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left px-1"
               >
                 {route.name === 'home' && (
                   <RushBrandIcon themeKey={collection.settings.themeKey} size={28} />
@@ -1721,6 +1874,48 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {route.name === 'review' && activeReviewScope && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="toolbar-revert-btn"
+                    disabled={!activeReviewScope.canRevert}
+                    onClick={() =>
+                      handleRevertLastReview(
+                        activeReviewScope.deck.id,
+                        activeReviewScope.scopeIds,
+                        activeReviewScope.mode,
+                        activeReviewScope.filter,
+                        activeReviewScope.allowedCardIds,
+                      )
+                    }
+                    aria-label="Revert"
+                    title={activeReviewScope.canRevert ? 'Revert last action (Ctrl+Z)' : 'Nothing to revert'}
+                    className="w-10 h-10 rounded-xl flex items-center justify-center hover:opacity-80 disabled:opacity-35 disabled:cursor-not-allowed"
+                  >
+                    <Undo2 className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="toolbar-redo-btn"
+                    disabled={!activeReviewScope.canRedo}
+                    onClick={() =>
+                      handleRedoLastReview(
+                        activeReviewScope.deck.id,
+                        activeReviewScope.scopeIds,
+                        activeReviewScope.mode,
+                        activeReviewScope.filter,
+                        activeReviewScope.allowedCardIds,
+                      )
+                    }
+                    aria-label="Redo"
+                    title={activeReviewScope.canRedo ? 'Redo reverted action (Ctrl+Y)' : 'Nothing to redo'}
+                    className="w-10 h-10 rounded-xl flex items-center justify-center hover:opacity-80 disabled:opacity-35 disabled:cursor-not-allowed"
+                  >
+                    <Redo2 className="w-5 h-5" />
+                  </button>
+                </>
+              )}
               {route.name === 'categories' && (
                 <button
                   type="button"

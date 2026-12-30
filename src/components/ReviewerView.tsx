@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Clock, RotateCcw, Undo2 } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clock, RotateCcw } from 'lucide-react';
 import type {
   CardEntity,
   CramDifficulty,
@@ -72,6 +72,8 @@ export interface McqJudgmentContext {
 
 export interface RevertRestoreToken {
   tokenId: string;
+  direction?: 'UNDO' | 'REDO';
+  advancesCard?: boolean;
   scopeDeckId?: string;
   mode?: 'RECALL' | 'CRAM';
   filter?: StudyCardFilter;
@@ -94,9 +96,7 @@ interface ReviewerViewProps {
     judgment: 'RIGHT' | 'WRONG',
     ctx: McqJudgmentContext,
   ) => string | null;
-  canRevertLastReview?: boolean;
   revertRestoreToken?: RevertRestoreToken | null;
-  onRevertLastReview?: () => void;
   schedulingSettings?: RecallSchedulingSettings;
   fsrsWeights?: readonly number[];
   alreadyNewToday?: number;
@@ -112,9 +112,7 @@ export function ReviewerView({
   filter,
   onRateCard,
   onRecordMcqJudgment,
-  canRevertLastReview = false,
   revertRestoreToken = null,
-  onRevertLastReview,
   schedulingSettings = DEFAULT_RECALL_SCHEDULING_SETTINGS,
   fsrsWeights,
   alreadyNewToday = 0,
@@ -190,7 +188,7 @@ export function ReviewerView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deck.id, mode, filter]);
 
-  // Apply Revert restore signal: return to SAME single card with Back STILL VISIBLE and previous state restored.
+  // Apply main-toolbar Revert (UNDO) or Redo (REDO) restore signal for a single card action.
   useEffect(() => {
     if (!revertRestoreToken) return;
     if (lastAppliedRevertTokenRef.current === revertRestoreToken.tokenId) return;
@@ -209,14 +207,22 @@ export function ReviewerView({
     );
     queueRef.current = restored.queue;
     setQueue(restored.queue);
-    setIndex(restored.index);
     setCompleted(Math.max(0, revertRestoreToken.completedCount));
-    setSelectedChoices([...revertRestoreToken.selectedChoices]);
     setCramEvaluationsByCardId((prev) => ({
       ...prev,
       [revertRestoreToken.cardId]: revertRestoreToken.judgment,
     }));
-    setRevealed(true);
+
+    if (revertRestoreToken.direction === 'REDO' && revertRestoreToken.advancesCard) {
+      const nextIdx = Math.min(restored.index + 1, restored.queue.length);
+      setIndex(nextIdx);
+      setSelectedChoices([]);
+      setRevealed(false);
+    } else {
+      setIndex(restored.index);
+      setSelectedChoices([...revertRestoreToken.selectedChoices]);
+      setRevealed(true);
+    }
     setResumeVersion((v) => v + 1);
   }, [revertRestoreToken, deck.id, mode, filter, typedCardsById]);
 
@@ -471,20 +477,6 @@ export function ReviewerView({
           )}
         </div>
       </div>
-      {onRevertLastReview && (
-        <button
-          type="button"
-          data-testid="revert-review-btn"
-          disabled={!canRevertLastReview}
-          onClick={onRevertLastReview}
-          title={canRevertLastReview ? 'Revert last card action' : 'Nothing to revert'}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-opacity disabled:opacity-40 disabled:cursor-not-allowed hover:opacity-85 shrink-0"
-          style={{ borderColor: 'var(--rush-border)', backgroundColor: 'var(--rush-surface)' }}
-        >
-          <Undo2 className="w-3.5 h-3.5" />
-          <span>Revert</span>
-        </button>
-      )}
     </div>
   );
 
@@ -628,16 +620,42 @@ export function ReviewerView({
               <h2 className="text-lg sm:text-xl font-semibold leading-snug">{mcq.question}</h2>
             </div>
 
-            {/* Selected choice gets a crisp white edge (no green/red glow, no checkmarks); independent from card-level answer indicator */}
+            {/* MCQ Recall: white edge only. MCQ Cram: white edge before rating, GREEN when marked Right, RED when marked Wrong (no checkmarks). */}
             <div className="space-y-2.5">
               {mcq.choices.map((ch) => {
                 const chosen = selectedChoices.includes(ch.label.toUpperCase());
+                const cramChoiceFeedback: 'RIGHT' | 'WRONG' | null =
+                  mode === 'CRAM' && chosen ? activeCardJudgment : null;
+                const choiceVisualClass =
+                  cramChoiceFeedback === 'RIGHT'
+                    ? 'rush-mcq-choice-cram-right'
+                    : cramChoiceFeedback === 'WRONG'
+                      ? 'rush-mcq-choice-cram-wrong'
+                      : chosen
+                        ? 'rush-mcq-choice-selected'
+                        : 'rush-mcq-choice';
+                const badgeBg =
+                  cramChoiceFeedback === 'RIGHT'
+                    ? '#16834b'
+                    : cramChoiceFeedback === 'WRONG'
+                      ? '#c43e43'
+                      : '#ffffff';
+                const badgeBorder =
+                  cramChoiceFeedback === 'RIGHT'
+                    ? '#22c55e'
+                    : cramChoiceFeedback === 'WRONG'
+                      ? '#ef4444'
+                      : chosen
+                        ? '#0f172a'
+                        : '#cbd5e1';
+                const badgeText = cramChoiceFeedback ? '#ffffff' : '#0f172a';
                 return (
                   <button
                     key={ch.choiceId ?? ch.label}
                     type="button"
                     data-testid={`mcq-choice-${ch.label}`}
                     data-selected={chosen ? 'true' : 'false'}
+                    data-feedback={cramChoiceFeedback ?? 'NONE'}
                     data-locked={revealed ? 'true' : 'false'}
                     aria-pressed={chosen}
                     disabled={revealed}
@@ -645,20 +663,18 @@ export function ReviewerView({
                       if (revealed) return;
                       setSelectedChoices((prev) => applyMcqChoiceTap(prev, ch.label, mcq.isMultiSelect, revealed));
                     }}
-                    className={`w-full text-left p-4 rounded-2xl border flex items-start gap-3 transition-[border-color,box-shadow,background-color] duration-150 disabled:cursor-default ${
-                      chosen ? 'rush-mcq-choice-selected' : 'rush-mcq-choice'
-                    }`}
+                    className={`w-full text-left p-4 rounded-2xl border flex items-start gap-3 transition-[border-color,box-shadow,background-color] duration-150 disabled:cursor-default ${choiceVisualClass}`}
                   >
-                    {/* Clean letter badge (circle for single-select, rounded square for SATA) — never renders checkmarks or green/red glow */}
+                    {/* Clean letter badge (circle for single-select, rounded square for SATA) — never renders checkmarks */}
                     <span
                       data-testid={`mcq-choice-badge-${ch.label}`}
-                      className={`mt-0.5 w-6 h-6 shrink-0 flex items-center justify-center border text-xs font-bold transition-[border-color] duration-150 ${
+                      className={`mt-0.5 w-6 h-6 shrink-0 flex items-center justify-center border text-xs font-bold transition-[border-color,background-color,color] duration-150 ${
                         mcq.isMultiSelect ? 'rounded-md' : 'rounded-full'
                       }`}
                       style={{
-                        backgroundColor: '#ffffff',
-                        borderColor: chosen ? '#0f172a' : '#cbd5e1',
-                        color: '#0f172a',
+                        backgroundColor: badgeBg,
+                        borderColor: badgeBorder,
+                        color: badgeText,
                         boxShadow: 'none',
                       }}
                     >

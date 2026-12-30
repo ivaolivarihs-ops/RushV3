@@ -18,14 +18,18 @@ import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -56,6 +60,7 @@ import com.rush.flashcards.domain.StudyTimerKind
 import com.rush.flashcards.domain.StudyTimerPreferences
 import com.rush.flashcards.domain.UndoableAction
 import com.rush.flashcards.ui.ActiveMcqCramUiState
+import com.rush.flashcards.ui.RushViewModel
 import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
@@ -112,8 +117,7 @@ fun ReviewerScreen(
     onRecordOrReplaceReview: (suspend (CardEntity, ReviewRating, String, String?) -> UndoableAction.ReviewAction)? = null,
     onRecordOrReplaceReviewFull: (suspend (CardEntity, ReviewRating, String, String?, CardEntity?, String?, String?, Int) -> UndoableAction.ReviewAction)? = null,
     onRecordMcqEvidence: (suspend (CardEntity, McqMetadata, Collection<String>, Boolean, Boolean) -> CardEntity)? = null,
-    canRevertLastReview: Boolean = false,
-    onRevertLastReview: (((UndoableAction) -> Unit) -> Unit)? = null,
+    reviewerHistorySyncEvent: RushViewModel.ReviewerHistorySyncEvent? = null,
     onRecordCramPractice: (CardEntity) -> Unit = {},
     cramSessionState: ActiveMcqCramUiState? = null,
     onSelectCramChoice: (sessionId: String, cardId: String, orderIndex: Int, choiceLabel: String) -> Unit = { _, _, _, _ -> },
@@ -162,8 +166,7 @@ fun ReviewerScreen(
             onClearPreviousAction = onClearPreviousAction,
             onRegisterPreviousActionWithOwner = onRegisterPreviousActionWithOwner,
             onClearPreviousActionWithOwner = onClearPreviousActionWithOwner,
-            canRevertLastReview = canRevertLastReview,
-            onRevertLastReview = onRevertLastReview,
+            reviewerHistorySyncEvent = reviewerHistorySyncEvent,
             onFinish = onFinish
         )
         return
@@ -330,6 +333,61 @@ fun ReviewerScreen(
         }
     }
 
+    // Sync per-card Undo (Revert) and Redo triggered from the main TopAppBar into this Recall session.
+    var lastHandledSyncToken by remember(sessionId) { mutableStateOf(reviewerHistorySyncEvent?.token) }
+    LaunchedEffect(sessionId, reviewerHistorySyncEvent?.token) {
+        val event = reviewerHistorySyncEvent ?: return@LaunchedEffect
+        if (event.token == lastHandledSyncToken) return@LaunchedEffect
+        val action = event.action as? UndoableAction.ReviewAction ?: return@LaunchedEffect
+        lastHandledSyncToken = event.token
+        if (activeQueue.isEmpty()) return@LaunchedEffect
+        val restoredIdx = action.cardIndex.coerceIn(0, (activeQueue.size - 1).coerceAtLeast(0))
+        val updated = activeQueue.toMutableList()
+        if (!event.isRedo) {
+            val existingAt = updated.indexOfFirst { it.card.id == action.previousCardState.id }
+            if (existingAt >= 0) {
+                updated[existingAt] = updated[existingAt].copy(card = action.previousCardState)
+            }
+            activeQueue = updated
+            navController.syncQueueSize(updated.size)
+            navController.restoreTo(restoredIdx)
+            index = restoredIdx
+            val pKey = "${updated[restoredIdx].promptKey}#$restoredIdx"
+            val restoredEval = action.previousJudgment?.let {
+                runCatching { CramEvaluation.valueOf(it) }.getOrNull()
+            }
+            latestHistoryIdByPrompt.remove(pKey)
+            promptStates[pKey] = RecallPromptState(
+                showAnswer = true,
+                selectedChoiceLabel = action.previousSelectedChoiceLabel,
+                recordedRating = null,
+                originalCardSnapshot = action.previousCardState,
+                historyEntryId = null,
+                studentJudgment = restoredEval,
+                preJudgmentCardSnapshot = null
+            )
+        } else {
+            val existingAt = updated.indexOfFirst { it.card.id == action.updatedCardState.id }
+            if (existingAt >= 0) {
+                updated[existingAt] = updated[existingAt].copy(card = action.updatedCardState)
+            }
+            activeQueue = updated
+            navController.syncQueueSize(updated.size)
+            val pKey = "${updated[restoredIdx].promptKey}#$restoredIdx"
+            val existingPrompt = promptStates[pKey] ?: RecallPromptState()
+            latestHistoryIdByPrompt[pKey] = action.historyEntry.id
+            promptStates[pKey] = existingPrompt.copy(
+                showAnswer = true,
+                recordedRating = action.historyEntry.rating,
+                originalCardSnapshot = action.previousCardState,
+                historyEntryId = action.historyEntry.id
+            )
+            val nextIdx = (restoredIdx + 1).coerceAtMost(updated.size)
+            navController.restoreTo(nextIdx)
+            index = nextIdx
+        }
+    }
+
     // If the session started completely empty with only future day-based cards, wait until dueAt.
     LaunchedEffect(activeQueue.size, index, nextDueAtMs, mode, pendingMinuteCards.size) {
         if (mode == StudyMode.RECALL && activeQueue.isEmpty() && pendingMinuteCards.isEmpty() && nextDueAtMs != null) {
@@ -374,60 +432,13 @@ fun ReviewerScreen(
         Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.Start,
                 modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)
             ) {
                 TextButton(onClick = onFinish) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     Spacer(Modifier.width(4.dp))
                     Text("BACK", fontWeight = FontWeight.SemiBold)
-                }
-                if (onRevertLastReview != null && canRevertLastReview) {
-                    TextButton(
-                        onClick = {
-                            onRevertLastReview { action ->
-                                if (action is UndoableAction.ReviewAction && activeQueue.isNotEmpty()) {
-                                    val restoredIdx = action.cardIndex.coerceIn(0, (activeQueue.size - 1).coerceAtLeast(0))
-                                    val updated = activeQueue.toMutableList()
-                                    val existingAt = updated.indexOfFirst { it.card.id == action.previousCardState.id }
-                                    if (existingAt >= 0) {
-                                        updated[existingAt] = updated[existingAt].copy(card = action.previousCardState)
-                                    }
-                                    activeQueue = updated
-                                    navController.syncQueueSize(updated.size)
-                                    navController.restoreTo(restoredIdx)
-                                    index = restoredIdx
-                                    val pKey = "${updated[restoredIdx].promptKey}#$restoredIdx"
-                                    val restoredEval = action.previousJudgment?.let {
-                                        runCatching { CramEvaluation.valueOf(it) }.getOrNull()
-                                    }
-                                    latestHistoryIdByPrompt.remove(pKey)
-                                    promptStates[pKey] = RecallPromptState(
-                                        showAnswer = true,
-                                        selectedChoiceLabel = action.previousSelectedChoiceLabel,
-                                        recordedRating = null,
-                                        originalCardSnapshot = action.previousCardState,
-                                        historyEntryId = null,
-                                        studentJudgment = restoredEval,
-                                        preJudgmentCardSnapshot = null
-                                    )
-                                }
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Undo,
-                            contentDescription = "Revert last review",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Revert",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
                 }
             }
             Column(
@@ -588,41 +599,6 @@ fun ReviewerScreen(
                     activeQueue = activeQueue.subList(0, index) + remaining
                     navController.onShuffleRemaining(index)
                     promptStates.remove("${activeQueue[index].promptKey}#$index")
-                }
-            } else null,
-            canRevertLastReview = canRevertLastReview && onRevertLastReview != null,
-            onRevertLastReview = if (onRevertLastReview != null) {
-                {
-                    onRevertLastReview { action ->
-                        if (action is UndoableAction.ReviewAction) {
-                            val restoredIdx = action.cardIndex.coerceIn(0, (activeQueue.size - 1).coerceAtLeast(0))
-                            if (activeQueue.isNotEmpty()) {
-                                val updated = activeQueue.toMutableList()
-                                val existingAt = updated.indexOfFirst { it.card.id == action.previousCardState.id }
-                                if (existingAt >= 0) {
-                                    updated[existingAt] = updated[existingAt].copy(card = action.previousCardState)
-                                }
-                                activeQueue = updated
-                                navController.syncQueueSize(updated.size)
-                                navController.restoreTo(restoredIdx)
-                                index = restoredIdx
-                                val pKey = "${updated[restoredIdx].promptKey}#$restoredIdx"
-                                val restoredEval = action.previousJudgment?.let {
-                                    runCatching { CramEvaluation.valueOf(it) }.getOrNull()
-                                }
-                                latestHistoryIdByPrompt.remove(pKey)
-                                promptStates[pKey] = RecallPromptState(
-                                    showAnswer = true,
-                                    selectedChoiceLabel = action.previousSelectedChoiceLabel,
-                                    recordedRating = null,
-                                    originalCardSnapshot = action.previousCardState,
-                                    historyEntryId = null,
-                                    studentJudgment = restoredEval,
-                                    preJudgmentCardSnapshot = null
-                                )
-                            }
-                        }
-                    }
                 }
             } else null
         )
@@ -1185,8 +1161,7 @@ private fun PersistentMcqCramReviewer(
     onClearPreviousAction: () -> Unit = {},
     onRegisterPreviousActionWithOwner: ((owner: String, canGoPrevious: Boolean, goPrevious: () -> Unit) -> Unit)? = null,
     onClearPreviousActionWithOwner: ((owner: String) -> Unit)? = null,
-    canRevertLastReview: Boolean = false,
-    onRevertLastReview: (((UndoableAction) -> Unit) -> Unit)? = null,
+    reviewerHistorySyncEvent: RushViewModel.ReviewerHistorySyncEvent? = null,
     onFinish: () -> Unit
 ) {
     val tokens = LocalRushThemeTokens.current
@@ -1199,6 +1174,20 @@ private fun PersistentMcqCramReviewer(
     var localIndex by remember(session.id) { mutableIntStateOf(navController.currentIndex) }
     var pendingTargetIndex by remember(session.id) { mutableStateOf<Int?>(null) }
     val practicedCardIds = remember(session.id) { mutableStateMapOf<String, Boolean>() }
+
+    // Sync per-card Undo (Revert) and Redo triggered from the main TopAppBar into this CRAM session.
+    var lastHandledSyncToken by remember(session.id) { mutableStateOf(reviewerHistorySyncEvent?.token) }
+    LaunchedEffect(session.id, reviewerHistorySyncEvent?.token) {
+        val event = reviewerHistorySyncEvent ?: return@LaunchedEffect
+        if (event.token == lastHandledSyncToken) return@LaunchedEffect
+        val action = event.action as? UndoableAction.CramEvaluationAction ?: return@LaunchedEffect
+        if (action.sessionId != session.id) return@LaunchedEffect
+        lastHandledSyncToken = event.token
+        val restoredIdx = action.cardIndex.coerceIn(0, (orderedCards.size - 1).coerceAtLeast(0))
+        navController.restoreTo(restoredIdx)
+        localIndex = restoredIdx
+        pendingTargetIndex = restoredIdx
+    }
 
     LaunchedEffect(session.id, orderedCards.size) {
         navController.syncQueueSize(orderedCards.size)
@@ -1294,19 +1283,6 @@ private fun PersistentMcqCramReviewer(
             onChangeEvaluation = { cardId, orderIdx, eval ->
                 onEvaluateQuestion(session.id, cardId, orderIdx, eval)
             },
-            canRevertLastReview = canRevertLastReview && onRevertLastReview != null,
-            onRevertLastReview = if (onRevertLastReview != null) {
-                {
-                    onRevertLastReview { action ->
-                        if (action is UndoableAction.CramEvaluationAction && action.sessionId == session.id) {
-                            val restoredIdx = action.cardIndex.coerceIn(0, (orderedCards.size - 1).coerceAtLeast(0))
-                            navController.restoreTo(restoredIdx)
-                            localIndex = restoredIdx
-                            pendingTargetIndex = restoredIdx
-                        }
-                    }
-                }
-            } else null,
             onRestart = onRestartSession,
             onBackToDeck = onFinish
         )
@@ -1389,19 +1365,6 @@ private fun PersistentMcqCramReviewer(
                     navController.onShuffleRemaining(index)
                     pendingTargetIndex = index
                     onShuffleQueue(session.id, index)
-                }
-            } else null,
-            canRevertLastReview = canRevertLastReview && onRevertLastReview != null,
-            onRevertLastReview = if (onRevertLastReview != null) {
-                {
-                    onRevertLastReview { action ->
-                        if (action is UndoableAction.CramEvaluationAction && action.sessionId == session.id) {
-                            val restoredIdx = action.cardIndex.coerceIn(0, (orderedCards.size - 1).coerceAtLeast(0))
-                            navController.restoreTo(restoredIdx)
-                            localIndex = restoredIdx
-                            pendingTargetIndex = restoredIdx
-                        }
-                    }
                 }
             } else null
         )
@@ -1507,24 +1470,47 @@ private fun PersistentMcqCramReviewer(
                         LocalCardImageRow(files = frontFiles)
                     }
 
-                    // Selected choice gets a crisp white rounded edge in dark mode (high-contrast neutral edge in light mode) before and after reveal, with no green/red glow or checkmarks
+                    // MCQ Cram selected-choice styling: white edge before rating, GREEN when marked Right, RED when marked Wrong (no checkmarks; isolated to current card)
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         mcqMetadata.choices.forEach { choice ->
                             val normalizedChoiceLabel = choice.label.trim().uppercase()
                             val isSelected = normalizedChoiceLabel in selectedLabels
+                            val isRightChoice = isSelected && currentEvaluation == CramEvaluation.RIGHT
+                            val isWrongChoice = isSelected && currentEvaluation == CramEvaluation.WRONG
                             val choiceShape = RoundedCornerShape(12.dp)
 
                             val containerColor = when {
+                                isRightChoice -> Color(0xFF22C55E).copy(alpha = if (tokens.isDark) 0.22f else 0.14f)
+                                isWrongChoice -> Color(0xFFDC2626).copy(alpha = if (tokens.isDark) 0.26f else 0.14f)
                                 isSelected && tokens.isDark -> Color.White.copy(alpha = 0.14f)
                                 isSelected -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                                 tokens.isGlossy && tokens.isDark -> Color(0x18FFFFFF)
                                 else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                             }
                             val borderColor = when {
+                                isRightChoice -> if (tokens.isDark) Color(0xFF34D399) else Color(0xFF16834B)
+                                isWrongChoice -> if (tokens.isDark) Color(0xFFEF4444) else Color(0xFFC43E43)
                                 isSelected -> if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface
                                 tokens.isGlossy -> tokens.borderTop.copy(alpha = 0.55f)
                                 else -> MaterialTheme.colorScheme.outlineVariant
                             }
+                            val feedbackGlowColor = when {
+                                isRightChoice -> if (tokens.isDark) Color(0xFF22C55E) else Color(0xFF16A34A)
+                                isWrongChoice -> if (tokens.isDark) Color(0xFFEF4444) else Color(0xFFDC2626)
+                                else -> null
+                            }
+                            val badgeFillColor = when {
+                                isRightChoice -> if (tokens.isDark) Color(0xFF22C55E) else Color(0xFF16834B)
+                                isWrongChoice -> if (tokens.isDark) Color(0xFFDC2626) else Color(0xFFC43E43)
+                                else -> Color.White
+                            }
+                            val badgeBorderColor = when {
+                                isRightChoice -> if (tokens.isDark) Color(0xFF34D399) else Color(0xFF16834B)
+                                isWrongChoice -> if (tokens.isDark) Color(0xFFEF4444) else Color(0xFFC43E43)
+                                isSelected -> Color(0xFF0F172A)
+                                else -> Color(0xFFCBD5E1)
+                            }
+                            val badgeTextColor = if (isRightChoice || isWrongChoice) Color.White else Color(0xFF0F172A)
                             val borderWidth = if (isSelected) 2.5.dp else 1.dp
 
                             Surface(
@@ -1534,6 +1520,7 @@ private fun PersistentMcqCramReviewer(
                                 border = BorderStroke(width = borderWidth, color = borderColor),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .mcqCramFeedbackGlow(glowColor = feedbackGlowColor, isDark = tokens.isDark)
                                     .clip(choiceShape)
                                     .clickable(enabled = !isRationaleRevealed) {
                                         if (isRationaleRevealed) return@clickable
@@ -1552,10 +1539,10 @@ private fun PersistentMcqCramReviewer(
                                 ) {
                                     Surface(
                                         shape = if (isMultiSelect) RoundedCornerShape(6.dp) else RoundedCornerShape(50),
-                                        color = Color.White,
+                                        color = badgeFillColor,
                                         border = BorderStroke(
                                             width = if (isSelected) 2.dp else 1.dp,
-                                            color = if (isSelected) Color(0xFF0F172A) else Color(0xFFCBD5E1)
+                                            color = badgeBorderColor
                                         ),
                                         modifier = Modifier.size(26.dp)
                                     ) {
@@ -1564,7 +1551,7 @@ private fun PersistentMcqCramReviewer(
                                                 text = normalizedChoiceLabel,
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF0F172A)
+                                                color = badgeTextColor
                                             )
                                         }
                                     }
@@ -1834,8 +1821,6 @@ private fun CramResultsScreen(
     orderedCards: List<CardEntity>,
     questionStatesByCardId: Map<String, CramQuestionStateEntity>,
     onChangeEvaluation: (cardId: String, orderIndex: Int, evaluation: CramEvaluation) -> Unit,
-    canRevertLastReview: Boolean = false,
-    onRevertLastReview: (() -> Unit)? = null,
     onRestart: () -> Unit,
     onBackToDeck: () -> Unit
 ) {
@@ -1858,32 +1843,9 @@ private fun CramResultsScreen(
                 Spacer(Modifier.width(4.dp))
                 Text("BACK TO DECK", fontWeight = FontWeight.Bold)
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (onRevertLastReview != null && canRevertLastReview) {
-                    TextButton(
-                        onClick = onRevertLastReview,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Undo,
-                            contentDescription = "Revert last review",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Revert",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-                if (isReviewingAnswers) {
-                    TextButton(onClick = { isReviewingAnswers = false }) {
-                        Text("Summary", fontWeight = FontWeight.SemiBold)
-                    }
+            if (isReviewingAnswers) {
+                TextButton(onClick = { isReviewingAnswers = false }) {
+                    Text("Summary", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -2342,9 +2304,7 @@ private fun ReviewerTopChrome(
     onTimerExpired: (String) -> Unit,
     onTimerExpiredStateChanged: (Boolean) -> Unit,
     scoreBadgeText: String? = null,
-    onShuffleRemaining: (() -> Unit)? = null,
-    canRevertLastReview: Boolean = false,
-    onRevertLastReview: (() -> Unit)? = null
+    onShuffleRemaining: (() -> Unit)? = null
 ) {
     val tokens = LocalRushThemeTokens.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2387,31 +2347,12 @@ private fun ReviewerTopChrome(
                 )
             }
 
-            if (scoreBadgeText != null || onShuffleRemaining != null || onRevertLastReview != null) {
+            if (scoreBadgeText != null || onShuffleRemaining != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.align(Alignment.CenterVertically)
                 ) {
-                    if (onRevertLastReview != null) {
-                        TextButton(
-                            onClick = onRevertLastReview,
-                            enabled = canRevertLastReview,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Undo,
-                                contentDescription = "Revert last review",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "Revert",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
                     if (scoreBadgeText != null) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -2461,3 +2402,29 @@ private fun ReviewerTopChrome(
         )
     }
 }
+
+private fun Modifier.mcqCramFeedbackGlow(
+    glowColor: Color?,
+    isDark: Boolean
+): Modifier {
+    if (glowColor == null) return this
+    return this.drawBehind {
+        val cornerPx = 12.dp.toPx()
+        val spreadOuter = 4.dp.toPx()
+        val spreadInner = 2.dp.toPx()
+        drawRoundRect(
+            color = glowColor.copy(alpha = if (isDark) 0.24f else 0.18f),
+            topLeft = Offset(-spreadOuter, -spreadOuter),
+            size = Size(size.width + spreadOuter * 2f, size.height + spreadOuter * 2f),
+            cornerRadius = CornerRadius(cornerPx + spreadOuter, cornerPx + spreadOuter)
+        )
+        drawRoundRect(
+            color = glowColor.copy(alpha = if (isDark) 0.42f else 0.30f),
+            topLeft = Offset(-spreadInner, -spreadInner),
+            size = Size(size.width + spreadInner * 2f, size.height + spreadInner * 2f),
+            cornerRadius = CornerRadius(cornerPx + spreadInner, cornerPx + spreadInner),
+            style = Stroke(width = 2.dp.toPx())
+        )
+    }
+}
+

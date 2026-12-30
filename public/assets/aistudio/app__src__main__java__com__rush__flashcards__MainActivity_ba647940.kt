@@ -152,6 +152,8 @@ fun RushAppShell(vm: RushViewModel) {
     val canUndo by vm.canUndo.collectAsState()
     val canRedo by vm.canRedo.collectAsState()
     val canRevertReview by vm.canRevertReview.collectAsState()
+    val canRedoReview by vm.canRedoReview.collectAsState()
+    val reviewerHistorySyncEvent by vm.reviewerHistorySyncEvent.collectAsState()
     val hasDeletedCategories by vm.hasDeletedCategories.collectAsState()
     val driveStatus by vm.driveBackupStatus.collectAsState()
     val appUpdateState by vm.appUpdateState.collectAsState()
@@ -501,33 +503,42 @@ fun RushAppShell(vm: RushViewModel) {
                                     onClick = { showSyncStatusDialog = true }
                                 )
                             }
-                            if (!isOnReviewerRoute) {
-                                IconButton(
-                                    onClick = {
-                                        when {
-                                            canUndo -> vm.undo()
-                                            isOnCategoriesRoute && hasDeletedCategories -> vm.restoreLatestDeletedCategories()
-                                        }
-                                    },
-                                    enabled = canUndo || (isOnCategoriesRoute && hasDeletedCategories),
-                                    modifier = Modifier.guideTarget(GuideTargets.TOP_UNDO)
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.Undo,
-                                        contentDescription = if (isOnCategoriesRoute && !canUndo && hasDeletedCategories) {
-                                            "Restore Deleted Categories"
-                                        } else {
-                                            "Undo"
-                                        }
-                                    )
-                                }
-                                IconButton(
-                                    onClick = vm::redo,
-                                    enabled = canRedo,
-                                    modifier = Modifier.guideTarget(GuideTargets.TOP_REDO)
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
-                                }
+                            IconButton(
+                                onClick = {
+                                    when {
+                                        isOnReviewerRoute -> vm.revertLastReview()
+                                        canUndo -> vm.undo()
+                                        isOnCategoriesRoute && hasDeletedCategories -> vm.restoreLatestDeletedCategories()
+                                    }
+                                },
+                                enabled = if (isOnReviewerRoute) {
+                                    canRevertReview
+                                } else {
+                                    canUndo || (isOnCategoriesRoute && hasDeletedCategories)
+                                },
+                                modifier = Modifier.guideTarget(GuideTargets.TOP_UNDO)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.Undo,
+                                    contentDescription = when {
+                                        isOnReviewerRoute -> "Revert"
+                                        isOnCategoriesRoute && !canUndo && hasDeletedCategories -> "Restore Deleted Categories"
+                                        else -> "Undo"
+                                    }
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (isOnReviewerRoute) {
+                                        vm.redoLastReview()
+                                    } else {
+                                        vm.redo()
+                                    }
+                                },
+                                enabled = if (isOnReviewerRoute) canRedoReview else canRedo,
+                                modifier = Modifier.guideTarget(GuideTargets.TOP_REDO)
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
                             }
                             IconButton(
                                 onClick = { navController.navigate(RushRoutes.SEARCH) },
@@ -1242,8 +1253,7 @@ fun RushAppShell(vm: RushViewModel) {
                                 vm.recordOrReplaceReview(c, r, s, prev, preSnap, sel, judg, cIdx)
                             },
                             onRecordMcqEvidence = vm::recordMcqAdaptiveEvidence,
-                            canRevertLastReview = canRevertReview,
-                            onRevertLastReview = vm::revertLastReview,
+                            reviewerHistorySyncEvent = reviewerHistorySyncEvent,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onFinish = { navController.popBackStack() }
                         )
@@ -1306,8 +1316,7 @@ fun RushAppShell(vm: RushViewModel) {
                                 vm.recordOrReplaceReview(c, r, s, prev, preSnap, sel, judg, cIdx)
                             },
                             onRecordMcqEvidence = vm::recordMcqAdaptiveEvidence,
-                            canRevertLastReview = canRevertReview,
-                            onRevertLastReview = vm::revertLastReview,
+                            reviewerHistorySyncEvent = reviewerHistorySyncEvent,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onFinish = { navController.popBackStack() }
                         )
@@ -1396,8 +1405,7 @@ fun RushAppShell(vm: RushViewModel) {
                             onRestartCramSession = {
                                 vm.loadCramSession(deckId, filterSet, cardFilter, resetExisting = true)
                             },
-                            canRevertLastReview = canRevertReview,
-                            onRevertLastReview = vm::revertLastReview,
+                            reviewerHistorySyncEvent = reviewerHistorySyncEvent,
                             onFinish = { navController.popBackStack() }
                         )
                     }

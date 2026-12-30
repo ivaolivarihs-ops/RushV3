@@ -461,6 +461,16 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
     private val _canRevertReview = MutableStateFlow(false)
     val canRevertReview: StateFlow<Boolean> = _canRevertReview.asStateFlow()
+    private val _canRedoReview = MutableStateFlow(false)
+    val canRedoReview: StateFlow<Boolean> = _canRedoReview.asStateFlow()
+
+    data class ReviewerHistorySyncEvent(
+        val action: UndoableAction,
+        val isRedo: Boolean,
+        val token: Long = System.nanoTime()
+    )
+    private val _reviewerHistorySyncEvent = MutableStateFlow<ReviewerHistorySyncEvent?>(null)
+    val reviewerHistorySyncEvent: StateFlow<ReviewerHistorySyncEvent?> = _reviewerHistorySyncEvent.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -522,6 +532,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 undoRedoManager.restoreSerializedState(savedUndo)
                 _canUndo.value = undoRedoManager.canUndo
                 _canRedo.value = undoRedoManager.canRedo
+                val topUndo = undoRedoManager.peekUndo()
+                _canRevertReview.value = topUndo is UndoableAction.ReviewAction || topUndo is UndoableAction.CramEvaluationAction
+                val topRedo = undoRedoManager.peekRedo()
+                _canRedoReview.value = topRedo is UndoableAction.ReviewAction || topRedo is UndoableAction.CramEvaluationAction
             }
         }
         viewModelScope.launch {
@@ -631,8 +645,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private fun syncUndoState() {
         _canUndo.value = undoRedoManager.canUndo
         _canRedo.value = undoRedoManager.canRedo
-        val top = undoRedoManager.peekUndo()
-        _canRevertReview.value = top is UndoableAction.ReviewAction || top is UndoableAction.CramEvaluationAction
+        val topUndo = undoRedoManager.peekUndo()
+        _canRevertReview.value = topUndo is UndoableAction.ReviewAction || topUndo is UndoableAction.CramEvaluationAction
+        val topRedo = undoRedoManager.peekRedo()
+        _canRedoReview.value = topRedo is UndoableAction.ReviewAction || topRedo is UndoableAction.CramEvaluationAction
         val snapshot = undoRedoManager.serializeState()
         viewModelScope.launch(Dispatchers.IO) {
             repo.saveUndoRedoState(snapshot)
@@ -1765,6 +1781,69 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                _reviewerHistorySyncEvent.value = ReviewerHistorySyncEvent(action = action, isRedo = false)
+                onRestored?.invoke(action)
+            } finally {
+                undoRedoManager.endApplying()
+                syncUndoState()
+            }
+        }
+    }
+
+    fun redoLastReview(onRestored: ((UndoableAction) -> Unit)? = null) {
+        val top = undoRedoManager.peekRedo()
+        if (top !is UndoableAction.ReviewAction && top !is UndoableAction.CramEvaluationAction) {
+            return
+        }
+        val action = undoRedoManager.popRedo() ?: return
+        syncUndoState()
+        viewModelScope.launch {
+            undoRedoManager.beginApplying()
+            try {
+                repo.applyRedo(action)
+                analyticsDirty = true
+                if (action is UndoableAction.CramEvaluationAction) {
+                    val refreshedSession = _activeMcqCramSession.value.session
+                    if (refreshedSession?.id == action.sessionId) {
+                        val updatedCards = _activeMcqCramSession.value.orderedCards.map { c ->
+                            if (c.id == action.updatedCardState.id) action.updatedCardState else c
+                        }
+                        val existingState = _activeMcqCramSession.value.questionStatesByCardId[action.updatedCardState.id]
+                        val nextEval = action.newEvaluationName?.let {
+                            runCatching { CramEvaluation.valueOf(it) }.getOrNull()
+                        }
+                        val nextStates = if (existingState != null) {
+                            _activeMcqCramSession.value.questionStatesByCardId + (
+                                action.updatedCardState.id to existingState.copy(
+                                    evaluation = nextEval,
+                                    isSkipped = nextEval == null,
+                                    isRationaleRevealed = if (nextEval != null) true else action.previousIsRationaleRevealed
+                                )
+                            )
+                        } else {
+                            _activeMcqCramSession.value.questionStatesByCardId
+                        }
+                        _activeMcqCramSession.update { st ->
+                            val summary = CramSessionEngine.computeScoreSummary(
+                                st.session?.totalQuestions ?: updatedCards.size,
+                                nextStates.values
+                            )
+                            st.copy(
+                                orderedCards = updatedCards,
+                                questionStatesByCardId = nextStates,
+                                session = st.session?.copy(
+                                    currentIndex = action.cardIndex.coerceIn(0, (updatedCards.size - 1).coerceAtLeast(0)),
+                                    evaluatedCount = summary.evaluatedCount,
+                                    correctCount = summary.correctCount,
+                                    wrongCount = summary.wrongCount,
+                                    scoreOutOf100 = summary.scoreOutOf100,
+                                    accuracyPercent = summary.accuracyPercent
+                                )
+                            )
+                        }
+                    }
+                }
+                _reviewerHistorySyncEvent.value = ReviewerHistorySyncEvent(action = action, isRedo = true)
                 onRestored?.invoke(action)
             } finally {
                 undoRedoManager.endApplying()

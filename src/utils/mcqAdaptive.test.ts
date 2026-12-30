@@ -4,12 +4,14 @@ import type { CardEntity, ReviewHistoryEntity } from '../types/rush';
 import {
   applyCardRevertToQueue,
   applyMcqChoiceTap,
+  applyReversibleReviewRedo,
   applyReversibleReviewRollback,
   computeChoiceFingerprint,
   decodeSelectedLabels,
   detectSataQuestion,
   encodeSelectedLabels,
   ensureStableChoices,
+  findLatestRedoableTransactionIndex,
   findLatestRevertibleTransactionIndex,
   formatProvenanceLabel,
   parseCardTypeMetadataSafe,
@@ -486,4 +488,162 @@ test('formatProvenanceLabel suppresses Conflicting Evidence and Imported Answer 
     }
   }
 });
+
+test('applyReversibleReviewRedo and findLatestRedoableTransactionIndex restore multi-step reverted actions in reverse order', () => {
+  const card1Before = makeMcqCard({ id: 'card-1', cramDifficulty: 'NONE', reviewCount: 0 });
+  const card1Right = makeMcqCard({ id: 'card-1', cramDifficulty: 'NONE', reviewCount: 0, updatedAt: 2000 });
+  const card1Wrong = makeMcqCard({ id: 'card-1', cramDifficulty: 'NONE', reviewCount: 0, updatedAt: 3000 });
+  const otherCard = makeMcqCard({ id: 'card-2', reviewCount: 2 });
+
+  const txRight: ReversibleReviewTransaction = {
+    txId: 'tx-right',
+    deckId: 'deck-1',
+    parentDeckId: null,
+    mode: 'CRAM',
+    filter: 'MCQ',
+    cardId: card1Before.id,
+    cardIndex: 0,
+    previousCompletedCount: 0,
+    newCompletedCount: 0,
+    previousCardSnapshot: card1Before,
+    updatedCardSnapshot: card1Right,
+    previousDeckLastStudiedAt: null,
+    newDeckLastStudiedAt: null,
+    createdHistoryEntryId: null,
+    createdHistoryEntry: null,
+    replacedHistoryEntryId: null,
+    previousSelectedChoices: ['C'],
+    previousJudgment: null,
+    newJudgment: 'RIGHT',
+    previousCramEvaluation: null,
+    previousCramDifficulty: 'NONE',
+    advancesCard: false,
+    recordedAt: 2000,
+    revertedAt: null,
+  };
+  const txWrong: ReversibleReviewTransaction = {
+    ...txRight,
+    txId: 'tx-wrong',
+    previousCardSnapshot: card1Right,
+    updatedCardSnapshot: card1Wrong,
+    previousJudgment: 'RIGHT',
+    newJudgment: 'WRONG',
+    previousCramEvaluation: 'RIGHT',
+    recordedAt: 3000,
+    revertedAt: null,
+  };
+
+  let stack: ReversibleReviewTransaction[] = [txRight, txWrong];
+  const scope = {
+    scopeDeckIds: new Set(['deck-1']),
+    mode: 'CRAM' as const,
+    filter: 'MCQ' as const,
+    allowedCardIds: new Set([card1Before.id, otherCard.id]),
+  };
+
+  // Initially nothing to redo; latest revertible is tx-wrong (index 1)
+  assert.equal(findLatestRedoableTransactionIndex(stack, scope), -1);
+  assert.equal(findLatestRevertibleTransactionIndex(stack, scope), 1);
+
+  // Undo #1 (tx-wrong at t=4000) -> card goes back to card1Right; Redo points to tx-wrong
+  stack = stack.map((t) => (t.txId === 'tx-wrong' ? { ...t, revertedAt: 4000 } : t));
+  assert.equal(findLatestRevertibleTransactionIndex(stack, scope), 0);
+  assert.equal(findLatestRedoableTransactionIndex(stack, scope), 1);
+
+  // Undo #2 (tx-right at t=4001) -> card goes back to card1Before; Redo points to tx-right first (most recently undone)
+  stack = stack.map((t) => (t.txId === 'tx-right' ? { ...t, revertedAt: 4001 } : t));
+  assert.equal(findLatestRevertibleTransactionIndex(stack, scope), -1);
+  assert.equal(findLatestRedoableTransactionIndex(stack, scope), 0);
+
+  // Redo #1 re-applies tx-right (card1Right) without modifying otherCard
+  const redo1 = applyReversibleReviewRedo(stack[0], [card1Before, otherCard], [], 5000);
+  assert.equal(redo1.alreadyActive, false);
+  assert.deepEqual(redo1.cards[0], card1Right);
+  assert.deepEqual(redo1.cards[1], otherCard);
+  stack = stack.map((t) => (t.txId === 'tx-right' ? { ...t, revertedAt: null } : t));
+
+  // Redo #2 now points to tx-wrong (index 1)
+  assert.equal(findLatestRedoableTransactionIndex(stack, scope), 1);
+  const redo2 = applyReversibleReviewRedo(stack[1], redo1.cards, [], 5001);
+  assert.equal(redo2.alreadyActive, false);
+  assert.deepEqual(redo2.cards[0], card1Wrong);
+  stack = stack.map((t) => (t.txId === 'tx-wrong' ? { ...t, revertedAt: null } : t));
+  assert.equal(findLatestRedoableTransactionIndex(stack, scope), -1);
+
+  // Redoing an already-active transaction is a safe no-op
+  const noopRedo = applyReversibleReviewRedo(stack[1], redo2.cards, [], 5002);
+  assert.equal(noopRedo.alreadyActive, true);
+});
+
+test('applyReversibleReviewRedo restores Recall history entry for both unsynced and synced transactions', () => {
+  const beforeCard = makeMcqCard({ id: 'card-rec-1', status: 'NEW', reviewCount: 0 });
+  const scheduled = scheduleRecallCard(beforeCard, 'GOOD', 2000);
+  const createdLog: ReviewHistoryEntity = {
+    id: 'log-rec-1',
+    cardId: beforeCard.id,
+    deckId: 'deck-1',
+    rating: 'GOOD',
+    previousIntervalDays: 0,
+    newIntervalDays: scheduled.intervalDays,
+    dueAt: scheduled.dueAt,
+    difficultyAfter: scheduled.updatedCard.difficulty,
+    stabilityAfter: scheduled.updatedCard.stability,
+    reviewedAt: 2000,
+    sessionId: 's1',
+    durationMs: 1200,
+    deletedAt: null,
+  };
+
+  const tx: ReversibleReviewTransaction = {
+    txId: 'tx-rec-1',
+    deckId: 'deck-1',
+    parentDeckId: null,
+    mode: 'RECALL',
+    filter: 'MCQ',
+    cardId: beforeCard.id,
+    cardIndex: 0,
+    previousCompletedCount: 0,
+    newCompletedCount: 1,
+    previousCardSnapshot: beforeCard,
+    updatedCardSnapshot: scheduled.updatedCard,
+    previousDeckLastStudiedAt: null,
+    newDeckLastStudiedAt: 2000,
+    createdHistoryEntryId: createdLog.id,
+    createdHistoryEntry: createdLog,
+    replacedHistoryEntryId: null,
+    previousSelectedChoices: ['A'],
+    previousJudgment: null,
+    newJudgment: null,
+    previousCramEvaluation: null,
+    previousCramDifficulty: 'NONE',
+    advancesCard: true,
+    recordedAt: 2000,
+    synced: false,
+    revertedAt: null,
+  };
+
+  // Unsynced rollback hard-removes history entry; redo re-inserts it cleanly
+  const rolled = applyReversibleReviewRollback(tx, [scheduled.updatedCard], [createdLog], 3000);
+  assert.equal(rolled.reviewHistory.length, 0);
+  const redone = applyReversibleReviewRedo({ ...tx, revertedAt: 3000 }, rolled.cards, rolled.reviewHistory, 4000);
+  assert.equal(redone.alreadyActive, false);
+  assert.deepEqual(redone.cards[0], scheduled.updatedCard);
+  assert.equal(redone.reviewHistory.length, 1);
+  assert.equal(redone.reviewHistory[0].id, createdLog.id);
+  assert.equal(redone.reviewHistory[0].deletedAt, null);
+
+  // Synced rollback tombstones history entry; redo clears deletedAt
+  const syncedTx = { ...tx, synced: true };
+  const rolledSynced = applyReversibleReviewRollback(syncedTx, [scheduled.updatedCard], [createdLog], 5000);
+  assert.equal(rolledSynced.reviewHistory[0].deletedAt, 5000);
+  const redoneSynced = applyReversibleReviewRedo(
+    { ...syncedTx, revertedAt: 5000 },
+    rolledSynced.cards,
+    rolledSynced.reviewHistory,
+    6000,
+  );
+  assert.equal(redoneSynced.reviewHistory.length, 1);
+  assert.equal(redoneSynced.reviewHistory[0].deletedAt, null);
+});
+
 

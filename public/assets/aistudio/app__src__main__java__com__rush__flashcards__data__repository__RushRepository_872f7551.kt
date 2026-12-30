@@ -3877,8 +3877,10 @@ class RushRepository(
                         if (session != null) {
                             val states = cramSessionDao.getQuestionStatesForSessionOnce(action.sessionId)
                             val summary = CramSessionEngine.computeScoreSummary(session.totalQuestions, states)
+                            val maxIdx = (session.totalQuestions - 1).coerceAtLeast(0)
                             cramSessionDao.upsertSession(
                                 session.copy(
+                                    currentIndex = action.cardIndex.coerceIn(0, maxIdx),
                                     evaluatedCount = summary.evaluatedCount,
                                     correctCount = summary.correctCount,
                                     wrongCount = summary.wrongCount,
