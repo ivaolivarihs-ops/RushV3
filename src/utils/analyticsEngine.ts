@@ -14,6 +14,7 @@ import {
 } from '../types/rush';
 import { collectDescendantDeckIds } from './deckOrganizer';
 import { formatHierarchyPath, reconcileCategorizationMetadata } from './hierarchyCategorizer';
+import { forgettingCurve } from './recallScheduler';
 
 export const MIN_REVIEWS_FOR_PERFORMANCE = 3;
 export const HIERARCHY_PROGRAM_BATCH_SIZE = 5;
@@ -271,13 +272,13 @@ export function computeCardMasteryScore(card: CardEntity): number {
 }
 
 /**
- * Computes FSRS-6 power-law retrievability R(t, S) = (1 + (19/81) * (t / S))^-0.5
- * for a reviewed card with positive stability.
+ * Computes FSRS-6 power-law retrievability using the shared FSRS-6 scheduler curve
+ * (decay = -w[20], factor = 0.9^(1/decay) - 1) for a reviewed card with positive stability.
  */
 export function computeCardRetrievability(card: CardEntity, nowMs: number): number | null {
   if (card.stability <= 0 || card.lastReviewedAt === null) return null;
   const elapsedDays = Math.max(0, (nowMs - card.lastReviewedAt) / DAY_MS);
-  const retrievability = Math.pow(1 + (19 / 81) * (elapsedDays / card.stability), -0.5);
+  const retrievability = forgettingCurve(elapsedDays, card.stability);
   return Math.max(0, Math.min(1, retrievability));
 }
 

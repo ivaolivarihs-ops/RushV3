@@ -24,8 +24,8 @@ import {
   getThemeByKey,
 } from './data/themes';
 import {
-  WEB_PLACEHOLDER_PARAMETER_SET_ID,
-  WEB_PLACEHOLDER_SCHEDULER_VERSION,
+  DEFAULT_PARAMETER_SET_ID,
+  DEFAULT_SCHEDULER_VERSION,
   type CardEntity,
   type CategoryEntity,
   type CategoryLevel,
@@ -848,8 +848,8 @@ export default function App() {
             durationMs: 2500,
             deletedAt: null,
             reviewType,
-            schedulerVersion: WEB_PLACEHOLDER_SCHEDULER_VERSION,
-            parameterSetId: WEB_PLACEHOLDER_PARAMETER_SET_ID,
+            schedulerVersion: DEFAULT_SCHEDULER_VERSION,
+            parameterSetId: DEFAULT_PARAMETER_SET_ID,
           },
         ],
       };

@@ -6,6 +6,7 @@ export interface RecallSchedulingSettings {
   learningStepsMinutes: readonly number[];
   relearningStepsMinutes: readonly number[];
   maxIntervalDays: number;
+  enableFuzz?: boolean;
 }
 
 export const DEFAULT_RECALL_SCHEDULING_SETTINGS: RecallSchedulingSettings = {
@@ -14,6 +15,7 @@ export const DEFAULT_RECALL_SCHEDULING_SETTINGS: RecallSchedulingSettings = {
   learningStepsMinutes: [1, 10],
   relearningStepsMinutes: [10],
   maxIntervalDays: 36500,
+  enableFuzz: false,
 };
 
 export interface RecallSchedulingOutcome {
@@ -67,23 +69,68 @@ function resolveWeights(candidate?: readonly number[]): readonly number[] {
   return W;
 }
 
-function forgettingCurve(elapsedDays: number, stability: number, w: readonly number[]): number {
+export function forgettingCurve(
+  elapsedDays: number,
+  stability: number,
+  weights?: readonly number[],
+): number {
   if (stability <= 0) return 0.9;
+  const w = resolveWeights(weights);
   const decay = -w[20];
   const factor = Math.pow(0.9, 1.0 / decay) - 1.0;
-  return Math.pow(1.0 + (factor * elapsedDays) / stability, decay);
+  return Math.pow(1.0 + (factor * Math.max(0, elapsedDays)) / stability, decay);
+}
+
+function deterministicFuzzFactor(cardId: string, reviewCount: number): number {
+  // 32-bit FNV-1a-style deterministic hash seeded by cardId and reviewCount
+  let h = 0x811c9dc5;
+  const key = `${cardId}:${reviewCount}`;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return ((h >>> 0) % 1_000_000) / 1_000_000;
+}
+
+/**
+ * Deterministic interval fuzzing adapted from FSRS-6 reference logic.
+ */
+export function applyFuzz(
+  interval: number,
+  fuzzFactor: number,
+  enableFuzz: boolean,
+  isReviewCard: boolean,
+  scheduledDays = 0,
+): number {
+  if (!enableFuzz || interval < 2.5) return interval;
+  const ivl = Math.round(interval);
+  let minIvl = Math.max(2, Math.round(ivl * 0.95 - 1));
+  const maxIvl = Math.max(minIvl, Math.round(ivl * 1.05 + 1));
+  if (isReviewCard && ivl > scheduledDays) {
+    minIvl = Math.max(minIvl, scheduledDays + 1);
+  }
+  const clampedMax = Math.max(minIvl, maxIvl);
+  const f = Math.max(0, Math.min(0.999999, fuzzFactor));
+  return Math.floor(f * (clampedMax - minIvl + 1) + minIvl);
 }
 
 function nextInterval(
   stability: number,
   settings: RecallSchedulingSettings,
   w: readonly number[],
+  isReviewCard = false,
+  scheduledDays = 0,
+  fuzzFactor?: number,
 ): number {
-  const r = Math.max(0.75, Math.min(0.95, settings.desiredRetention));
+  const r = Math.max(0.7, Math.min(0.99, settings.desiredRetention));
   const decay = -w[20];
   const factor = Math.pow(0.9, 1.0 / decay) - 1.0;
   const raw = (stability / factor) * (Math.pow(r, 1.0 / decay) - 1.0);
-  return Math.max(1, Math.min(settings.maxIntervalDays, Math.round(raw)));
+  const fuzzed =
+    settings.enableFuzz && fuzzFactor !== undefined
+      ? applyFuzz(raw, fuzzFactor, true, isReviewCard, scheduledDays)
+      : raw;
+  return Math.max(1, Math.min(settings.maxIntervalDays, Math.round(fuzzed)));
 }
 
 function initDifficulty(rating: ReviewRating, w: readonly number[]): number {
@@ -197,7 +244,7 @@ function buildOutcome(
     learningStepIndex: stepIndex,
     reviewCount: card.reviewCount + 1,
     correctCount: card.correctCount + (rating !== 'AGAIN' ? 1 : 0),
-    lapses: card.lapses + (rating === 'AGAIN' && card.reviewCount > 0 ? 1 : 0),
+    lapses: card.lapses + (rating === 'AGAIN' && card.status === 'REVIEW' ? 1 : 0),
     lastReviewedAt: nowMs,
     dueAt,
     updatedAt: nowMs,
@@ -230,7 +277,11 @@ export function scheduleRecallCard(
 ): RecallSchedulingOutcome {
   const w = resolveWeights(weights);
   const elapsedDays =
-    card.lastReviewedAt != null ? Math.max(0, (nowMs - card.lastReviewedAt) / DAY_MS) : 0;
+    card.lastReviewedAt != null
+      ? Math.max(0, (nowMs - card.lastReviewedAt) / DAY_MS)
+      : card.status === 'REVIEW' && card.intervalDays > 0
+        ? card.intervalDays
+        : 0;
 
   const isNew = card.status === 'NEW' && card.reviewCount === 0;
   const isLearningOrRelearning =
@@ -275,8 +326,10 @@ export function scheduleRecallCard(
     }
     if (rating === 'HARD') {
       const clampedIdx = Math.max(0, Math.min(steps.length - 1, currentStepIdx));
-      const currentStep = steps[clampedIdx];
-      const mins = Math.max(1, Math.round(currentStep * 1.5));
+      const mins =
+        clampedIdx === 0 && steps.length >= 2
+          ? Math.max(1, Math.round((steps[0] + steps[1]) / 2))
+          : Math.max(1, Math.round(steps[clampedIdx] * 1.5));
       return buildOutcome(
         card,
         rating,
@@ -336,11 +389,19 @@ export function scheduleRecallCard(
             'GOOD',
             w,
           );
-  const goodBase = nextInterval(goodS, settings, w);
+  const isReviewCard = card.status === 'REVIEW';
+  const prevIntervalInt = Math.max(0, Math.round(card.intervalDays));
+  const fuzzFactor = settings.enableFuzz
+    ? deterministicFuzzFactor(card.id, card.reviewCount)
+    : undefined;
+  const goodBase = nextInterval(goodS, settings, w, isReviewCard, prevIntervalInt, fuzzFactor);
 
   let scheduledDays: number;
   if (rating === 'HARD') {
-    scheduledDays = Math.min(nextInterval(newStability, settings, w), goodBase);
+    scheduledDays = Math.min(
+      nextInterval(newStability, settings, w, isReviewCard, prevIntervalInt, fuzzFactor),
+      goodBase,
+    );
   } else if (rating === 'GOOD') {
     if (isLearningOrRelearning) {
       scheduledDays = goodBase;
@@ -355,12 +416,22 @@ export function scheduleRecallCard(
         ),
         settings,
         w,
+        isReviewCard,
+        prevIntervalInt,
+        fuzzFactor,
       );
       const hardClamped = Math.min(hardRaw, goodBase);
       scheduledDays = Math.min(settings.maxIntervalDays, Math.max(goodBase, hardClamped + 1));
     }
   } else {
-    const easyRaw = nextInterval(newStability, settings, w);
+    const easyRaw = nextInterval(
+      newStability,
+      settings,
+      w,
+      isReviewCard,
+      prevIntervalInt,
+      fuzzFactor,
+    );
     scheduledDays = Math.min(settings.maxIntervalDays, Math.max(easyRaw, goodBase + 1));
   }
 

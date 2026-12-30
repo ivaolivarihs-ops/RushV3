@@ -372,7 +372,7 @@ object AnalyticsEngine {
         categorizationMetadata: HierarchicalCategorizationMetadataDto? = null,
         dailyRecommendationCache: DailyRecommendationCacheDto? = null
     ): StudyAnalyticsDashboard {
-        val nowMs = today.atStartOfDay(zoneId).toInstant().toEpochMilli() + 86_400_000L - 1L
+        val nowMs = today.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli() - 1L
         val resolvedMeta = HierarchyCategorizer.reconcileMetadata(
             decks = decks,
             cards = cards,
@@ -613,10 +613,9 @@ object AnalyticsEngine {
     ): Int {
         val scheduled = cards.filter { it.reviewCount > 0 && it.stability > 0.0 && it.lastReviewedAt != null }
         if (scheduled.isEmpty()) return fallbackPercent
-        val factor = 19.0 / 81.0
         val avgRetrievability = scheduled.map { card ->
             val elapsedDays = ((nowMs - (card.lastReviewedAt ?: nowMs)).coerceAtLeast(0L)).toDouble() / 86_400_000.0
-            (1.0 + factor * (elapsedDays / card.stability.coerceAtLeast(0.1))).pow(-0.5).coerceIn(0.0, 1.0)
+            FsrsScheduler.forgettingCurve(elapsedDays, card.stability.coerceAtLeast(0.1)).coerceIn(0.0, 1.0)
         }.average()
         return (avgRetrievability * 100.0).roundToInt().coerceIn(0, 100)
     }
@@ -877,7 +876,6 @@ object AnalyticsEngine {
 
         // 2. Single O(C + H) pass to compute additive per-deck rollups
         val recentCutoffMs = nowMs - 7L * 86_400_000L
-        val factor = 19.0 / 81.0
         val ln31 = kotlin.math.ln(31.0)
         val deckRollups = HashMap<String, DeckNumericRollup>(activeDecks.size)
 
@@ -920,7 +918,7 @@ object AnalyticsEngine {
                 }
                 if (c.reviewCount > 0 && c.stability > 0.0 && c.lastReviewedAt != null) {
                     val elapsedDays = ((nowMs - c.lastReviewedAt).coerceAtLeast(0L)).toDouble() / 86_400_000.0
-                    retSum += (1.0 + factor * (elapsedDays / c.stability.coerceAtLeast(0.1))).pow(-0.5).coerceIn(0.0, 1.0)
+                    retSum += FsrsScheduler.forgettingCurve(elapsedDays, c.stability.coerceAtLeast(0.1)).coerceIn(0.0, 1.0)
                     retCount++
                 }
             }

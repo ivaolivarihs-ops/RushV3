@@ -23,7 +23,8 @@ data class SchedulingSettings(
     val reviewOrder: ReviewOrder = ReviewOrder.DUE_FIRST,
     val newCardsPerDay: Int = 20,
     val maxReviewsPerDay: Int = 200,
-    val enableFuzz: Boolean = false
+    val enableFuzz: Boolean = false,
+    val learnAheadMinutes: Int = 20
 )
 
 data class SchedulingOutcome(
@@ -66,6 +67,8 @@ object FsrsScheduler {
 
     private const val DAY_MS = 86_400_000L
     private const val MIN_MS = 60_000L
+    const val SM2_FALLBACK_SCHEDULER_VERSION = "SM-2-fallback"
+    const val SM2_FALLBACK_PARAMETER_SET_ID = "sm2_fallback_v1"
 
     /**
      * Automatically classifies a card into EASY, MODERATE, DIFFICULT, or NONE
@@ -109,6 +112,10 @@ object FsrsScheduler {
         val w = if (weights.size == W.size && weights.all { it.isFinite() }) weights else W
         val elapsedDays = if (card.lastReviewedAt != null) {
             max(0.0, (nowMs - card.lastReviewedAt).toDouble() / DAY_MS.toDouble())
+        } else if (card.status == CardStatus.REVIEW && card.intervalDays > 0.0) {
+            // Imported REVIEW cards may lack lastReviewedAt; use intervalDays rather than 0.0
+            // so stability growth does not stall silently.
+            card.intervalDays
         } else 0.0
 
         val isNew = card.status == CardStatus.NEW && card.reviewCount == 0
@@ -161,8 +168,12 @@ object FsrsScheduler {
                     )
                 }
                 ReviewRating.HARD -> {
-                    val currentStep = steps[card.learningStepIndex.coerceIn(0, steps.lastIndex)]
-                    val mins = max(1, (currentStep * 1.5).roundToInt())
+                    val clampedIdx = card.learningStepIndex.coerceIn(0, steps.lastIndex)
+                    val mins = if (clampedIdx == 0 && steps.size >= 2) {
+                        max(1, ((steps[0] + steps[1]) / 2.0).roundToInt())
+                    } else {
+                        max(1, (steps[clampedIdx] * 1.5).roundToInt())
+                    }
                     val due = nowMs + mins * MIN_MS
                     return buildOutcome(
                         card = card,
@@ -228,11 +239,28 @@ object FsrsScheduler {
                 val r = forgettingCurve(elapsedDays, card.stability, w)
                 nextRecallStability(card.difficulty, card.stability, r, ReviewRating.GOOD, w)
             }
-            val goodBase = nextInterval(goodS, settings, w)
+            val isReviewCard = card.status == CardStatus.REVIEW
+            val prevIntervalInt = card.intervalDays.roundToInt().coerceAtLeast(0)
+            val fuzzFactor = if (settings.enableFuzz) deterministicFuzzFactor(card.id, card.reviewCount) else null
+            val goodBase = nextInterval(
+                stability = goodS,
+                settings = settings,
+                weights = w,
+                isReviewCard = isReviewCard,
+                scheduledDays = prevIntervalInt,
+                fuzzFactor = fuzzFactor
+            )
 
             when (rating) {
                 ReviewRating.HARD -> {
-                    val hardRaw = nextInterval(newStability, settings, w)
+                    val hardRaw = nextInterval(
+                        stability = newStability,
+                        settings = settings,
+                        weights = w,
+                        isReviewCard = isReviewCard,
+                        scheduledDays = prevIntervalInt,
+                        fuzzFactor = fuzzFactor
+                    )
                     min(hardRaw, goodBase)
                 }
                 ReviewRating.GOOD -> {
@@ -240,16 +268,26 @@ object FsrsScheduler {
                         goodBase
                     } else {
                         val hardRaw = nextInterval(
-                            nextRecallStability(card.difficulty, card.stability, forgettingCurve(elapsedDays, card.stability, w), ReviewRating.HARD, w),
-                            settings,
-                            w
+                            stability = nextRecallStability(card.difficulty, card.stability, forgettingCurve(elapsedDays, card.stability, w), ReviewRating.HARD, w),
+                            settings = settings,
+                            weights = w,
+                            isReviewCard = isReviewCard,
+                            scheduledDays = prevIntervalInt,
+                            fuzzFactor = fuzzFactor
                         )
                         val hardClamped = min(hardRaw, goodBase)
                         max(goodBase, hardClamped + 1).coerceAtMost(settings.maxIntervalDays)
                     }
                 }
                 ReviewRating.EASY -> {
-                    val easyRaw = nextInterval(newStability, settings, w)
+                    val easyRaw = nextInterval(
+                        stability = newStability,
+                        settings = settings,
+                        weights = w,
+                        isReviewCard = isReviewCard,
+                        scheduledDays = prevIntervalInt,
+                        fuzzFactor = fuzzFactor
+                    )
                     max(easyRaw, goodBase + 1).coerceAtMost(settings.maxIntervalDays)
                 }
                 ReviewRating.AGAIN -> 1
@@ -293,7 +331,7 @@ object FsrsScheduler {
             learningStepIndex = stepIndex,
             reviewCount = card.reviewCount + 1,
             correctCount = card.correctCount + if (rating != ReviewRating.AGAIN) 1 else 0,
-            lapses = card.lapses + if (rating == ReviewRating.AGAIN && card.reviewCount > 0) 1 else 0,
+            lapses = card.lapses + if (rating == ReviewRating.AGAIN && card.status == CardStatus.REVIEW) 1 else 0,
             lastReviewedAt = nowMs,
             dueAt = dueAt,
             updatedAt = nowMs
@@ -318,8 +356,8 @@ object FsrsScheduler {
             days < 1.0 -> "${max(1, (days * 24.0).roundToInt())}h"
             days < 7.0 -> "${max(1, days.roundToInt())}d"
             days < 30.0 -> "${max(1, (days / 7.0).roundToInt())}w"
-            days < 365.0 -> "${String.format("%.1f", days / 30.0)}mo"
-            else -> "${String.format("%.1f", days / 365.0)}y"
+            days < 365.0 -> "${String.format(java.util.Locale.US, "%.1f", days / 30.0)}mo"
+            else -> "${String.format(java.util.Locale.US, "%.1f", days / 365.0)}y"
         }
     }
 
@@ -337,12 +375,62 @@ object FsrsScheduler {
         return (1.0 + factor * elapsedDays / stability).pow(decay)
     }
 
-    private fun nextInterval(stability: Double, settings: SchedulingSettings, weights: DoubleArray = W): Int {
-        val r = settings.desiredRetention.coerceIn(0.75, 0.95)
+    private fun deterministicFuzzFactor(cardId: String, reviewCount: Int): Double {
+        var h = cardId.hashCode().toLong() * -0x61C8864680B583EBL
+        h = h xor (reviewCount.toLong() + -0x61C8864680B583EBL)
+        h = (h xor (h ushr 30)) * -0x40A7B892E31B1A47L
+        h = (h xor (h ushr 27)) * -0x6B2FB644ECBE3D2FL
+        h = h xor (h ushr 31)
+        val positive = (h ushr 11).toDouble()
+        return (positive / (1L shl 53).toDouble()).coerceIn(0.0, 0.999999999)
+    }
+
+    /**
+     * Interval fuzzing adapted from FSRS-6 reference logic with deterministic per-card-review
+     * seeding so previews match committed intervals and stay stable across UI recompositions.
+     */
+    internal fun applyFuzz(
+        interval: Double,
+        fuzzFactor: Double,
+        enableFuzz: Boolean,
+        isReviewCard: Boolean,
+        scheduledDays: Int = 0
+    ): Double {
+        if (!enableFuzz || interval < 2.5) return interval
+        val ivl = interval.roundToInt()
+        var minIvl = max(2, (ivl * 0.95 - 1.0).roundToInt())
+        val maxIvl = max(minIvl, (ivl * 1.05 + 1.0).roundToInt())
+        if (isReviewCard && ivl > scheduledDays) {
+            minIvl = max(minIvl, scheduledDays + 1)
+        }
+        val clampedMax = max(minIvl, maxIvl)
+        return floor(fuzzFactor.coerceIn(0.0, 0.999999999) * (clampedMax - minIvl + 1) + minIvl)
+    }
+
+    private fun nextInterval(
+        stability: Double,
+        settings: SchedulingSettings,
+        weights: DoubleArray = W,
+        isReviewCard: Boolean = false,
+        scheduledDays: Int = 0,
+        fuzzFactor: Double? = null
+    ): Int {
+        val r = settings.desiredRetention.coerceIn(0.70, 0.99)
         val decay = if (weights === W) DECAY else -weights[20]
         val factor = if (weights === W) FACTOR else 0.9.pow(1.0 / decay) - 1.0
         val raw = (stability / factor) * (r.pow(1.0 / decay) - 1.0)
-        return raw.roundToInt().coerceIn(1, settings.maxIntervalDays)
+        val fuzzed = if (settings.enableFuzz && fuzzFactor != null) {
+            applyFuzz(
+                interval = raw,
+                fuzzFactor = fuzzFactor,
+                enableFuzz = true,
+                isReviewCard = isReviewCard,
+                scheduledDays = scheduledDays
+            )
+        } else {
+            raw
+        }
+        return fuzzed.roundToInt().coerceIn(1, settings.maxIntervalDays)
     }
 
     private fun initDifficulty(rating: ReviewRating, weights: DoubleArray = W): Double {

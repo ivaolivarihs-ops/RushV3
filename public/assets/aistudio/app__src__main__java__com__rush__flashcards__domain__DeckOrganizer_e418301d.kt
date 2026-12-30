@@ -314,21 +314,60 @@ object DeckOrganizer {
             .toList()
     }
 
+    private fun applyQueueOrderAndLimits(
+        due: List<CardEntity>,
+        minuteLearning: List<CardEntity>,
+        newCards: List<CardEntity>,
+        settings: SchedulingSettings?
+    ): List<CardEntity> {
+        val cappedReviews = if (settings != null) {
+            due.take(settings.maxReviewsPerDay.coerceAtLeast(0))
+        } else {
+            due
+        }
+        val cappedNew = if (settings != null) {
+            newCards.take(settings.newCardsPerDay.coerceAtLeast(0))
+        } else {
+            newCards
+        }
+        val combined = when (settings?.reviewOrder ?: ReviewOrder.DUE_FIRST) {
+            ReviewOrder.DUE_FIRST -> cappedReviews + minuteLearning + cappedNew
+            ReviewOrder.NEW_FIRST -> cappedNew + minuteLearning + cappedReviews
+            ReviewOrder.MIXED -> {
+                val interleaved = ArrayList<CardEntity>(cappedReviews.size + cappedNew.size + minuteLearning.size)
+                interleaved.addAll(minuteLearning)
+                val maxLen = maxOf(cappedReviews.size, cappedNew.size)
+                for (i in 0 until maxLen) {
+                    if (i < cappedReviews.size) interleaved.add(cappedReviews[i])
+                    if (i < cappedNew.size) interleaved.add(cappedNew[i])
+                }
+                interleaved
+            }
+        }
+        val seen = HashSet<String>()
+        return combined.filter { seen.add(it.id) }
+    }
+
     fun buildStudyQueue(
         cards: List<CardEntity>,
         nowMs: Long = System.currentTimeMillis(),
-        cardFilter: StudyCardFilter? = null
+        cardFilter: StudyCardFilter? = null,
+        settings: SchedulingSettings? = null
     ): List<CardEntity> {
         val typed = filterCardsByStudyType(cards, cardFilter)
+        val learnAheadCutoff = if (settings != null) {
+            nowMs + settings.learnAheadMinutes.coerceAtLeast(0) * 60_000L
+        } else {
+            Long.MAX_VALUE
+        }
         val due = typed
-            .filter { it.dueAt != null && it.dueAt <= nowMs }
+            .filter { it.status != CardStatus.NEW && it.dueAt != null && it.dueAt <= nowMs }
             .sortedWith(compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id }))
         val minuteLearning = typed
-            .filter { isPendingMinuteLearningCard(it, nowMs) }
+            .filter { isPendingMinuteLearningCard(it, nowMs) && (it.dueAt ?: Long.MAX_VALUE) <= learnAheadCutoff }
             .sortedWith(compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id }))
-        val newCards = typed.filter { it.status == CardStatus.NEW && it.dueAt == null }
-        val seen = HashSet<String>()
-        return (due + minuteLearning + newCards).filter { seen.add(it.id) }
+        val newCards = typed.filter { it.status == CardStatus.NEW }
+        return applyQueueOrderAndLimits(due, minuteLearning, newCards, settings)
     }
 
     /**
@@ -432,18 +471,28 @@ object DeckOrganizer {
         cardsBySubdeck: Map<String, List<CardEntity>>,
         nowMs: Long = System.currentTimeMillis(),
         random: Random = Random.Default,
-        cardFilter: StudyCardFilter? = null
+        cardFilter: StudyCardFilter? = null,
+        settings: SchedulingSettings? = null
     ): List<CardEntity> {
+        val learnAheadCutoff = if (settings != null) {
+            nowMs + settings.learnAheadMinutes.coerceAtLeast(0) * 60_000L
+        } else {
+            Long.MAX_VALUE
+        }
         val buckets = cardsBySubdeck.values
             .filter { it.isNotEmpty() }
             .map { subCards ->
-                val dueAndNew = filterCardsByStudyType(subCards, cardFilter)
-                    .filter { isCardAvailableForRecall(it, nowMs) }
+                val typed = filterCardsByStudyType(subCards, cardFilter)
+                    .filter { card ->
+                        card.status == CardStatus.NEW ||
+                            (card.dueAt != null && card.dueAt <= nowMs) ||
+                            (isPendingMinuteLearningCard(card, nowMs) && (card.dueAt ?: Long.MAX_VALUE) <= learnAheadCutoff)
+                    }
                     .sortedWith(
                         compareBy<CardEntity>(
                             {
                                 when {
-                                    it.dueAt != null && it.dueAt <= nowMs -> 0
+                                    it.status != CardStatus.NEW && it.dueAt != null && it.dueAt <= nowMs -> 0
                                     isPendingMinuteLearningCard(it, nowMs) -> 1
                                     else -> 2
                                 }
@@ -452,12 +501,12 @@ object DeckOrganizer {
                             { it.id }
                         )
                     )
-                ArrayDeque(dueAndNew)
+                ArrayDeque(typed)
             }
             .filter { it.isNotEmpty() }
             .shuffled(random)
 
-        val result = mutableListOf<CardEntity>()
+        val interleaved = mutableListOf<CardEntity>()
         val seenIds = HashSet<String>()
         var anyRemaining = true
         while (anyRemaining) {
@@ -467,12 +516,16 @@ object DeckOrganizer {
                     anyRemaining = true
                     val card = q.removeFirst()
                     if (seenIds.add(card.id)) {
-                        result.add(card)
+                        interleaved.add(card)
                     }
                 }
             }
         }
-        return result
+        if (settings == null) return interleaved
+        val due = interleaved.filter { it.status != CardStatus.NEW && it.dueAt != null && it.dueAt <= nowMs }
+        val minuteLearning = interleaved.filter { isPendingMinuteLearningCard(it, nowMs) }
+        val newCards = interleaved.filter { it.status == CardStatus.NEW }
+        return applyQueueOrderAndLimits(due, minuteLearning, newCards, settings)
     }
 
     /**

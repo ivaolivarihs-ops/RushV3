@@ -974,6 +974,7 @@ fun RushAppShell(vm: RushViewModel) {
                 }
                 composable(RushRoutes.SETTINGS) {
                     val completedGuideIds by vm.completedGuideIds.collectAsState()
+                    val schedulingSettings by vm.schedulingSettings.collectAsState()
                     SettingsScreen(
                         themeMode = themeMode,
                         onSetThemeMode = vm::setThemeMode,
@@ -1009,7 +1010,9 @@ fun RushAppShell(vm: RushViewModel) {
                         onOpenUnknownSourcesSettings = {
                             unknownSourcesSettingsLauncher.launch(vm.createUnknownSourcesSettingsIntent())
                         },
-                        onClearAppUpdateError = vm::clearAppUpdateError
+                        onClearAppUpdateError = vm::clearAppUpdateError,
+                        schedulingSettings = schedulingSettings,
+                        onUpdateSchedulingSettings = vm::updateSchedulingSettings
                     )
                 }
                 composable(RushRoutes.SEARCH) {
@@ -1208,6 +1211,7 @@ fun RushAppShell(vm: RushViewModel) {
                     val deckId = entry.arguments?.getString("deckId") ?: return@composable
                     val cardFilter = parseStudyCardFilter(entry.arguments?.getString("cardType"))
                     val timerPreferences by vm.timerPreferences.collectAsState()
+                    val schedulingSettings by vm.schedulingSettings.collectAsState()
                     var refreshTick by remember { mutableIntStateOf(0) }
                     val sessionSeed by produceState<DeckOrganizer.RecallSessionSeed?>(
                         initialValue = null,
@@ -1243,6 +1247,7 @@ fun RushAppShell(vm: RushViewModel) {
                             onSelectTimerDuration = vm::setTimerDurationSec,
                             onResetTimerDuration = vm::resetTimerDuration,
                             onRecordReview = vm::recordReview,
+                            schedulingSettingsKey = schedulingSettings,
                             onRecordOrReplaceReview = vm::recordOrReplaceReview,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onRegisterPreviousActionWithOwner = { owner, canPrev, action ->
@@ -1275,6 +1280,7 @@ fun RushAppShell(vm: RushViewModel) {
                     val mainDeckId = entry.arguments?.getString("deckId") ?: return@composable
                     val cardFilter = parseStudyCardFilter(entry.arguments?.getString("cardType"))
                     val timerPreferences by vm.timerPreferences.collectAsState()
+                    val schedulingSettings by vm.schedulingSettings.collectAsState()
                     var refreshTick by remember { mutableIntStateOf(0) }
                     val sessionSeed by produceState<DeckOrganizer.RecallSessionSeed?>(
                         initialValue = null,
@@ -1310,6 +1316,7 @@ fun RushAppShell(vm: RushViewModel) {
                             onSelectTimerDuration = vm::setTimerDurationSec,
                             onResetTimerDuration = vm::resetTimerDuration,
                             onRecordReview = vm::recordReview,
+                            schedulingSettingsKey = schedulingSettings,
                             onRecordOrReplaceReview = vm::recordOrReplaceReview,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onRegisterPreviousActionWithOwner = { owner, canPrev, action ->

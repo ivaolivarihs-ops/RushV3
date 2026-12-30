@@ -23,6 +23,9 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.dao.ReviewHistoryItem
 import com.rush.flashcards.data.local.entity.*
 import com.rush.flashcards.domain.*
+import com.rush.flashcards.domain.util.RushJson
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -3449,8 +3452,54 @@ class RushRepository(
         )
     }
 
+    suspend fun getSchedulingSettings(): SchedulingSettings {
+        val raw = settingsDao.getValue(KEY_SCHEDULING_SETTINGS) ?: return SchedulingSettings()
+        return runCatching {
+            sanitizeSchedulingSettings(RushJson.coerced.decodeFromString<SchedulingSettings>(raw))
+        }.getOrDefault(SchedulingSettings())
+    }
+
+    suspend fun setSchedulingSettings(settings: SchedulingSettings): SchedulingSettings {
+        val sanitized = sanitizeSchedulingSettings(settings)
+        settingsDao.set(
+            AppSettingsEntity(
+                KEY_SCHEDULING_SETTINGS,
+                RushJson.coerced.encodeToString(sanitized)
+            )
+        )
+        notifyMutated()
+        return sanitized
+    }
+
+    suspend fun getEffectiveActiveFsrsWeights(): DoubleArray {
+        val activeParameterSet = ensureDefaultFsrsParameterSet()
+        val canUseActiveSet = activeParameterSet.source == FsrsParameterSetSource.DEFAULT &&
+            activeParameterSet.parameters.size == 21 &&
+            activeParameterSet.parameters.all { it.isFinite() }
+        return if (canUseActiveSet) {
+            FsrsScheduler.resolveEffectiveWeights(activeParameterSet.parameters)
+        } else {
+            FsrsScheduler.resolveEffectiveWeights(null)
+        }
+    }
+
+    private fun sanitizeSchedulingSettings(raw: SchedulingSettings): SchedulingSettings {
+        val cleanLearning = raw.learningStepsMinutes.map { it.coerceIn(1, 1440) }.ifEmpty { listOf(1, 10) }
+        val cleanRelearning = raw.relearningStepsMinutes.map { it.coerceIn(1, 1440) }.ifEmpty { listOf(10) }
+        return raw.copy(
+            desiredRetention = raw.desiredRetention.takeIf { it.isFinite() }?.coerceIn(0.70, 0.99) ?: 0.90,
+            learningStepsMinutes = cleanLearning,
+            relearningStepsMinutes = cleanRelearning,
+            maxIntervalDays = raw.maxIntervalDays.coerceIn(1, 36500),
+            newCardsPerDay = raw.newCardsPerDay.coerceIn(0, 9999),
+            maxReviewsPerDay = raw.maxReviewsPerDay.coerceIn(0, 9999),
+            learnAheadMinutes = raw.learnAheadMinutes.coerceIn(0, 120)
+        )
+    }
+
     companion object {
         const val KEY_TRASH_RETENTION_DAYS = "trash_retention_days"
+        const val KEY_SCHEDULING_SETTINGS = "rush_scheduling_settings_v1"
     }
 
     suspend fun recordReview(
@@ -3464,6 +3513,7 @@ class RushRepository(
     ): UndoableAction.ReviewAction {
         val now = System.currentTimeMillis()
         val deck = deckDao.getById(card.deckId)
+        val parentDeck = deck?.parentDeckId?.let { deckDao.getById(it) }
         val activeParameterSet = ensureDefaultFsrsParameterSet()
         // Keep personalized parameter sets inactive/unapplied for now; only use active
         // DEFAULT weights and never record a personalized ID when default weights ran.
@@ -3476,15 +3526,15 @@ class RushRepository(
             FsrsScheduler.resolveEffectiveWeights(null)
         }
         val usedDefault = FsrsScheduler.isDefaultWeights(effectiveWeights)
-        val loggedSchedulerVersion = if (canUseActiveSet && !usedDefault) {
-            activeParameterSet.schedulerVersion
-        } else {
-            FsrsParameterSetEntity.DEFAULT_SCHEDULER_VERSION
+        val loggedSchedulerVersion = when {
+            !settings.fsrsEnabled -> FsrsScheduler.SM2_FALLBACK_SCHEDULER_VERSION
+            canUseActiveSet && !usedDefault -> activeParameterSet.schedulerVersion
+            else -> FsrsParameterSetEntity.DEFAULT_SCHEDULER_VERSION
         }
-        val loggedParameterSetId = if (canUseActiveSet && !usedDefault) {
-            activeParameterSet.parameterSetId
-        } else {
-            FsrsParameterSetEntity.DEFAULT_PARAMETER_SET_ID
+        val loggedParameterSetId = when {
+            !settings.fsrsEnabled -> FsrsScheduler.SM2_FALLBACK_PARAMETER_SET_ID
+            canUseActiveSet && !usedDefault -> activeParameterSet.parameterSetId
+            else -> FsrsParameterSetEntity.DEFAULT_PARAMETER_SET_ID
         }
         val outcome = FsrsScheduler.schedule(card, rating, settings, now, weights = effectiveWeights)
         val historyEntry = ReviewHistoryEntity(
@@ -3520,7 +3570,9 @@ class RushRepository(
             updatedCardState = outcome.updatedCard,
             previousDeckLastStudied = deck?.lastStudiedAt,
             newDeckLastStudied = now,
-            historyEntry = historyEntry
+            historyEntry = historyEntry,
+            parentDeckId = parentDeck?.id,
+            previousParentDeckLastStudied = parentDeck?.lastStudiedAt
         )
     }
 

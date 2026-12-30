@@ -102,6 +102,7 @@ fun ReviewerScreen(
     onSelectTimerDuration: (StudyTimerKind, Int) -> Unit = { _, _ -> },
     onResetTimerDuration: (StudyTimerKind) -> Unit = {},
     onRecordReview: (CardEntity, ReviewRating, String) -> Unit,
+    schedulingSettingsKey: Any? = null,
     onRecordOrReplaceReview: (suspend (CardEntity, ReviewRating, String, String?) -> UndoableAction.ReviewAction)? = null,
     onRecordCramPractice: (CardEntity) -> Unit = {},
     cramSessionState: ActiveMcqCramUiState? = null,
@@ -437,7 +438,18 @@ fun ReviewerScreen(
     val selectedChoiceLabel = currentPromptState.selectedChoiceLabel
     val recordedRating = currentPromptState.recordedRating
     val baseCardSnapshot = currentPromptState.originalCardSnapshot ?: card
-    val previews = remember(baseCardSnapshot.id, baseCardSnapshot.reviewCount, baseCardSnapshot.intervalDays, baseCardSnapshot.status) {
+    val previews = remember(
+        baseCardSnapshot.id,
+        baseCardSnapshot.reviewCount,
+        baseCardSnapshot.intervalDays,
+        baseCardSnapshot.status,
+        baseCardSnapshot.difficulty,
+        baseCardSnapshot.stability,
+        baseCardSnapshot.lastReviewedAt,
+        baseCardSnapshot.learningStepIndex,
+        schedulingSettingsKey,
+        reviewResumeTick
+    ) {
         previewProvider(baseCardSnapshot)
     }
     val cardImgs = imagesByCard[card.id].orEmpty()
@@ -857,6 +869,9 @@ fun ReviewerScreen(
                 if (DeckOrganizer.isMinuteBasedLearningCard(predictedCard) && predictedCard.dueAt != null) {
                     sessionDayLockedDueByCard.remove(predictedCard.id)
                     pendingMinuteCards[predictedCard.id] = predictedCard
+                    // Keep any queued sibling cloze prompts synchronized with predicted state so
+                    // advancing immediately cannot rate cloze 2 against cloze 1's stale snapshot.
+                    refreshOrPruneUnreviewedCard(predictedCard, true)
                 } else if (predictedCard.dueAt != null && predictedCard.dueAt > nowOnSubmit) {
                     pendingMinuteCards.remove(predictedCard.id)
                     sessionDayLockedDueByCard[predictedCard.id] = predictedCard.dueAt

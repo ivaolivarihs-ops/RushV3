@@ -64,4 +64,65 @@ class FsrsSchedulerTest {
         assertEquals(CardStatus.RELEARNING, outcome.updatedCard.status)
         assertEquals(1, outcome.updatedCard.lapses)
     }
+
+    @Test
+    fun `again during learning or relearning does not increment lapses`() {
+        val fresh = CardEntity(id = "c-learn", deckId = "d1", front = "Q", back = "A", status = CardStatus.NEW)
+        val step1 = FsrsScheduler.schedule(fresh, ReviewRating.GOOD, settings, nowMs = 0L).updatedCard
+        val learnAgain = FsrsScheduler.schedule(step1, ReviewRating.AGAIN, settings, nowMs = 60_000L).updatedCard
+        assertEquals(CardStatus.LEARNING, learnAgain.status)
+        assertEquals(0, learnAgain.lapses)
+
+        val graduated = FsrsScheduler.schedule(step1, ReviewRating.GOOD, settings, nowMs = 600_000L).updatedCard
+        val lapsed = FsrsScheduler.schedule(graduated, ReviewRating.AGAIN, settings, nowMs = graduated.dueAt!!).updatedCard
+        assertEquals(CardStatus.RELEARNING, lapsed.status)
+        assertEquals(1, lapsed.lapses)
+
+        val relearnAgain = FsrsScheduler.schedule(lapsed, ReviewRating.AGAIN, settings, nowMs = lapsed.dueAt!!).updatedCard
+        assertEquals(1, relearnAgain.lapses)
+    }
+
+    @Test
+    fun `deterministic interval fuzzing respects enableFuzz and stays repeatable`() {
+        val card = CardEntity(
+            id = "c-fuzz",
+            deckId = "d1",
+            front = "Q",
+            back = "A",
+            status = CardStatus.REVIEW,
+            difficulty = 4.0,
+            stability = 15.0,
+            intervalDays = 15.0,
+            reviewCount = 4,
+            lastReviewedAt = 0L
+        )
+        val fuzzSettings = settings.copy(enableFuzz = true)
+        val first = FsrsScheduler.schedule(card, ReviewRating.GOOD, fuzzSettings, nowMs = 15L * 86_400_000L)
+        val second = FsrsScheduler.schedule(card, ReviewRating.GOOD, fuzzSettings, nowMs = 15L * 86_400_000L)
+        assertEquals(first.intervalDays, second.intervalDays, 0.0)
+        assertTrue(first.intervalDays > 15.0)
+    }
+
+    @Test
+    fun `desiredRetention 0_99 produces shorter interval than 0_95 and hard step 0 averages`() {
+        val fresh = CardEntity(id = "c-hard", deckId = "d1", front = "Q", back = "A", status = CardStatus.NEW)
+        val hardOutcome = FsrsScheduler.schedule(fresh, ReviewRating.HARD, settings, nowMs = 0L)
+        assertEquals("6m", hardOutcome.previewLabel)
+
+        val rev = CardEntity(
+            id = "c-ret",
+            deckId = "d1",
+            front = "Q",
+            back = "A",
+            status = CardStatus.REVIEW,
+            difficulty = 2.12,
+            stability = 2.31,
+            intervalDays = 2.0,
+            reviewCount = 2,
+            lastReviewedAt = 0L
+        )
+        val r95 = FsrsScheduler.schedule(rev, ReviewRating.GOOD, settings.copy(desiredRetention = 0.95), nowMs = 2L * 86_400_000L).intervalDays
+        val r99 = FsrsScheduler.schedule(rev, ReviewRating.GOOD, settings.copy(desiredRetention = 0.99), nowMs = 2L * 86_400_000L).intervalDays
+        assertTrue(r99 < r95)
+    }
 }

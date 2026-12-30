@@ -361,9 +361,19 @@ class ApkgPackageManager(
                                 val reps = sched.reps
                                 val lapses = sched.lapses
 
+                                val fsrsDataJson = if (includeProgress && card.status != CardStatus.NEW && card.stability > 0.0) {
+                                    String.format(
+                                        java.util.Locale.US,
+                                        "{"s":%.4f,"d":%.4f}",
+                                        card.stability,
+                                        card.difficulty.coerceIn(1.0, 10.0)
+                                    )
+                                } else {
+                                    ""
+                                }
                                 db.execSQL(
-                                    "INSERT INTO cards (id, nid, did, ord, mod, usn, type, queue, due, ivl, factor, reps, lapses, left, odue, odid, flags, data) VALUES (?, ?, ?, ?, ?, -1, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, '')",
-                                    arrayOf<Any>(cardRowId, nid, did, ordVal, nowSec, ankiType, ankiQueue, due, ivl, factor, reps, lapses)
+                                    "INSERT INTO cards (id, nid, did, ord, mod, usn, type, queue, due, ivl, factor, reps, lapses, left, odue, odid, flags, data) VALUES (?, ?, ?, ?, ?, -1, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?)",
+                                    arrayOf<Any>(cardRowId, nid, did, ordVal, nowSec, ankiType, ankiQueue, due, ivl, factor, reps, lapses, fsrsDataJson)
                                 )
 
                                 if (includeProgress && ordOffset == 0) {

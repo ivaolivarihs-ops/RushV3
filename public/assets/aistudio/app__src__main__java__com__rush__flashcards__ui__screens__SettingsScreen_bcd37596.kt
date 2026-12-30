@@ -77,6 +77,8 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import com.rush.flashcards.domain.GuideCatalog
 import com.rush.flashcards.domain.GuideDefinition
 import com.rush.flashcards.domain.GuideTargets
+import com.rush.flashcards.domain.ReviewOrder
+import com.rush.flashcards.domain.SchedulingSettings
 import com.rush.flashcards.ui.components.RushDialog
 import com.rush.flashcards.ui.guide.guideTarget
 
@@ -105,7 +107,9 @@ fun SettingsScreen(
     onDownloadAppUpdate: () -> Unit = {},
     onInstallAppUpdate: () -> Unit = {},
     onOpenUnknownSourcesSettings: () -> Unit = {},
-    onClearAppUpdateError: () -> Unit = {}
+    onClearAppUpdateError: () -> Unit = {},
+    schedulingSettings: SchedulingSettings = SchedulingSettings(),
+    onUpdateSchedulingSettings: (SchedulingSettings) -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
     var folderLinkInput by remember(driveStatus.folderUrl) {
@@ -428,6 +432,241 @@ fun SettingsScreen(
                                     maxLines = 1,
                                     minUnscaledSp = 10f
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Expandable FSRS-6 Scheduling Settings
+        var isFsrsPanelExpanded by rememberSaveable { mutableStateOf(false) }
+        var learningStepsInput by remember(schedulingSettings.learningStepsMinutes) {
+            mutableStateOf(schedulingSettings.learningStepsMinutes.joinToString(", "))
+        }
+        var relearningStepsInput by remember(schedulingSettings.relearningStepsMinutes) {
+            mutableStateOf(schedulingSettings.relearningStepsMinutes.joinToString(", "))
+        }
+        var maxIntervalInput by remember(schedulingSettings.maxIntervalDays) {
+            mutableStateOf(schedulingSettings.maxIntervalDays.toString())
+        }
+        var newPerDayInput by remember(schedulingSettings.newCardsPerDay) {
+            mutableStateOf(schedulingSettings.newCardsPerDay.toString())
+        }
+        var reviewsPerDayInput by remember(schedulingSettings.maxReviewsPerDay) {
+            mutableStateOf(schedulingSettings.maxReviewsPerDay.toString())
+        }
+        var learnAheadInput by remember(schedulingSettings.learnAheadMinutes) {
+            mutableStateOf(schedulingSettings.learnAheadMinutes.toString())
+        }
+
+        RushModernCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { isFsrsPanelExpanded = !isFsrsPanelExpanded }
+                ) {
+                    Icon(
+                        Icons.Rounded.Settings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                        Text(
+                            "FSRS-6 Scheduling",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            if (schedulingSettings.fsrsEnabled) {
+                                "Retention ${(schedulingSettings.desiredRetention * 100).roundToInt()}% • ${if (schedulingSettings.enableFuzz) "Fuzz on" else "Fuzz off"}"
+                            } else {
+                                "Simplified fallback scheduler"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = { isFsrsPanelExpanded = !isFsrsPanelExpanded }) {
+                        Text(if (isFsrsPanelExpanded) "Hide" else "Configure")
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = isFsrsPanelExpanded,
+                    enter = expandVertically(tween(180)) + fadeIn(tween(160)),
+                    exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Enable FSRS-6", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Use the 21-parameter FSRS-6 algorithm for Recall", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = schedulingSettings.fsrsEnabled,
+                                onCheckedChange = { onUpdateSchedulingSettings(schedulingSettings.copy(fsrsEnabled = it)) }
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Desired Retention", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${(schedulingSettings.desiredRetention * 100).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Slider(
+                                value = schedulingSettings.desiredRetention.toFloat().coerceIn(0.70f, 0.99f),
+                                onValueChange = { raw ->
+                                    val snapped = (raw * 100f).roundToInt() / 100.0
+                                    onUpdateSchedulingSettings(schedulingSettings.copy(desiredRetention = snapped.coerceIn(0.70, 0.99)))
+                                },
+                                valueRange = 0.70f..0.99f,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Interval Fuzzing", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Deterministic spread for intervals >= 2.5 days", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = schedulingSettings.enableFuzz,
+                                onCheckedChange = { onUpdateSchedulingSettings(schedulingSettings.copy(enableFuzz = it)) }
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Review Order", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                ReviewOrder.entries.forEach { order ->
+                                    val selected = schedulingSettings.reviewOrder == order
+                                    val label = when (order) {
+                                        ReviewOrder.DUE_FIRST -> "Due First"
+                                        ReviewOrder.NEW_FIRST -> "New First"
+                                        ReviewOrder.MIXED -> "Mixed"
+                                    }
+                                    Surface(
+                                        onClick = { onUpdateSchedulingSettings(schedulingSettings.copy(reviewOrder = order)) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                        border = BorderStroke(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        modifier = Modifier.weight(1f).heightIn(min = 36.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+                                            RushSafeScaledText(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = learningStepsInput,
+                            onValueChange = { learningStepsInput = it },
+                            label = { Text("Learning steps (minutes, comma-separated)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = relearningStepsInput,
+                            onValueChange = { relearningStepsInput = it },
+                            label = { Text("Relearning steps (minutes, comma-separated)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = newPerDayInput,
+                                onValueChange = { newPerDayInput = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("New / day") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = reviewsPerDayInput,
+                                onValueChange = { reviewsPerDayInput = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Reviews / day") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = maxIntervalInput,
+                                onValueChange = { maxIntervalInput = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Max interval (d)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = learnAheadInput,
+                                onValueChange = { learnAheadInput = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Learn ahead (m)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { onUpdateSchedulingSettings(SchedulingSettings()) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Reset Defaults")
+                            }
+                            Button(
+                                onClick = {
+                                    val parsedLearning = learningStepsInput.split(",")
+                                        .mapNotNull { it.trim().toIntOrNull() }
+                                        .filter { it > 0 }
+                                        .ifEmpty { listOf(1, 10) }
+                                    val parsedRelearning = relearningStepsInput.split(",")
+                                        .mapNotNull { it.trim().toIntOrNull() }
+                                        .filter { it > 0 }
+                                        .ifEmpty { listOf(10) }
+                                    onUpdateSchedulingSettings(
+                                        schedulingSettings.copy(
+                                            learningStepsMinutes = parsedLearning,
+                                            relearningStepsMinutes = parsedRelearning,
+                                            maxIntervalDays = (maxIntervalInput.toIntOrNull() ?: 36500).coerceIn(1, 36500),
+                                            newCardsPerDay = (newPerDayInput.toIntOrNull() ?: 20).coerceIn(0, 9999),
+                                            maxReviewsPerDay = (reviewsPerDayInput.toIntOrNull() ?: 200).coerceIn(0, 9999),
+                                            learnAheadMinutes = (learnAheadInput.toIntOrNull() ?: 20).coerceIn(0, 120)
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Save Steps & Limits")
                             }
                         }
                     }

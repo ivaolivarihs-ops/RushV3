@@ -1,3 +1,4 @@
+import { computeCardRetrievability } from './analyticsEngine';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CardEntity } from '../types/rush';
@@ -11,6 +12,8 @@ import {
 import {
   DEFAULT_RECALL_SCHEDULING_SETTINGS,
   formatSchedulingInterval,
+  applyFuzz,
+  forgettingCurve,
   previewRecallCardRatings,
   scheduleRecallCard,
 } from './recallScheduler';
@@ -53,7 +56,7 @@ function createCard(overrides: Partial<CardEntity> = {}): CardEntity {
 test('FSRS-6 learning steps schedule 1m, 2m, 5m, and 10m as minute-based cards available without waiting', () => {
   const fresh = createCard({ id: 'c1', status: 'NEW' });
 
-  // Default steps [1, 10]: AGAIN -> 1m, HARD -> 2m, GOOD -> 10m, EASY -> day/week REVIEW
+  // Default steps [1, 10]: AGAIN -> 1m, HARD -> 6m (avg of steps 0 & 1), GOOD -> 10m, EASY -> day/week REVIEW
   const again = scheduleRecallCard(fresh, 'AGAIN', BASE_TIME);
   assert.equal(again.isMinuteStep, true);
   assert.equal(again.updatedCard.status, 'LEARNING');
@@ -64,7 +67,7 @@ test('FSRS-6 learning steps schedule 1m, 2m, 5m, and 10m as minute-based cards a
   const hard = scheduleRecallCard(fresh, 'HARD', BASE_TIME);
   assert.equal(hard.isMinuteStep, true);
   assert.equal(hard.updatedCard.status, 'LEARNING');
-  assert.equal(hard.previewLabel, '2m');
+  assert.equal(hard.previewLabel, '6m');
   assert.equal(isMinuteBasedLearningCard(hard.updatedCard), true);
 
   const good = scheduleRecallCard(fresh, 'GOOD', BASE_TIME);
@@ -188,4 +191,111 @@ test('multi-card continuous Recall orders minute cards chronologically, prevents
   // Duplicate guard skips cards already sitting unreviewed in the active queue
   assert.deepEqual(collectContinuousMinuteCards([r1, r2, r3], new Set(['card-2'])).map((c) => c.id), ['card-1']);
   assert.equal(nextDueTimestamp([r1, r2, r3], tCheck), r3.dueAt);
+});
+
+
+test('AGAIN during LEARNING or RELEARNING does not increment lapses; only REVIEW -> AGAIN does', () => {
+  const fresh = createCard({ id: 'lapse-test', status: 'NEW' });
+  const step1 = scheduleRecallCard(fresh, 'GOOD', BASE_TIME).updatedCard;
+  assert.equal(step1.status, 'LEARNING');
+  assert.equal(step1.lapses, 0);
+
+  const learnAgain = scheduleRecallCard(step1, 'AGAIN', BASE_TIME + 60_000).updatedCard;
+  assert.equal(learnAgain.status, 'LEARNING');
+  assert.equal(learnAgain.lapses, 0);
+
+  const graduated = scheduleRecallCard(step1, 'GOOD', BASE_TIME + 10 * 60_000).updatedCard;
+  assert.equal(graduated.status, 'REVIEW');
+  assert.equal(graduated.lapses, 0);
+
+  const lapsed = scheduleRecallCard(graduated, 'AGAIN', graduated.dueAt!).updatedCard;
+  assert.equal(lapsed.status, 'RELEARNING');
+  assert.equal(lapsed.lapses, 1);
+
+  const relearnAgain = scheduleRecallCard(lapsed, 'AGAIN', lapsed.dueAt!).updatedCard;
+  assert.equal(relearnAgain.status, 'RELEARNING');
+  assert.equal(relearnAgain.lapses, 1);
+});
+
+test('deterministic applyFuzz respects enableFuzz and review growth floor', () => {
+  assert.equal(applyFuzz(10, 0.5, false, true, 5), 10);
+  assert.equal(applyFuzz(2.0, 0.5, true, true, 1), 2.0);
+  const fuzzedA = applyFuzz(20, 0.0, true, true, 19);
+  const fuzzedB = applyFuzz(20, 0.0, true, true, 19);
+  assert.equal(fuzzedA, fuzzedB);
+  assert.ok(fuzzedA >= 20, `expected >= 20, got ${fuzzedA}`);
+
+  const card = createCard({
+    id: 'fuzz-card-1',
+    status: 'REVIEW',
+    difficulty: 4.0,
+    stability: 15.0,
+    intervalDays: 15.0,
+    reviewCount: 4,
+    lastReviewedAt: BASE_TIME,
+  });
+  const first = scheduleRecallCard(card, 'GOOD', BASE_TIME + 15 * 86_400_000, {
+    ...DEFAULT_RECALL_SCHEDULING_SETTINGS,
+    enableFuzz: true,
+  });
+  const second = scheduleRecallCard(card, 'GOOD', BASE_TIME + 15 * 86_400_000, {
+    ...DEFAULT_RECALL_SCHEDULING_SETTINGS,
+    enableFuzz: true,
+  });
+  assert.equal(first.intervalDays, second.intervalDays);
+  assert.ok(first.intervalDays > 15);
+});
+
+test('analytics retrievability matches FSRS-6 power forgettingCurve instead of FSRS-4.5', () => {
+  const card = createCard({
+    id: 'ret-card',
+    status: 'REVIEW',
+    difficulty: 5.0,
+    stability: 10.0,
+    intervalDays: 10.0,
+    reviewCount: 3,
+    lastReviewedAt: BASE_TIME,
+  });
+  const at1S = computeCardRetrievability(card, BASE_TIME + 10 * 86_400_000)!;
+  const at3S = computeCardRetrievability(card, BASE_TIME + 30 * 86_400_000)!;
+  assert.ok(Math.abs(at1S - 0.9) < 0.001, `at 1*S expected ~0.90, got ${at1S}`);
+  assert.ok(Math.abs(at3S - forgettingCurve(30, 10)) < 1e-12);
+  assert.ok(Math.abs(at3S - 0.8094) < 0.002, `at 3*S expected FSRS-6 ~0.8094, got ${at3S}`);
+});
+
+test('desiredRetention widens to [0.70, 0.99] and HARD step 0 averages first two steps', () => {
+  const fresh = createCard({ id: 'hard-step-card', status: 'NEW' });
+  const hard = scheduleRecallCard(fresh, 'HARD', BASE_TIME);
+  assert.equal(hard.previewLabel, '6m');
+
+  const rev = createCard({
+    id: 'ret-range-card',
+    status: 'REVIEW',
+    difficulty: 2.12,
+    stability: 2.31,
+    intervalDays: 2.0,
+    reviewCount: 2,
+    lastReviewedAt: BASE_TIME,
+  });
+  const r95 = scheduleRecallCard(rev, 'GOOD', BASE_TIME + 2 * 86_400_000, {
+    ...DEFAULT_RECALL_SCHEDULING_SETTINGS,
+    desiredRetention: 0.95,
+  }).intervalDays;
+  const r99 = scheduleRecallCard(rev, 'GOOD', BASE_TIME + 2 * 86_400_000, {
+    ...DEFAULT_RECALL_SCHEDULING_SETTINGS,
+    desiredRetention: 0.99,
+  }).intervalDays;
+  assert.ok(r99 < r95, `expected r99 (${r99}) < r95 (${r95})`);
+
+  const importedNoLast = createCard({
+    id: 'imported-rev',
+    status: 'REVIEW',
+    difficulty: 5.0,
+    stability: 10.0,
+    intervalDays: 10.0,
+    reviewCount: 3,
+    lastReviewedAt: null,
+  });
+  const grown = scheduleRecallCard(importedNoLast, 'GOOD', BASE_TIME);
+  assert.ok(grown.updatedCard.stability > 10.0, `expected stability > 10, got ${grown.updatedCard.stability}`);
 });

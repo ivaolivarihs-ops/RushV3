@@ -452,6 +452,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _schedulingSettings = MutableStateFlow(SchedulingSettings())
     val schedulingSettings: StateFlow<SchedulingSettings> = _schedulingSettings.asStateFlow()
+    private val _activeFsrsWeights = MutableStateFlow(FsrsScheduler.defaultWeights().toDoubleArray())
 
     private val _canUndo = MutableStateFlow(false)
     val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
@@ -553,6 +554,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                _schedulingSettings.value = repo.getSchedulingSettings()
+                _activeFsrsWeights.value = repo.getEffectiveActiveFsrsWeights()
+            }
             runCatching { repo.syncDetectedCategoriesToDatabase() }
             runCatching {
                 val retention = repo.getTrashRetentionDays()
@@ -1001,13 +1006,29 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     ): DeckOrganizer.RecallSessionSeed {
         return withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
+            val settings = _schedulingSettings.value
             val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
             val allCards = cardsBySub.values.flatten()
             val immediateQueue = DeckOrganizer.buildCombinedMainDeckQueue(
                 cardsBySub,
                 nowMs = now,
-                cardFilter = cardFilter
+                cardFilter = cardFilter,
+                settings = settings
             )
+            val pendingMinuteCards = if (settings.learnAheadMinutes == 0) {
+                DeckOrganizer.collectPendingMinuteCards(
+                    cards = allCards,
+                    nowMs = now,
+                    cardFilter = cardFilter
+                )
+            } else {
+                val cutoffMs = now + settings.learnAheadMinutes * 60_000L
+                DeckOrganizer.collectPendingMinuteCards(
+                    cards = allCards,
+                    nowMs = now,
+                    cardFilter = cardFilter
+                ).filter { (it.dueAt ?: Long.MAX_VALUE) > cutoffMs }
+            }
             val nextDayDueAtMs = DeckOrganizer.nextDueTimestamp(
                 cards = allCards,
                 nowMs = now,
@@ -1015,7 +1036,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             )
             DeckOrganizer.RecallSessionSeed(
                 immediateQueue = immediateQueue,
-                pendingMinuteCards = emptyList(),
+                pendingMinuteCards = pendingMinuteCards,
                 nextDayDueAtMs = nextDayDueAtMs
             )
         }
@@ -1683,7 +1704,11 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun previewIntervals(card: CardEntity): Map<ReviewRating, SchedulingOutcome> {
-        return FsrsScheduler.previewAll(card, _schedulingSettings.value)
+        return FsrsScheduler.previewAll(
+            card = card,
+            settings = _schedulingSettings.value,
+            weights = _activeFsrsWeights.value
+        )
     }
 
     fun restoreDeck(deckId: String) {
@@ -3078,7 +3103,27 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             repo.setSetting(GuideCatalog.COMPLETED_GUIDES_SETTING_KEY, "")
         }
     }
-    fun updateSchedulingSettings(updated: SchedulingSettings) { _schedulingSettings.value = updated }
+    fun updateSchedulingSettings(updated: SchedulingSettings) {
+        val cleanLearning = updated.learningStepsMinutes.map { it.coerceIn(1, 1440) }.ifEmpty { listOf(1, 10) }
+        val cleanRelearning = updated.relearningStepsMinutes.map { it.coerceIn(1, 1440) }.ifEmpty { listOf(10) }
+        val sanitized = updated.copy(
+            desiredRetention = updated.desiredRetention.takeIf { it.isFinite() }?.coerceIn(0.70, 0.99) ?: 0.90,
+            learningStepsMinutes = cleanLearning,
+            relearningStepsMinutes = cleanRelearning,
+            maxIntervalDays = updated.maxIntervalDays.coerceIn(1, 36500),
+            newCardsPerDay = updated.newCardsPerDay.coerceIn(0, 9999),
+            maxReviewsPerDay = updated.maxReviewsPerDay.coerceIn(0, 9999),
+            learnAheadMinutes = updated.learnAheadMinutes.coerceIn(0, 120)
+        )
+        _schedulingSettings.value = sanitized
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val saved = repo.setSchedulingSettings(sanitized)
+                _schedulingSettings.value = saved
+                _activeFsrsWeights.value = repo.getEffectiveActiveFsrsWeights()
+            }
+        }
+    }
     fun buildQueue(cards: List<CardEntity>): List<CardEntity> = DeckOrganizer.buildStudyQueue(cards)
     fun nextDueTimestamp(cards: List<CardEntity>): Long? = DeckOrganizer.nextDueTimestamp(cards)
 
