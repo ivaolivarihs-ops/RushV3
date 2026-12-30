@@ -364,7 +364,7 @@ class ApkgPackageManager(
                                 val fsrsDataJson = if (includeProgress && card.status != CardStatus.NEW && card.stability > 0.0) {
                                     String.format(
                                         java.util.Locale.US,
-                                        "{"s":%.4f,"d":%.4f}",
+                                        "{\"s\":%.4f,\"d\":%.4f}",
                                         card.stability,
                                         card.difficulty.coerceIn(1.0, 10.0)
                                     )
