@@ -1369,10 +1369,16 @@ class GoogleDriveBackupCoordinator(
                     val notesSuffix = if (summary.notesRestored > 0) ", ${summary.notesRestored} note(s)" else ""
                     "Restored ${summary.decksAdded} deck(s), ${summary.cardsAdded} card(s), ${summary.historyEntriesRestored} review(s)$notesSuffix"
                 }.onSuccess { msg ->
+                    val now = System.currentTimeMillis()
                     val sigs = loadSyncedSignatures().toMutableSet()
                     sigs.removeAll { it.startsWith("${conflict.driveFile.id}:") }
                     sigs.add(fileSignature(conflict.driveFile))
                     saveSyncedSignatures(sigs)
+                    repo.setSetting(KEY_LAST_SYNCED_AT, now.toString())
+                    repo.setSetting(KEY_PENDING_CHANGES, "false")
+                    if (conflict.driveFile.folderRole == DriveFolderRole.SYNC || isAutoSyncFilename(conflict.driveFile.name)) {
+                        repo.setSetting(KEY_SYNC_FILE_ID, conflict.driveFile.id)
+                    }
                     lastDownloadedRestoreFile?.delete()
                     lastDownloadedMetaFile?.delete()
                     lastDownloadedRestoreFile = null
@@ -1391,11 +1397,16 @@ class GoogleDriveBackupCoordinator(
                         cur.copy(
                             isRestoring = false,
                             hasPendingChanges = false,
+                            lastSyncedAt = now,
                             hasRemotePendingChanges = remainingInfo != null,
                             pendingRemoteChanges = remainingInfo,
                             lastSyncError = null,
                             syncState = SyncState.SYNCED,
-                            statusText = if (remainingInfo != null) "Changes available on Google Drive" else computeStatusText(cur.isConnected, cur.isOnline, false, false, null, cur.lastSyncedAt)
+                            statusText = if (remainingInfo != null) {
+                                "Changes available on Google Drive"
+                            } else {
+                                computeStatusText(cur.isConnected, cur.isOnline, false, false, null, now)
+                            }
                         )
                     }
                 }.onFailure { e ->

@@ -109,7 +109,7 @@ interface CardDao {
     @Query("SELECT * FROM cards WHERE deletedAt IS NULL ORDER BY createdAt DESC LIMIT :limit")
     fun observeRecentlyAdded(limit: Int = 200): Flow<List<CardEntity>>
 
-    @Query("UPDATE cards SET deckId = :newDeckId, updatedAt = :updatedAt WHERE id IN (:cardIds)")
+    @Query("UPDATE cards SET deckId = :newDeckId, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE id IN (:cardIds)")
     suspend fun moveCardsToDeck(cardIds: List<String>, newDeckId: String, updatedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE cards SET deletedAt = :deletedAt WHERE id IN (:cardIds)")
@@ -124,19 +124,19 @@ interface CardDao {
                COALESCE(SUM(CASE WHEN status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCount,
                COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' OR (cramDifficulty = 'NONE' AND (status = 'RELEARNING' OR status = 'LEARNING')) THEN 1 ELSE 0 END), 0) AS difficultCount,
                COALESCE(SUM(CASE WHEN status = 'NEW' THEN 1 ELSE 0 END), 0) AS newCount,
-               COALESCE(SUM(CASE WHEN status != 'NEW' AND (dueAt IS NULL OR dueAt <= (CAST(strftime('%s','now') AS INTEGER) * 1000)) THEN 1 ELSE 0 END), 0) AS dueCount,
+               COALESCE(SUM(CASE WHEN status != 'NEW' AND dueAt IS NOT NULL AND dueAt <= (CAST(strftime('%s','now') AS INTEGER) * 1000) THEN 1 ELSE 0 END), 0) AS dueCount,
                COALESCE(SUM(CASE WHEN cramDifficulty = 'EASY' THEN 1 ELSE 0 END), 0) AS cramEasyCount,
                COALESCE(SUM(CASE WHEN cramDifficulty = 'MODERATE' THEN 1 ELSE 0 END), 0) AS cramModerateCount,
                COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS cramDifficultCount,
                COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' THEN 1 ELSE 0 END), 0) AS flashcardCount,
                COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND status = 'NEW' THEN 1 ELSE 0 END), 0) AS flashcardNewCount,
-               COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND status != 'NEW' AND (dueAt IS NULL OR dueAt <= (CAST(strftime('%s','now') AS INTEGER) * 1000)) THEN 1 ELSE 0 END), 0) AS flashcardDueCount,
+               COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND status != 'NEW' AND dueAt IS NOT NULL AND dueAt <= (CAST(strftime('%s','now') AS INTEGER) * 1000) THEN 1 ELSE 0 END), 0) AS flashcardDueCount,
                COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND cramDifficulty = 'EASY' THEN 1 ELSE 0 END), 0) AS flashcardCramEasyCount,
                COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND cramDifficulty = 'MODERATE' THEN 1 ELSE 0 END), 0) AS flashcardCramModerateCount,
                COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND cramDifficulty = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS flashcardCramDifficultCount,
                COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' THEN 1 ELSE 0 END), 0) AS mcqCount,
                COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND status = 'NEW' THEN 1 ELSE 0 END), 0) AS mcqNewCount,
-               COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND status != 'NEW' AND (dueAt IS NULL OR dueAt <= (CAST(strftime('%s','now') AS INTEGER) * 1000)) THEN 1 ELSE 0 END), 0) AS mcqDueCount,
+               COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND status != 'NEW' AND dueAt IS NOT NULL AND dueAt <= (CAST(strftime('%s','now') AS INTEGER) * 1000) THEN 1 ELSE 0 END), 0) AS mcqDueCount,
                COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND cramDifficulty = 'EASY' THEN 1 ELSE 0 END), 0) AS mcqCramEasyCount,
                COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND cramDifficulty = 'MODERATE' THEN 1 ELSE 0 END), 0) AS mcqCramModerateCount,
                COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND cramDifficulty = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS mcqCramDifficultCount,
@@ -158,19 +158,19 @@ interface CardDao {
                COALESCE(SUM(CASE WHEN status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCount,
                COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' OR (cramDifficulty = 'NONE' AND (status = 'RELEARNING' OR status = 'LEARNING')) THEN 1 ELSE 0 END), 0) AS difficultCount,
                COALESCE(SUM(CASE WHEN status = 'NEW' THEN 1 ELSE 0 END), 0) AS newCount,
-               COALESCE(SUM(CASE WHEN status != 'NEW' AND (dueAt IS NULL OR dueAt <= :nowMs) THEN 1 ELSE 0 END), 0) AS dueCount,
+               COALESCE(SUM(CASE WHEN status != 'NEW' AND dueAt IS NOT NULL AND dueAt <= :nowMs THEN 1 ELSE 0 END), 0) AS dueCount,
                COALESCE(SUM(CASE WHEN cramDifficulty = 'EASY' THEN 1 ELSE 0 END), 0) AS cramEasyCount,
                COALESCE(SUM(CASE WHEN cramDifficulty = 'MODERATE' THEN 1 ELSE 0 END), 0) AS cramModerateCount,
                COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS cramDifficultCount,
                COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' THEN 1 ELSE 0 END), 0) AS flashcardCount,
                COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND status = 'NEW' THEN 1 ELSE 0 END), 0) AS flashcardNewCount,
-               COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND status != 'NEW' AND (dueAt IS NULL OR dueAt <= :nowMs) THEN 1 ELSE 0 END), 0) AS flashcardDueCount,
+               COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND status != 'NEW' AND dueAt IS NOT NULL AND dueAt <= :nowMs THEN 1 ELSE 0 END), 0) AS flashcardDueCount,
                COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND cramDifficulty = 'EASY' THEN 1 ELSE 0 END), 0) AS flashcardCramEasyCount,
                COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND cramDifficulty = 'MODERATE' THEN 1 ELSE 0 END), 0) AS flashcardCramModerateCount,
                COALESCE(SUM(CASE WHEN cardType != 'MULTIPLE_CHOICE' AND cramDifficulty = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS flashcardCramDifficultCount,
                COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' THEN 1 ELSE 0 END), 0) AS mcqCount,
                COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND status = 'NEW' THEN 1 ELSE 0 END), 0) AS mcqNewCount,
-               COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND status != 'NEW' AND (dueAt IS NULL OR dueAt <= :nowMs) THEN 1 ELSE 0 END), 0) AS mcqDueCount,
+               COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND status != 'NEW' AND dueAt IS NOT NULL AND dueAt <= :nowMs THEN 1 ELSE 0 END), 0) AS mcqDueCount,
                COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND cramDifficulty = 'EASY' THEN 1 ELSE 0 END), 0) AS mcqCramEasyCount,
                COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND cramDifficulty = 'MODERATE' THEN 1 ELSE 0 END), 0) AS mcqCramModerateCount,
                COALESCE(SUM(CASE WHEN cardType = 'MULTIPLE_CHOICE' AND cramDifficulty = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS mcqCramDifficultCount,
@@ -294,22 +294,22 @@ interface CardDao {
     @Update
     suspend fun updateAll(cards: List<CardEntity>)
 
-    @Query("UPDATE cards SET isFavorite = :isFavorite, updatedAt = :updatedAt WHERE id = :id")
+    @Query("UPDATE cards SET isFavorite = :isFavorite, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE id = :id")
     suspend fun setFavorite(id: String, isFavorite: Boolean, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE cards SET cramDifficulty = :cramDifficulty, updatedAt = :updatedAt WHERE id = :id")
+    @Query("UPDATE cards SET cramDifficulty = :cramDifficulty, lastCramStudiedAt = MAX(COALESCE(lastCramStudiedAt, 0), :updatedAt), updatedAt = :updatedAt WHERE id = :id")
     suspend fun setCramDifficulty(id: String, cramDifficulty: CramDifficulty, updatedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE cards SET cramReviewCount = cramReviewCount + 1, lastCramStudiedAt = :studiedAt, updatedAt = :studiedAt WHERE id = :id")
     suspend fun recordCramPractice(id: String, studiedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE cards SET deckId = :newDeckId, updatedAt = :updatedAt WHERE id = :id")
+    @Query("UPDATE cards SET deckId = :newDeckId, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE id = :id")
     suspend fun moveToDeck(id: String, newDeckId: String, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE cards SET categoryId = :categoryId, updatedAt = :updatedAt WHERE id = :id")
+    @Query("UPDATE cards SET categoryId = :categoryId, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE id = :id")
     suspend fun setCategory(id: String, categoryId: String?, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE cards SET categoryId = NULL, updatedAt = :updatedAt WHERE categoryId = :categoryId")
+    @Query("UPDATE cards SET categoryId = NULL, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE categoryId = :categoryId")
     suspend fun clearCategoryFromCards(categoryId: String, updatedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE cards SET deletedAt = :deletedAt WHERE id = :id")
@@ -339,7 +339,7 @@ interface CardDao {
     @Query("UPDATE cards SET deletedAt = NULL WHERE id IN (:cardIds) AND deletedAt IS NOT NULL")
     suspend fun restoreCardsByIds(cardIds: List<String>): Int
 
-    @Query("UPDATE cards SET deckId = :newDeckId, deletedAt = NULL, updatedAt = :updatedAt WHERE id = :cardId AND deletedAt IS NOT NULL")
+    @Query("UPDATE cards SET deckId = :newDeckId, deletedAt = NULL, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE id = :cardId AND deletedAt IS NOT NULL")
     suspend fun setDeckAndRestore(cardId: String, newDeckId: String, updatedAt: Long = System.currentTimeMillis()): Int
 
     @Query("DELETE FROM cards WHERE deckId IN (:deckIds) AND deletedAt IS NOT NULL")
@@ -354,6 +354,9 @@ interface CardDao {
     @Query("SELECT id FROM cards")
     suspend fun getAllIdsOnce(): List<String>
 
-    @Query("UPDATE cards SET categoryId = NULL, updatedAt = :updatedAt WHERE categoryId IN (:categoryIds)")
+    @Query("UPDATE cards SET categoryId = NULL, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE categoryId IN (:categoryIds)")
     suspend fun clearCategoryFromCardsBatch(categoryIds: List<String>, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE cards SET updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE id = :id")
+    suspend fun touchContentUpdatedAt(id: String, updatedAt: Long = System.currentTimeMillis())
 }

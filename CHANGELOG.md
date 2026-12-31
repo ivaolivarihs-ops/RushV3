@@ -13,6 +13,27 @@ Use the following structure when recording future updates:
 
 ---
 
+## [2026-12-31] — Comprehensive 20-Finding Critical Bug Fix, Data Integrity & Cross-Platform Stabilization
+- **Summary:**
+  1. **Android Packaging, Pre-Migration Backup & Sync Hardening (#1, #2, #3, #5, #6, #9, #10, #14, #20):**
+     - Deleted duplicate Glossy Black launcher XMLs (`_9399d11b.xml`, `_5aa4fbb6.xml`), all 28 orphaned raster PNG icons, and stray third-party `README_15f5a838.md`; mapped `RushDatabaseMigrationTest.kt` in `PATH-MAP`.
+     - Wired verified pre-migration SQLite safety backups (`ensurePreMigrationBackupIfNeeded` + `readExistingSchemaVersion`) directly inside `RushDatabase.getInstance` before `Room.databaseBuilder` opens an older schema.
+     - Enforced `undoRedoMutex -> cramWriteMutex` lock ordering and sequence-guarded `mergePersistedCramSession` in `RushViewModel`; stamped `contentUpdatedAt`/`lastCramStudiedAt` across metadata/image/cram mutations; preserved `contentUpdatedAt`/`fsrsStateUpdatedAt` and stable `CardImageEntity` IDs in `importRushArchive`; persisted Drive sync checkpoint keys in `GoogleDriveBackupCoordinator.confirmRestoreConflict`.
+  2. **Monotonic Undo/Redo & Cross-Platform Sync Parity (#2, #7, #8):**
+     - Stripped `fsrsStateUpdatedAt` (`0`) when `includeProgress = false` on both Android and Web.
+     - Made Web `applyReversibleReviewRollback` always tombstone `ReviewHistoryEntity` rows (regardless of `synced`), decoupled Cram (`lastCramStudiedAt`) vs Recall (`fsrsStateUpdatedAt`) timestamps on both platforms, and made Redo keep tombstoned review rows deleted while minting fresh active review UUIDs so cross-device tombstone-wins sync converges cleanly.
+  3. **Due Counts, Archived Deck Isolation & Web Reviewer/Import Fixes (#4, #11, #12, #13, #15, #16, #17, #18, #19):**
+     - Fixed due-count SQL (`CardDao`) and Web `DeckDetailView` to exclude non-NEW `dueAt == null` cards; excluded archived decks/subdecks from rollups, analytics, study scopes, and global search on both platforms (while preserving `{ includeArchived: true }` for cycle detection, export selection, and deletion).
+     - Fixed selective Web `.rush` export orphan `cramQuestionStates` (`&&`), `KEEP_BOTH` Cram UUID collision remapping, durable `persistCollectionDurably` + transactional attachment overwrite snapshot/rollback (`persistImportAttachmentsTransactionally`), Recall Redo minute-learning re-queue (`applyCardRedoToQueue`), Cram `sessionPassId` isolation on "Study Again", and unique `choiceId` tracking in `reconcileChoicesAndEvidence`.
+- **Affected Files:**
+  - Web: `src/utils/storage.ts`, `src/utils/mcqAdaptive.ts`, `src/utils/rushfileEngine.ts`, `src/utils/deckOrganizer.ts`, `src/components/DeckDetailView.tsx`, `src/components/ExportImportViews.tsx`, `src/components/SecondaryViews.tsx`, `src/components/ReviewerView.tsx`, `src/App.tsx`, `src/utils/mcqAdaptive.test.ts`, `src/utils/stabilization20Fixes.test.ts` (NEW)
+  - Android: `RushDatabase.kt`, `CardDao.kt`, `DeckDao.kt`, `ApkjBackupManager.kt`, `GoogleDriveBackupCoordinator.kt`, `RushRepository.kt`, `UndoRedoManager.kt`, `AnalyticsEngine.kt`, `DeckOrganizer.kt`, `RushViewModel.kt`, `PATH-MAP`, `ApkjBackupManagerTest.kt`, `UndoRedoManagerTest.kt`, `AnalyticsEngineTest.kt`, `DeckOrganizerTest.kt`, `RushDatabaseMigrationTest.kt`
+  - Docs: `CHANGELOG.md`, `public/assets/aistudio/CHANGELOG_6cd580f7.md`, `public/assets/aistudio/ARCHITECTURE_901b00d5.md`, `public/assets/aistudio/FEATURE_STATUS_a189dc00.md`
+- **Database / Migration Impact:** None (Android Room remains **Version 18** with verified pre-migration safety backup wired; Web IndexedDB remains **v2**).
+- **Verification:** Web `node:test` suites (**123 / 123**), Vite build (`compile_applet`), TypeScript strict check (`lint_applet`), live Chromium verification, and Python static Kotlin + `PATH-MAP` audit passed. Android Gradle build (`:app:assembleDebug`) and JVM JUnit (`:app:testDebugUnitTest`) were **NOT RUN** in this container (no JDK, Gradle, or Android SDK installed).
+
+---
+
 ## [2026-12-31] — Comprehensive 23-Issue Cross-Platform Data Integrity, Room v18, Incremental IndexedDB, Analytics Performance & App Icon XML Repair
 - **Summary:**
   1. **Critical Data Protection (`P-01`, `P-02`, `P-03`, `M-01`, `M-02`, `IE-01`, `IE-02`):**

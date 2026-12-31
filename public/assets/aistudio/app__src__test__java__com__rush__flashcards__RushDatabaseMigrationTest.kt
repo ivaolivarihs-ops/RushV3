@@ -34,4 +34,25 @@ class RushDatabaseMigrationTest {
         val uniqueStarts = migrations.map { it.startVersion }.toSet()
         assertEquals("Duplicate migration startVersion detected", migrations.size, uniqueStarts.size)
     }
+
+    @Test
+    fun `CURRENT_SCHEMA_VERSION matches Database annotation and readExistingSchemaVersion decodes SQLite user_version`() {
+        val annotation = RushDatabase::class.java.getAnnotation(Database::class.java)
+        assertEquals(annotation!!.version, RushDatabase.CURRENT_SCHEMA_VERSION)
+
+        val tempFile = java.io.File.createTempFile("rush_schema_v17_", ".db")
+        try {
+            val header = ByteArray(100)
+            "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII).copyInto(header, 0)
+            // SQLite user_version is big-endian int32 at bytes 60..63
+            header[60] = 0
+            header[61] = 0
+            header[62] = 0
+            header[63] = 17
+            tempFile.writeBytes(header)
+            assertEquals(17, RushDatabase.readExistingSchemaVersion(tempFile))
+        } finally {
+            tempFile.delete()
+        }
+    }
 }

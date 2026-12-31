@@ -31,9 +31,10 @@ import {
   type RushFileInspectResult,
 } from '../utils/rushfileEngine';
 import {
-  persistImportAttachmentsWithRollback,
+  persistImportAttachmentsTransactionally,
   readAttachment,
   triggerFileDownload,
+  type ImportAttachmentTransactionResult,
 } from '../utils/storage';
 import { RushExportIconBadge } from './RushSurface';
 
@@ -301,7 +302,7 @@ export function ExportView({
   const [exportAll, setExportAll] = useState(!preselectedDeckId);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
     if (preselectedDeckId) {
-      return new Set(collectDescendantDeckIds(preselectedDeckId, activeDecks));
+      return new Set(collectDescendantDeckIds(preselectedDeckId, activeDecks, { includeArchived: true }));
     }
     return new Set(activeDecks.map((d) => d.id));
   });
@@ -334,7 +335,7 @@ export function ExportView({
   }, [activeDecks, collection.cards, collection.deckNotes, exportAll, selectedIds]);
 
   const toggleDeck = (id: string) => {
-    const familyIds = collectDescendantDeckIds(id, activeDecks);
+    const familyIds = collectDescendantDeckIds(id, activeDecks, { includeArchived: true });
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) {
@@ -711,7 +712,7 @@ export function ImportView({
   onNotify,
 }: {
   collection: RushCollection;
-  onApplyImport: (next: RushCollection, summary: ImportSummary) => void;
+  onApplyImport: (next: RushCollection, summary: ImportSummary) => void | Promise<void>;
   onNotify: (msg: string) => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -837,11 +838,13 @@ export function ImportView({
     const controller = new AbortController();
     abortRef.current = controller;
     setIsWorking(true);
+    setError(null);
     setProgress({ phase: 'IMPORTING', percent: 0, detail: 'Preparing to import archive...' });
+    let attachmentTxn: ImportAttachmentTransactionResult | null = null;
     try {
       const attachmentList = Array.from(active.attachments.values());
       const attachmentWeight = attachmentList.length > 0 ? 30 : 0;
-      const mergeWeight = 100 - attachmentWeight;
+      const mergeWeight = 100 - attachmentWeight - 5;
 
       // IE-02: Validate and compute the merged collection in memory BEFORE writing binary attachments.
       const { nextCollection, summary: importSummary } = await applyImportPayloadToCollection({
@@ -858,7 +861,7 @@ export function ImportView({
       });
 
       if (attachmentList.length > 0) {
-        await persistImportAttachmentsWithRollback({
+        attachmentTxn = await persistImportAttachmentsTransactionally({
           attachments: attachmentList,
           signal: controller.signal,
           onAborted: () => new TransferCancelledError(),
@@ -873,13 +876,26 @@ export function ImportView({
         });
       }
 
-      onApplyImport(nextCollection, importSummary);
+      if (controller.signal.aborted) {
+        throw new TransferCancelledError();
+      }
+
+      setProgress({
+        phase: 'FINALIZING',
+        percent: 96,
+        detail: 'Saving collection to local storage...',
+      });
+      // Await durable IndexedDB commit before clearing preview or reporting COMPLETED.
+      await onApplyImport(nextCollection, importSummary);
       setSummary(importSummary);
       setPendingRush(null);
       setPendingApkg(null);
       setProgress({ phase: 'COMPLETED', percent: 100, detail: 'Import completed successfully.' });
       onNotify(`Imported ${importSummary.decksAdded} deck(s), ${importSummary.cardsAdded} card(s), ${importSummary.notesAdded} note(s).`);
     } catch (err) {
+      if (attachmentTxn) {
+        await attachmentTxn.rollback();
+      }
       if (err instanceof TransferCancelledError) {
         setProgress({ phase: 'CANCELLED', percent: 0, detail: 'Import cancelled.' });
         onNotify('Import cancelled');

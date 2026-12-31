@@ -48,8 +48,10 @@ export interface HeatmapGridData {
 export function collectDescendantDeckIds(
   rootDeckId: string,
   allDecks: readonly DeckEntity[],
+  options?: { includeArchived?: boolean },
 ): string[] {
-  const active = allDecks.filter((d) => !d.deletedAt);
+  const includeArchived = options?.includeArchived ?? false;
+  const active = allDecks.filter((d) => !d.deletedAt && (includeArchived || !d.isArchived));
   const childrenByParent = new Map<string | null, DeckEntity[]>();
   for (const d of active) {
     const key = d.parentDeckId ?? null;
@@ -97,7 +99,9 @@ export function wouldCreateDeckCycle(
 ): boolean {
   if (!targetParentId) return false;
   if (movingDeckId === targetParentId) return true;
-  const descendants = new Set(collectDescendantDeckIds(movingDeckId, allDecks));
+  const descendants = new Set(
+    collectDescendantDeckIds(movingDeckId, allDecks, { includeArchived: true }),
+  );
   return descendants.has(targetParentId);
 }
 
@@ -473,7 +477,7 @@ export function computeHierarchicalDeckStats(
   allCategories: readonly CategoryEntity[],
   nowMs = Date.now(),
 ): Map<string, DeckWithStats> {
-  const activeDecks = allDecks.filter((d) => !d.deletedAt);
+  const activeDecks = allDecks.filter((d) => !d.deletedAt && !d.isArchived);
   const activeCards = allCards.filter((c) => !c.deletedAt);
   const categoriesById = new Map(
     allCategories.filter((c) => !c.deletedAt).map((c) => [c.id, c]),

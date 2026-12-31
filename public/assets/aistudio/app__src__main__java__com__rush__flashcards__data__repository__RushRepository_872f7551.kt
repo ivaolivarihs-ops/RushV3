@@ -872,7 +872,7 @@ class RushRepository(
 
     suspend fun loadDeckDetailAnalytics(deckId: String): DeckDetailAnalytics? = withContext(Dispatchers.Default) {
         val decks = deckDao.getAllOnce()
-        val scopeIds = DeckOrganizer.collectDescendantDeckIds(deckId, decks)
+        val scopeIds = DeckOrganizer.collectDescendantDeckIds(deckId, decks, includeArchived = false)
         if (scopeIds.isEmpty()) return@withContext null
         val scopedCards = scopeIds.chunked(900).flatMap { cardDao.getByDeckIdsOnce(it) }
         val scopedHistory = scopeIds.chunked(900).flatMap { historyDao.getByDeckIdsOnce(it) }
@@ -1002,7 +1002,7 @@ class RushRepository(
 
     suspend fun getCardsBySubdeckForMainDeck(mainDeckId: String): Map<String, List<CardEntity>> {
         val allDecks = deckDao.getAllOnce()
-        val scopeIds = DeckOrganizer.collectDescendantDeckIds(mainDeckId, allDecks)
+        val scopeIds = DeckOrganizer.collectDescendantDeckIds(mainDeckId, allDecks, includeArchived = false)
         if (scopeIds.isEmpty()) return emptyMap()
         val allCards = scopeIds.chunked(500).flatMap { cardDao.getByDeckIdsOnce(it) }
         return allCards.groupBy { it.deckId }
@@ -1010,7 +1010,7 @@ class RushRepository(
 
     suspend fun getAllCardsInScope(rootDeckId: String): List<CardEntity> {
         val allDecks = deckDao.getAllOnce()
-        val scopeIds = DeckOrganizer.collectDescendantDeckIds(rootDeckId, allDecks)
+        val scopeIds = DeckOrganizer.collectDescendantDeckIds(rootDeckId, allDecks, includeArchived = false)
         if (scopeIds.isEmpty()) return emptyList()
         return scopeIds.chunked(500).flatMap { cardDao.getByDeckIdsOnce(it) }
     }
@@ -1731,6 +1731,7 @@ class RushRepository(
             onProgress?.invoke(TransferPhase.IMPORTING, 56, "Processing cards (${activeCards.size})...")
             // Load ONLY existing card IDs (never full card text/rationales) so 100k+ card imports stay low-memory.
             val allExistingCardIds = cardDao.getAllIdsOnce().toMutableSet()
+            val usedImageIds = cardImageDao.getAllOnce().mapTo(HashSet()) { it.id }
             val existingHistoryById = historyDao.getAllIncludingDeletedOnce().associateBy { it.id }.toMutableMap()
             val imagesByIncomingCardId = payload.cardImages.groupBy { it.cardId }
             // Include deletedAt tombstones so undo/revert state propagates monotonically across devices
@@ -1829,14 +1830,29 @@ class RushRepository(
                                 cardsUpdated++
 
                                 if (incomingImages.isNotEmpty()) {
-                                    cardImageDao.deleteByCardId(existingCard.id)
-                                    incomingImages.forEach { img ->
-                                        imagesToUpsert.add(
-                                            img.copy(
-                                                id = UUID.randomUUID().toString(),
-                                                cardId = existingCard.id
+                                    val existingCardImgs = cardImageDao.getByCardOnce(existingCard.id)
+                                    if (shouldUpdateContent || existingCardImgs.isEmpty()) {
+                                        val existingImgByKey = existingCardImgs.associateBy { it.side to it.fileName }
+                                        val desiredIds = HashSet<String>(incomingImages.size)
+                                        incomingImages.forEach { img ->
+                                            val matchedExisting = existingImgByKey[img.side to img.fileName]
+                                            val stableImgId = when {
+                                                matchedExisting != null -> matchedExisting.id
+                                                img.id.isNotBlank() && usedImageIds.add(img.id) -> img.id
+                                                else -> UUID.randomUUID().toString().also { usedImageIds.add(it) }
+                                            }
+                                            desiredIds.add(stableImgId)
+                                            imagesToUpsert.add(
+                                                img.copy(
+                                                    id = stableImgId,
+                                                    cardId = existingCard.id
+                                                )
                                             )
-                                        )
+                                        }
+                                        val obsoleteIds = existingCardImgs.map { it.id }.filter { it !in desiredIds }
+                                        if (obsoleteIds.isNotEmpty()) {
+                                            cardImageDao.deleteByIds(obsoleteIds)
+                                        }
                                     }
                                 }
                                 if (effectiveProgress && incomingHistory.isNotEmpty()) {
@@ -1907,6 +1923,8 @@ class RushRepository(
                         sortOrder = incCard.sortOrder,
                         createdAt = incCard.createdAt.takeIf { it > 0L } ?: now,
                         updatedAt = incCard.updatedAt.takeIf { it > 0L } ?: now,
+                        contentUpdatedAt = effectiveContentUpdatedAt(incCard).takeIf { it > 0L } ?: now,
+                        fsrsStateUpdatedAt = if (effectiveProgress) effectiveFsrsUpdatedAt(incCard) else 0L,
                         deletedAt = null
                     )
                     cardsToUpsert.add(newCard)
@@ -1918,9 +1936,14 @@ class RushRepository(
                     totalCards++
 
                     incomingImages.forEach { img ->
+                        val stableImgId = if (img.id.isNotBlank() && usedImageIds.add(img.id)) {
+                            img.id
+                        } else {
+                            UUID.randomUUID().toString().also { usedImageIds.add(it) }
+                        }
                         imagesToUpsert.add(
                             img.copy(
-                                id = UUID.randomUUID().toString(),
+                                id = stableImgId,
                                 cardId = targetCardId
                             )
                         )
@@ -3162,21 +3185,30 @@ class RushRepository(
     suspend fun attachImageToCard(cardId: String, side: CardSide, uri: Uri): CardImageEntity {
         val storage = imageStorage ?: error("Image storage unavailable")
         val fileName = storage.saveFromUri(uri)
+        val now = System.currentTimeMillis()
         val existing = cardImageDao.getByCardOnce(cardId).filter { it.side == side }
         val entity = CardImageEntity(
             id = UUID.randomUUID().toString(),
             cardId = cardId,
             side = side,
             fileName = fileName,
-            sortOrder = existing.size
+            sortOrder = existing.size,
+            createdAt = now
         )
-        cardImageDao.upsert(entity)
+        db.withTransaction {
+            cardImageDao.upsert(entity)
+            cardDao.touchContentUpdatedAt(cardId, now)
+        }
         notifyMutated()
         return entity
     }
 
     suspend fun removeCardImage(image: CardImageEntity) {
-        cardImageDao.deleteById(image.id)
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            cardImageDao.deleteById(image.id)
+            cardDao.touchContentUpdatedAt(image.cardId, now)
+        }
         notifyMutated()
     }
 
@@ -3213,7 +3245,13 @@ class RushRepository(
                 cardDao.moveCardsToDeck(chunk, targetDeckId, now)
                 historyDao.moveCardsToDeck(chunk, targetDeckId)
             }
-            val afterCards = beforeCards.map { it.copy(deckId = targetDeckId, updatedAt = now) }
+            val afterCards = beforeCards.map {
+                it.copy(
+                    deckId = targetDeckId,
+                    updatedAt = now,
+                    contentUpdatedAt = maxOf(it.contentUpdatedAt, now)
+                )
+            }
             val afterHistory = beforeHistory.map { it.copy(deckId = targetDeckId) }
             UndoableAction.MoveCards(
                 beforeCards = beforeCards,
@@ -3835,9 +3873,15 @@ class RushRepository(
             when (action) {
                 is UndoableAction.ReviewAction -> {
                     if (deckDao.getById(action.previousCardState.deckId) != null) {
+                        val liveCard = cardDao.getById(action.previousCardState.id)
+                        val nextFsrsTs = maxOf(
+                            now,
+                            (liveCard?.fsrsStateUpdatedAt ?: 0L) + 1L,
+                            action.updatedCardState.fsrsStateUpdatedAt + 1L
+                        )
                         val revertedCard = action.previousCardState.copy(
-                            fsrsStateUpdatedAt = maxOf(now, action.updatedCardState.fsrsStateUpdatedAt + 1L),
-                            updatedAt = maxOf(action.previousCardState.updatedAt, now)
+                            fsrsStateUpdatedAt = nextFsrsTs,
+                            updatedAt = maxOf(now, (liveCard?.updatedAt ?: 0L) + 1L, action.previousCardState.updatedAt)
                         )
                         cardDao.insertIgnore(listOf(revertedCard))
                         cardDao.updateAll(listOf(revertedCard))
@@ -3855,8 +3899,13 @@ class RushRepository(
                 }
                 is UndoableAction.CramEvaluationAction -> {
                     if (deckDao.getById(action.previousCardState.deckId) != null) {
-                        cardDao.insertIgnore(listOf(action.previousCardState))
-                        cardDao.updateAll(listOf(action.previousCardState))
+                        val liveCard = cardDao.getById(action.previousCardState.id)
+                        val revertedCramCard = action.previousCardState.copy(
+                            lastCramStudiedAt = maxOf(now, (liveCard?.lastCramStudiedAt ?: 0L) + 1L),
+                            updatedAt = maxOf(now, (liveCard?.updatedAt ?: 0L) + 1L, action.previousCardState.updatedAt)
+                        )
+                        cardDao.insertIgnore(listOf(revertedCramCard))
+                        cardDao.updateAll(listOf(revertedCramCard))
                     }
                     val existingState = cramSessionDao.getQuestionState(action.sessionId, action.previousCardState.id)
                     if (existingState != null) {
@@ -3969,16 +4018,23 @@ class RushRepository(
         notifyMutated()
     }
 
-    suspend fun applyRedo(action: UndoableAction) {
+    suspend fun applyRedo(action: UndoableAction): UndoableAction {
         val now = System.currentTimeMillis()
+        var resultingAction: UndoableAction = action
         db.withTransaction {
             when (action) {
                 is UndoableAction.ReviewAction -> {
+                    val liveCard = cardDao.getById(action.updatedCardState.id)
+                    val nextFsrsTs = maxOf(
+                        now,
+                        (liveCard?.fsrsStateUpdatedAt ?: 0L) + 1L,
+                        action.updatedCardState.fsrsStateUpdatedAt + 1L
+                    )
+                    val redoneCard = action.updatedCardState.copy(
+                        fsrsStateUpdatedAt = nextFsrsTs,
+                        updatedAt = maxOf(now, (liveCard?.updatedAt ?: 0L) + 1L, action.updatedCardState.updatedAt)
+                    )
                     if (deckDao.getById(action.updatedCardState.deckId) != null) {
-                        val redoneCard = action.updatedCardState.copy(
-                            fsrsStateUpdatedAt = maxOf(now, action.updatedCardState.fsrsStateUpdatedAt),
-                            updatedAt = maxOf(action.updatedCardState.updatedAt, now)
-                        )
                         cardDao.insertIgnore(listOf(redoneCard))
                         cardDao.updateAll(listOf(redoneCard))
                     }
@@ -3986,15 +4042,31 @@ class RushRepository(
                     action.parentDeckId?.let { parentId ->
                         deckDao.updateLastStudied(parentId, action.newDeckLastStudied)
                     }
-                    historyDao.setDeletedAt(action.historyEntry.id, null)
+                    // Keep the previously tombstoned history row deleted so tombstone-wins sync
+                    // convergence never strips the redone review; mint a fresh active review row ID.
+                    val redoneEntry = action.historyEntry.copy(
+                        id = UUID.randomUUID().toString(),
+                        deletedAt = null
+                    )
+                    historyDao.insert(redoneEntry)
                     action.replacedHistoryEntryId?.takeIf { it.isNotBlank() }?.let { replacedId ->
                         historyDao.setDeletedAt(replacedId, now)
                     }
+                    resultingAction = action.copy(
+                        updatedCardState = redoneCard,
+                        historyEntry = redoneEntry,
+                        txId = redoneEntry.id
+                    )
                 }
                 is UndoableAction.CramEvaluationAction -> {
+                    val liveCard = cardDao.getById(action.updatedCardState.id)
+                    val redoneCramCard = action.updatedCardState.copy(
+                        lastCramStudiedAt = maxOf(now, (liveCard?.lastCramStudiedAt ?: 0L) + 1L),
+                        updatedAt = maxOf(now, (liveCard?.updatedAt ?: 0L) + 1L, action.updatedCardState.updatedAt)
+                    )
                     if (deckDao.getById(action.updatedCardState.deckId) != null) {
-                        cardDao.insertIgnore(listOf(action.updatedCardState))
-                        cardDao.updateAll(listOf(action.updatedCardState))
+                        cardDao.insertIgnore(listOf(redoneCramCard))
+                        cardDao.updateAll(listOf(redoneCramCard))
                     }
                     val existingState = cramSessionDao.getQuestionState(action.sessionId, action.updatedCardState.id)
                     if (existingState != null) {
@@ -4029,6 +4101,7 @@ class RushRepository(
                             )
                         }
                     }
+                    resultingAction = action.copy(updatedCardState = redoneCramCard)
                 }
                 is UndoableAction.ToggleDeckFavorite -> deckDao.setFavorite(action.deckId, !action.previousFavorite)
                 is UndoableAction.ToggleCardFavorite -> cardDao.setFavorite(action.cardId, !action.previousFavorite)
@@ -4114,6 +4187,7 @@ class RushRepository(
             }
         }
         notifyMutated()
+        return resultingAction
     }
 
     private suspend fun restoreCardsSnapshot(

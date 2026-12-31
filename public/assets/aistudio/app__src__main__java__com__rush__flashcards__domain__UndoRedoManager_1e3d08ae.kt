@@ -325,14 +325,16 @@ class UndoRedoManager(private val maxHistory: Int = 50) {
     }
 
     /**
-     * Atomically transfers the top redo item to undo only if it still matches [expected].
+     * Atomically transfers the top redo item to undo only if it still matches [expected],
+     * optionally storing [replacement] (e.g., a Redo ReviewAction carrying a fresh history ID
+     * after preserving the prior tombstone).
      */
-    fun commitPopRedo(expected: UndoableAction): Boolean {
+    fun commitPopRedo(expected: UndoableAction, replacement: UndoableAction = expected): Boolean {
         if (redoStack.lastOrNull() !== expected) return false
         redoStack.removeLast()
         lastGroupKey = null
         lastGroupTimestampMs = 0L
-        undoStack.addLast(expected)
+        undoStack.addLast(replacement)
         return true
     }
 

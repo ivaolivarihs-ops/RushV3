@@ -819,46 +819,82 @@ export async function flushPendingCollectionSaves(): Promise<void> {
 }
 
 /**
- * Persists imported binary attachments with automatic rollback of newly created keys if
- * the user cancels or any write fails mid-import (IE-02). Pre-existing attachments are preserved.
+ * Durably persists a collection directly to IndexedDB (after cancelling any stale
+ * debounced timer and flushing in-flight writes) and propagates storage/quota errors
+ * to the caller so critical flows like `.rush`/`.apkg` import never silently claim success.
  */
-export async function persistImportAttachmentsWithRollback(options: {
+export async function persistCollectionDurably(collection: RushCollection): Promise<void> {
+  if (pendingIndexedDbWriteTimer !== null) {
+    clearTimeout(pendingIndexedDbWriteTimer);
+    pendingIndexedDbWriteTimer = null;
+  }
+  pendingDebouncedCollection = null;
+  await collectionSaveQueue.flush();
+  if (typeof indexedDB !== 'undefined') {
+    await saveCollectionToIndexedDb(collection);
+  }
+  writeBoundedLocalStorageMirror(collection);
+}
+
+function areBytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export interface ImportAttachmentTransactionResult {
+  newlyWrittenFiles: string[];
+  overwrittenOriginals: BinaryAttachmentRecord[];
+  skippedUnchanged: number;
+  rollback: () => Promise<void>;
+}
+
+/**
+ * Persists imported binary attachments transactionally (IE-02 / Findings #13 & #17):
+ * - Skips writes when an existing attachment is already byte-identical.
+ * - Snapshots pre-existing attachments before overwriting them.
+ * - On mid-import failure/cancellation OR when the caller invokes `rollback()` after
+ *   a failed post-attachment collection commit, deletes newly created files AND restores
+ *   overwritten originals byte-for-byte.
+ */
+export async function persistImportAttachmentsTransactionally(options: {
   attachments: readonly BinaryAttachmentRecord[];
   signal?: AbortSignal;
   onAborted?: () => Error;
   onProgress?: (written: number, total: number) => void;
   existsFn?: (fileName: string) => Promise<boolean>;
+  readFn?: (fileName: string) => Promise<BinaryAttachmentRecord | null>;
   saveFn?: (record: BinaryAttachmentRecord) => Promise<void>;
   deleteFn?: (fileName: string) => Promise<void>;
-}): Promise<string[]> {
+}): Promise<ImportAttachmentTransactionResult> {
+  const hasCustomExists = options.existsFn !== undefined;
   const existsFn = options.existsFn ?? attachmentExists;
+  // Only default readFn to real IndexedDB when caller didn't inject a mock existsFn without readFn.
+  const readFn = options.readFn ?? (hasCustomExists ? undefined : readAttachment);
   const saveFn = options.saveFn ?? saveAttachment;
   const deleteFn = options.deleteFn ?? deleteAttachment;
   const makeAbortError = options.onAborted ?? (() => new Error('Import cancelled'));
-  const newlyWrittenFiles: string[] = [];
 
-  try {
-    for (let i = 0; i < options.attachments.length; i++) {
-      if (options.signal?.aborted) {
-        throw makeAbortError();
+  const newlyWrittenFiles: string[] = [];
+  const overwrittenOriginals: BinaryAttachmentRecord[] = [];
+  const newlyWrittenSet = new Set<string>();
+  const overwrittenSet = new Set<string>();
+  let skippedUnchanged = 0;
+  let rolledBack = false;
+
+  const rollback = async (): Promise<void> => {
+    if (rolledBack) return;
+    rolledBack = true;
+    // Restore overwritten originals first, then delete newly created keys.
+    for (let i = overwrittenOriginals.length - 1; i >= 0; i--) {
+      try {
+        await saveFn(overwrittenOriginals[i]);
+      } catch {
+        // Best-effort rollback
       }
-      const record = options.attachments[i];
-      const alreadyExists = await existsFn(record.fileName);
-      if (options.signal?.aborted) {
-        throw makeAbortError();
-      }
-      await saveFn(record);
-      if (!alreadyExists) {
-        newlyWrittenFiles.push(record.fileName);
-      }
-      options.onProgress?.(i + 1, options.attachments.length);
     }
-    if (options.signal?.aborted) {
-      throw makeAbortError();
-    }
-    return newlyWrittenFiles;
-  } catch (err) {
-    // Roll back only attachments newly created during this failed/cancelled import.
     for (let i = newlyWrittenFiles.length - 1; i >= 0; i--) {
       try {
         await deleteFn(newlyWrittenFiles[i]);
@@ -866,8 +902,82 @@ export async function persistImportAttachmentsWithRollback(options: {
         // Best-effort rollback
       }
     }
+  };
+
+  try {
+    for (let i = 0; i < options.attachments.length; i++) {
+      if (options.signal?.aborted) {
+        throw makeAbortError();
+      }
+      const record = options.attachments[i];
+      let existingRecord: BinaryAttachmentRecord | null = null;
+      let alreadyExists = false;
+
+      if (readFn) {
+        existingRecord = await readFn(record.fileName);
+        alreadyExists = existingRecord !== null;
+      } else {
+        alreadyExists = await existsFn(record.fileName);
+      }
+
+      if (options.signal?.aborted) {
+        throw makeAbortError();
+      }
+
+      if (existingRecord && areBytesEqual(existingRecord.bytes, record.bytes)) {
+        skippedUnchanged += 1;
+        options.onProgress?.(i + 1, options.attachments.length);
+        continue;
+      }
+
+      if (alreadyExists && existingRecord && !overwrittenSet.has(record.fileName) && !newlyWrittenSet.has(record.fileName)) {
+        overwrittenOriginals.push({
+          ...existingRecord,
+          bytes: existingRecord.bytes.slice(),
+        });
+        overwrittenSet.add(record.fileName);
+      }
+
+      await saveFn(record);
+      if (!alreadyExists && !newlyWrittenSet.has(record.fileName)) {
+        newlyWrittenFiles.push(record.fileName);
+        newlyWrittenSet.add(record.fileName);
+      }
+      options.onProgress?.(i + 1, options.attachments.length);
+    }
+
+    if (options.signal?.aborted) {
+      throw makeAbortError();
+    }
+
+    return {
+      newlyWrittenFiles,
+      overwrittenOriginals,
+      skippedUnchanged,
+      rollback,
+    };
+  } catch (err) {
+    await rollback();
     throw err;
   }
+}
+
+/**
+ * Persists imported binary attachments with automatic rollback of newly created keys
+ * (and overwritten originals when `readFn` is available) if the user cancels or any write fails mid-import (IE-02).
+ */
+export async function persistImportAttachmentsWithRollback(options: {
+  attachments: readonly BinaryAttachmentRecord[];
+  signal?: AbortSignal;
+  onAborted?: () => Error;
+  onProgress?: (written: number, total: number) => void;
+  existsFn?: (fileName: string) => Promise<boolean>;
+  readFn?: (fileName: string) => Promise<BinaryAttachmentRecord | null>;
+  saveFn?: (record: BinaryAttachmentRecord) => Promise<void>;
+  deleteFn?: (fileName: string) => Promise<void>;
+}): Promise<string[]> {
+  const result = await persistImportAttachmentsTransactionally(options);
+  return result.newlyWrittenFiles;
 }
 
 export function triggerFileDownload(bytes: Uint8Array | string, fileName: string, mimeType: string): void {

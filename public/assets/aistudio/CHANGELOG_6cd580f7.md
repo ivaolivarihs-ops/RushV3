@@ -13,6 +13,18 @@ Use the following structure when recording future updates:
 
 ---
 
+## [2026-12-31] — 20-Finding Stabilization Pass (Pre-Migration Backup, Monotonic Redo, Cram Lock Ordering, Archived Filtering & Icon Cleanup)
+- **Summary:**
+  1. **Launcher Icon & Archive Hygiene (#1, #6, #20):** Deleted conflicting dark-R Glossy Black XML duplicates (`_9399d11b.xml`, `_5aa4fbb6.xml`), all 28 orphaned raster PNG launcher icons, and duplicate third-party `README_15f5a838.md`; registered `RushDatabaseMigrationTest.kt` in `PATH-MAP`.
+  2. **Pre-Migration SQLite Safety Backup (#5):** Wired `ensurePreMigrationBackupIfNeeded` in `RushDatabase.getInstance` before `Room.databaseBuilder` opens an older schema version (detecting `user_version` via read-only `SQLiteDatabase` + 100-byte SQLite header fallback, verifying main + `-wal`/`-shm` copy lengths, cleaning partials on failure, and failing fast if backup cannot be verified).
+  3. **Sync, Metadata, Cram & Undo/Redo Monotonicity (#2, #3, #7, #8, #9, #10, #14):** Stripped `fsrsStateUpdatedAt = 0L` when `includeProgress = false` (`ApkjBackupManager.stripProgress`); serialized Cram & Undo/Redo in `RushViewModel` with strict `undoRedoMutex -> cramWriteMutex` lock order, `cramMutationSeq` guard, and post-persistence undo recording; decoupled Recall (`fsrsStateUpdatedAt`) vs Cram (`lastCramStudiedAt`) timestamps on Undo/Redo; made `RushRepository.applyRedo` keep prior tombstoned `ReviewHistoryEntity` rows deleted while minting fresh active UUIDs (`UndoRedoManager.commitPopRedo(expected, replacement)`); stamped `contentUpdatedAt` on metadata/image/move mutations and `lastCramStudiedAt` on `setCramDifficulty`; preserved `contentUpdatedAt`/`fsrsStateUpdatedAt` and stable `CardImageEntity` IDs in `importRushArchive`; updated `GoogleDriveBackupCoordinator.confirmRestoreConflict` to persist sync checkpoint keys.
+  4. **Due Counts & Archived Deck Isolation (#4, #11):** Aligned all 6 `CardDao` due-count SQL clauses to `status != 'NEW' AND dueAt IS NOT NULL AND dueAt <= :nowMs` and excluded archived decks/subdecks from `DeckDao` subdeck rollups & search, `DeckOrganizer` queues/stats (`includeArchived = false`), and `AnalyticsEngine` dashboard/detail summaries (while keeping archived decks in `categorizationMetadata`).
+- **Affected Files:** `RushDatabase.kt`, `CardDao.kt`, `DeckDao.kt`, `ApkjBackupManager.kt`, `GoogleDriveBackupCoordinator.kt`, `RushRepository.kt`, `UndoRedoManager.kt`, `AnalyticsEngine.kt`, `DeckOrganizer.kt`, `RushViewModel.kt`, `PATH-MAP`, `ApkjBackupManagerTest.kt`, `UndoRedoManagerTest.kt`, `AnalyticsEngineTest.kt`, `DeckOrganizerTest.kt`, `RushDatabaseMigrationTest.kt`, `ARCHITECTURE.md`, `FEATURE_STATUS.md`, `CHANGELOG.md` (plus deleted 2 duplicate XMLs, 28 orphaned raster PNGs, and stray README).
+- **Database / Migration Impact:** None (Room remains **Version 18**, `ALL_MIGRATIONS` `1 -> 18`, `.fallbackToDestructiveMigration()` removed).
+- **Verification:** Python static Kotlin delimiter/Room/PATH-MAP audit passed across all modified `.kt` files. Android Gradle build (`:app:assembleDebug`) and JVM JUnit (`:app:testDebugUnitTest`) were **NOT RUN** in this container (no JDK, Gradle, or Android SDK installed).
+
+---
+
 ## [2026-12-31] — Comprehensive Data Integrity, Room v18, Sync Safety, Reviewer Hardening & Glossy Black XML Icon Repair
 - **Summary:**
   1. **Critical Data Protection (`P-03`, `P-01`, `M-01`, `M-02`, `IE-01`):**

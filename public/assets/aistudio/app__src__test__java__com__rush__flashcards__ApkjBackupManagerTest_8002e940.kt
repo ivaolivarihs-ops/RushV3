@@ -318,7 +318,8 @@ class ApkjBackupManagerTest {
                     stability = 14.0,
                     cramDifficulty = CramDifficulty.DIFFICULT,
                     cramReviewCount = 3,
-                    lastCramStudiedAt = 1_700_000_500L
+                    lastCramStudiedAt = 1_700_000_500L,
+                    fsrsStateUpdatedAt = 1_700_000_999L
                 )
             ),
             settings = listOf(
@@ -338,6 +339,7 @@ class ApkjBackupManagerTest {
         val card = inspected.payload.cards.single()
         assertEquals(CardStatus.NEW, card.status)
         assertEquals(5.0, card.difficulty, 0.0)
+        assertEquals(0L, card.fsrsStateUpdatedAt)
         assertEquals(CramDifficulty.NONE, card.cramDifficulty)
         assertEquals(0, card.cramReviewCount)
         assertNull(card.lastCramStudiedAt)

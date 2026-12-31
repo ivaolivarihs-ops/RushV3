@@ -1386,11 +1386,15 @@ export function SearchView({
 
   const results = useMemo(() => {
     if (!q) return { decks: [] as DeckEntity[], cards: [], notes: [] };
+    const activeDeckIds = new Set(
+      collection.decks.filter((d) => !d.deletedAt && !d.isArchived).map((d) => d.id),
+    );
     return {
       decks: collection.decks
         .filter(
           (d) =>
             !d.deletedAt &&
+            !d.isArchived &&
             (d.title.toLowerCase().includes(q) || d.description.toLowerCase().includes(q)),
         )
         .sort(
@@ -1402,6 +1406,7 @@ export function SearchView({
       cards: collection.cards.filter(
         (c) =>
           !c.deletedAt &&
+          activeDeckIds.has(c.deckId) &&
           (c.front.toLowerCase().includes(q) ||
             c.back.toLowerCase().includes(q) ||
             c.notes.toLowerCase().includes(q)),
@@ -1409,6 +1414,7 @@ export function SearchView({
       notes: collection.deckNotes.filter(
         (n) =>
           !n.deletedAt &&
+          activeDeckIds.has(n.deckId) &&
           (n.title.toLowerCase().includes(q) || n.plainTextPreview.toLowerCase().includes(q)),
       ),
     };

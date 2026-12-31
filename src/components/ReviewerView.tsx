@@ -19,6 +19,7 @@ import {
   type RecallSchedulingSettings,
 } from '../utils/recallScheduler';
 import {
+  applyCardRedoToQueue,
   applyCardRevertToQueue,
   applyMcqChoiceTap,
   recordStudentJudgmentInMetadata,
@@ -102,6 +103,7 @@ interface ReviewerViewProps {
   alreadyNewToday?: number;
   alreadyReviewsToday?: number;
   onTagCramDifficulty: (cardId: string, difficulty: CramDifficulty, ctx?: ReviewSubmissionContext) => void;
+  onRestartCramPass?: () => void;
   onExit: () => void;
 }
 
@@ -118,6 +120,7 @@ export function ReviewerView({
   alreadyNewToday = 0,
   alreadyReviewsToday = 0,
   onTagCramDifficulty,
+  onRestartCramPass,
   onExit,
 }: ReviewerViewProps) {
   const [resumeVersion, setResumeVersion] = useState(0);
@@ -199,26 +202,45 @@ export function ReviewerView({
 
     lastAppliedRevertTokenRef.current = revertRestoreToken.tokenId;
 
-    const restored = applyCardRevertToQueue(
-      queueRef.current,
-      revertRestoreToken.restoredCard,
-      revertRestoreToken.cardIndex,
-      mode,
-    );
-    queueRef.current = restored.queue;
-    setQueue(restored.queue);
-    setCompleted(Math.max(0, revertRestoreToken.completedCount));
-    setCramEvaluationsByCardId((prev) => ({
-      ...prev,
-      [revertRestoreToken.cardId]: revertRestoreToken.judgment,
-    }));
-
-    if (revertRestoreToken.direction === 'REDO' && revertRestoreToken.advancesCard) {
-      const nextIdx = Math.min(restored.index + 1, restored.queue.length);
-      setIndex(nextIdx);
-      setSelectedChoices([]);
-      setRevealed(false);
+    if (revertRestoreToken.direction === 'REDO') {
+      const redone = applyCardRedoToQueue(
+        queueRef.current,
+        revertRestoreToken.restoredCard,
+        revertRestoreToken.cardIndex,
+        mode,
+        Boolean(revertRestoreToken.advancesCard),
+        learnAheadCutoffMs(Date.now()),
+      );
+      queueRef.current = redone.queue;
+      setQueue(redone.queue);
+      setCompleted(Math.max(0, revertRestoreToken.completedCount));
+      setCramEvaluationsByCardId((prev) => ({
+        ...prev,
+        [revertRestoreToken.cardId]: revertRestoreToken.judgment,
+      }));
+      if (revertRestoreToken.advancesCard) {
+        setIndex(redone.index);
+        setSelectedChoices([]);
+        setRevealed(false);
+      } else {
+        setIndex(redone.index);
+        setSelectedChoices([...revertRestoreToken.selectedChoices]);
+        setRevealed(true);
+      }
     } else {
+      const restored = applyCardRevertToQueue(
+        queueRef.current,
+        revertRestoreToken.restoredCard,
+        revertRestoreToken.cardIndex,
+        mode,
+      );
+      queueRef.current = restored.queue;
+      setQueue(restored.queue);
+      setCompleted(Math.max(0, revertRestoreToken.completedCount));
+      setCramEvaluationsByCardId((prev) => ({
+        ...prev,
+        [revertRestoreToken.cardId]: revertRestoreToken.judgment,
+      }));
       setIndex(restored.index);
       setSelectedChoices([...revertRestoreToken.selectedChoices]);
       setRevealed(true);
@@ -532,6 +554,7 @@ export function ReviewerView({
                 <button
                   type="button"
                   onClick={() => {
+                    onRestartCramPass?.();
                     setIndex(0);
                     setCompleted(0);
                     setCramEvaluationsByCardId({});

@@ -45,7 +45,7 @@ app/
 ---
 
 ## 2. Database Schema (`RushDatabase`, Version 18) & Migrations
-Database file: `rush_flashcards.db` (`exportSchema = true`; `.fallbackToDestructiveMigration()` removed; pre-migration safety backup snapshots retained in `db_recovery_backups/`, keeping up to 5 snapshots). Type converters in `Converters.kt` map enums (`DeckSourceType`, `CardStatus`, `ReviewRating`, `CramDifficulty`, `StudyMode`, `CardType`, `ActivityType`, `DiagnosticAssessmentStatus`, `DiagnosticClassification`, `CategoryLevel`, `CramSessionStatus`, `CramEvaluation`) to `String` (with `StudyCardFilter` also defined in `Converters.kt` for study-format filtering: `FLASHCARDS`, `MCQ`).
+Database file: `rush_flashcards.db` (`exportSchema = true`; `.fallbackToDestructiveMigration()` removed; `ensurePreMigrationBackupIfNeeded` automatically inspects the on-disk SQLite `user_version` before `Room.databaseBuilder` opens an older schema and writes verified main + `-wal`/`-shm` snapshots in `db_recovery_backups/`, keeping up to 5 snapshots and aborting upgrade if backup verification fails). Type converters in `Converters.kt` map enums (`DeckSourceType`, `CardStatus`, `ReviewRating`, `CramDifficulty`, `StudyMode`, `CardType`, `ActivityType`, `DiagnosticAssessmentStatus`, `DiagnosticClassification`, `CategoryLevel`, `CramSessionStatus`, `CramEvaluation`) to `String` (with `StudyCardFilter` also defined in `Converters.kt` for study-format filtering: `FLASHCARDS`, `MCQ`).
 
 ### Entities & Relationships
 1. **`categories` (`CategoryEntity`)**: `id` (PK), `name`, `parentCategoryId` (nullable self-ref), `level` (`PROGRAM`/`COURSE`/`TOPIC`/`GENERAL`), `description`, `colorHex`, `sortOrder`, `createdAt`, `updatedAt`, `deletedAt`.

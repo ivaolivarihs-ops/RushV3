@@ -418,6 +418,7 @@ function selectScopedData(
         lapses: 0,
         lastReviewedAt: null,
         dueAt: null,
+        fsrsStateUpdatedAt: 0,
         cramDifficulty: 'NONE' as const,
         cramReviewCount: 0,
         lastCramStudiedAt: null,
@@ -466,7 +467,7 @@ function selectScopedData(
   const cramSessionIdSet = new Set(cramSessions.map((s) => s.id));
   const cramQuestionStates = includeProgress
     ? (collection.cramQuestionStates ?? []).filter(
-        (q) => cramSessionIdSet.has(q.sessionId) || cardIdSet.has(q.cardId),
+        (q) => cramSessionIdSet.has(q.sessionId) && cardIdSet.has(q.cardId),
       )
     : [];
 
@@ -2272,16 +2273,39 @@ export async function applyImportPayloadToCollection(params: {
     }
   }
 
-  // Merge Cram sessions & question states with ID remapping (deduplicated by ID, newer updatedAt wins)
+  // Merge Cram sessions & question states with ID remapping (deduplicated by ID, newer updatedAt wins;
+  // KEEP_BOTH mints fresh UUIDs for colliding sessions and question states so duplicate copies retain Cram data).
   const cramSessions: CramSessionEntity[] = [...(existing.cramSessions ?? [])];
   const cramSessionIdxById = new Map<string, number>();
   for (let i = 0; i < cramSessions.length; i++) cramSessionIdxById.set(cramSessions[i].id, i);
   const cramSessionIdMap = new Map<string, string>();
+  const remapCardOrderJson = (raw: string | undefined): string | undefined => {
+    if (!raw) return raw;
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return raw;
+      return JSON.stringify(parsed.map((cid) => (typeof cid === 'string' ? (cardIdMap.get(cid) ?? cid) : cid)));
+    } catch {
+      return raw;
+    }
+  };
   for (const incomingSession of payload.cramSessions ?? []) {
     const targetDeckId = deckIdMap.get(incomingSession.deckId);
     if (!targetDeckId) continue;
     const existingIdx = cramSessionIdxById.get(incomingSession.id);
     if (existingIdx !== undefined) {
+      if (strategy === 'KEEP_BOTH') {
+        const nextId = createUuid();
+        cramSessionIdxById.set(nextId, cramSessions.length);
+        cramSessions.push({
+          ...incomingSession,
+          id: nextId,
+          deckId: targetDeckId,
+          cardIdsOrderJson: remapCardOrderJson(incomingSession.cardIdsOrderJson),
+        });
+        cramSessionIdMap.set(incomingSession.id, nextId);
+        continue;
+      }
       cramSessionIdMap.set(incomingSession.id, cramSessions[existingIdx].id);
       if (
         strategy === 'MERGE' &&
@@ -2291,13 +2315,19 @@ export async function applyImportPayloadToCollection(params: {
           ...incomingSession,
           id: cramSessions[existingIdx].id,
           deckId: targetDeckId,
+          cardIdsOrderJson: remapCardOrderJson(incomingSession.cardIdsOrderJson),
         };
       }
       continue;
     }
     const nextId = incomingSession.id;
     cramSessionIdxById.set(nextId, cramSessions.length);
-    cramSessions.push({ ...incomingSession, id: nextId, deckId: targetDeckId });
+    cramSessions.push({
+      ...incomingSession,
+      id: nextId,
+      deckId: targetDeckId,
+      cardIdsOrderJson: remapCardOrderJson(incomingSession.cardIdsOrderJson),
+    });
     cramSessionIdMap.set(incomingSession.id, nextId);
   }
 
@@ -2324,6 +2354,12 @@ export async function applyImportPayloadToCollection(params: {
     };
     const existingIdx = cramStateIdxById.get(incomingState.id);
     if (existingIdx !== undefined) {
+      if (strategy === 'KEEP_BOTH') {
+        const nextStateId = createUuid();
+        cramStateIdxById.set(nextStateId, cramQuestionStates.length);
+        cramQuestionStates.push({ ...normalizedState, id: nextStateId });
+        continue;
+      }
       if (
         strategy === 'MERGE' &&
         (incomingState.updatedAt ?? 0) > (cramQuestionStates[existingIdx].updatedAt ?? 0)

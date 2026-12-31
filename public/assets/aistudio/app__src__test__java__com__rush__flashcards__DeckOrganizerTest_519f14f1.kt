@@ -640,6 +640,35 @@ class DeckOrganizerTest {
         val stats = DeckOrganizer.computeHierarchicalDeckStats(listOf(deck), cards, emptyList(), nowMs = now)
         assertEquals(2, stats.getValue("d1").dueCards)
     }
+
+    @Test
+    fun `archived subdecks are excluded from recursive stats and queues unless includeArchived is true`() {
+        val parent = DeckEntity(id = "root", title = "Pharmacology", isMainDeck = true, isArchived = false)
+        val activeChild = DeckEntity(id = "sub-active", title = "Autonomics", parentDeckId = "root", isArchived = false)
+        val archivedChild = DeckEntity(id = "sub-arch", title = "Legacy Drugs", parentDeckId = "root", isArchived = true)
+        val allDecks = listOf(parent, activeChild, archivedChild)
+        val cards = listOf(
+            CardEntity(id = "c1", deckId = "sub-active", front = "Q1", back = "A1", status = CardStatus.NEW),
+            CardEntity(id = "c2", deckId = "sub-arch", front = "Q2", back = "A2", status = CardStatus.NEW)
+        )
+
+        assertEquals(
+            listOf("root", "sub-active"),
+            DeckOrganizer.collectDescendantDeckIds("root", allDecks, includeArchived = false)
+        )
+        assertEquals(
+            listOf("root", "sub-active", "sub-arch"),
+            DeckOrganizer.collectDescendantDeckIds("root", allDecks, includeArchived = true)
+        )
+
+        val modeStats = DeckOrganizer.computeDeckModeStats("root", allDecks, cards)
+        assertEquals(1, modeStats.totalCards)
+        assertEquals(1, modeStats.childDeckCount)
+
+        val hierarchical = DeckOrganizer.computeHierarchicalDeckStats(allDecks, cards, emptyList())
+        assertEquals(1, hierarchical.getValue("root").totalCards)
+        assertFalse(hierarchical.containsKey("sub-arch"))
+    }
 }
 
 

@@ -381,15 +381,18 @@ object AnalyticsEngine {
             existing = categorizationMetadata,
             now = nowMs
         )
+        val activeDecks = decks.filter { it.deletedAt == null && !it.isArchived }
+        val activeDeckIds = activeDecks.mapTo(HashSet()) { it.id }
+        val activeCards = cards.filter { it.deletedAt == null && it.deckId in activeDeckIds }
         val scheduledHistory = history
             .asSequence()
-            .filter { it.deletedAt == null && it.reviewType == ReviewType.SCHEDULED }
+            .filter { it.deletedAt == null && it.reviewType == ReviewType.SCHEDULED && it.deckId in activeDeckIds }
             .distinctBy { it.id }
             .toList()
-        val cardsByDeck = cards.groupBy { it.deckId }
+        val cardsByDeck = activeCards.groupBy { it.deckId }
         val historyByDeck = scheduledHistory.groupBy { it.deckId }
         val historyByCard = scheduledHistory.groupBy { it.cardId }
-        val parentIdsWithChildren = decks.mapNotNull { it.parentDeckId }.toSet()
+        val parentIdsWithChildren = activeDecks.mapNotNull { it.parentDeckId }.toSet()
 
         fun attachHierarchy(summary: DeckAnalyticsSummary): DeckAnalyticsSummary {
             val rec = resolvedMeta.records[summary.deck.id] ?: return summary
@@ -401,12 +404,12 @@ object AnalyticsEngine {
             )
         }
 
-        val majorDeckEntities = decks.filter { it.isMainDeck || it.parentDeckId == null }
-        val subdeckEntities = decks.filter { !it.isMainDeck && it.parentDeckId != null }
+        val majorDeckEntities = activeDecks.filter { it.isMainDeck || it.parentDeckId == null }
+        val subdeckEntities = activeDecks.filter { !it.isMainDeck && it.parentDeckId != null }
 
         val rawMajorSummaries = majorDeckEntities.map {
             attachHierarchy(
-                buildDeckSummary(it, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = true, nowMs = nowMs)
+                buildDeckSummary(it, activeDecks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = true, nowMs = nowMs)
             )
         }
         val maxMajorActivity = rawMajorSummaries.maxOfOrNull { it.totalActivityCount } ?: 0
@@ -422,7 +425,7 @@ object AnalyticsEngine {
 
         val rawSubdeckSummaries = subdeckEntities.map {
             attachHierarchy(
-                buildDeckSummary(it, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = false, nowMs = nowMs)
+                buildDeckSummary(it, activeDecks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = false, nowMs = nowMs)
             )
         }
         val maxSubdeckActivity = rawSubdeckSummaries.maxOfOrNull { it.totalActivityCount } ?: 0
@@ -488,7 +491,7 @@ object AnalyticsEngine {
 
         // Build lightweight lazy hierarchy index ONCE using single-pass per-deck numeric rollups
         val hierarchyIndex = buildLazyHierarchyIndex(
-            decks = decks,
+            decks = activeDecks,
             categories = categories,
             cardsByDeck = cardsByDeck,
             historyByDeck = historyByDeck,
@@ -503,8 +506,8 @@ object AnalyticsEngine {
         }
 
         val dailyRecResult = buildDailyRecommendations(
-            decks = decks,
-            cards = cards,
+            decks = activeDecks,
+            cards = activeCards,
             history = scheduledHistory,
             nowMs = nowMs,
             today = today,
@@ -513,7 +516,7 @@ object AnalyticsEngine {
         )
         val (coursesNeedingAttention, majorTopicsNeedingAttention) = buildStudyAttentionGroups(
             hierarchyIndex = hierarchyIndex,
-            decks = decks,
+            decks = activeDecks,
             cardsByDeck = cardsByDeck,
             historyByDeck = historyByDeck,
             historyByCard = historyByCard
@@ -529,8 +532,8 @@ object AnalyticsEngine {
                 .thenBy { it.masteryPercent }
                 .thenBy { it.name.lowercase() }
         )
-        val categoryProgress = buildCategoryProgress(categories, decks, cards, scheduledHistory)
-        val overview = buildCollectionOverview(cards, historyByCard)
+        val categoryProgress = buildCategoryProgress(categories, activeDecks, activeCards, scheduledHistory)
+        val overview = buildCollectionOverview(activeCards, historyByCard)
 
         return StudyAnalyticsDashboard(
             majorDecks = majorSummaries,
@@ -567,7 +570,8 @@ object AnalyticsEngine {
         history: List<ReviewHistoryEntity>
     ): DeckDetailAnalytics? {
         val deck = decks.firstOrNull { it.id == deckId } ?: return null
-        val includeDescendants = deck.isMainDeck || decks.any { it.parentDeckId == deck.id }
+        val visibleDecks = decks.filter { it.deletedAt == null && (!it.isArchived || it.id == deckId) }
+        val includeDescendants = deck.isMainDeck || visibleDecks.any { it.parentDeckId == deck.id }
         val scheduledHistory = history
             .asSequence()
             .filter { it.deletedAt == null && it.reviewType == ReviewType.SCHEDULED }
@@ -576,10 +580,10 @@ object AnalyticsEngine {
         val cardsByDeck = cards.groupBy { it.deckId }
         val historyByDeck = scheduledHistory.groupBy { it.deckId }
         val historyByCard = scheduledHistory.groupBy { it.cardId }
-        val summary = buildDeckSummary(deck, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = includeDescendants)
+        val summary = buildDeckSummary(deck, visibleDecks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = includeDescendants)
 
         val scopeIds = if (includeDescendants) {
-            DeckOrganizer.collectDescendantDeckIds(deck.id, decks).toSet()
+            DeckOrganizer.collectDescendantDeckIds(deck.id, visibleDecks, includeArchived = false).toSet()
         } else {
             setOf(deck.id)
         }

@@ -400,8 +400,17 @@ object DeckOrganizer {
      * Collects [rootDeckId] and all descendant deck IDs across arbitrary nesting levels,
      * with cycle protection.
      */
-    fun collectDescendantDeckIds(rootDeckId: String, allDecks: List<DeckEntity>): List<String> {
-        val childrenByParent = allDecks.groupBy { it.parentDeckId }
+    fun collectDescendantDeckIds(
+        rootDeckId: String,
+        allDecks: List<DeckEntity>,
+        includeArchived: Boolean = true
+    ): List<String> {
+        val eligibleDecks = if (includeArchived) {
+            allDecks.filter { it.deletedAt == null }
+        } else {
+            allDecks.filter { it.deletedAt == null && !it.isArchived }
+        }
+        val childrenByParent = eligibleDecks.groupBy { it.parentDeckId }
         val result = mutableListOf<String>()
         val visited = HashSet<String>()
         val queue = ArrayDeque<String>()
@@ -487,7 +496,7 @@ object DeckOrganizer {
         alreadyNewToday: Int = 0,
         alreadyReviewsToday: Int = 0
     ): List<CardEntity> {
-        val scopeIds = collectDescendantDeckIds(rootDeckId, allDecks)
+        val scopeIds = collectDescendantDeckIds(rootDeckId, allDecks, includeArchived = false)
         val scopedMap = scopeIds.associateWith { cardsByDeck[it].orEmpty() }
         return buildCombinedMainDeckQueue(
             scopedMap,
@@ -636,9 +645,9 @@ object DeckOrganizer {
         allCards: List<CardEntity>,
         nowMs: Long = System.currentTimeMillis()
     ): DeckModeStats {
-        val descendantIds = collectDescendantDeckIds(rootDeckId, allDecks)
+        val descendantIds = collectDescendantDeckIds(rootDeckId, allDecks, includeArchived = false)
         val scopeSet = descendantIds.toSet()
-        val directChildren = allDecks.count { it.parentDeckId == rootDeckId }
+        val directChildren = allDecks.count { it.parentDeckId == rootDeckId && it.deletedAt == null && !it.isArchived }
         val scopedCards = allCards.filter { it.deckId in scopeSet }
         val seen = HashSet<String>()
         val uniqueCards = scopedCards.filter { seen.add(it.id) }
@@ -918,9 +927,9 @@ object DeckOrganizer {
         legacyBasicCards: List<CardEntity> = emptyList(),
         nowMs: Long = System.currentTimeMillis()
     ): DeckModeStats {
-        val descendantIds = collectDescendantDeckIds(rootDeckId, allDecks)
+        val descendantIds = collectDescendantDeckIds(rootDeckId, allDecks, includeArchived = false)
         val aggByDeck = aggregates.associateBy { it.deckId }
-        val directChildren = allDecks.count { it.parentDeckId == rootDeckId }
+        val directChildren = allDecks.count { it.parentDeckId == rootDeckId && it.deletedAt == null && !it.isArchived }
 
         var total = 0
         var due = 0
@@ -1064,10 +1073,11 @@ object DeckOrganizer {
     ): Map<String, DeckWithStats> {
         val categoriesById = allCategories.associateBy { it.id }
         val cardsByDeck = projections.groupBy { it.deckId }
-        val directChildCountByParent = allDecks.groupingBy { it.parentDeckId }.eachCount()
+        val activeDecks = allDecks.filter { it.deletedAt == null && !it.isArchived }
+        val directChildCountByParent = activeDecks.groupingBy { it.parentDeckId }.eachCount()
 
         return allDecks.associate { deck ->
-            val scopeIds = collectDescendantDeckIds(deck.id, allDecks)
+            val scopeIds = collectDescendantDeckIds(deck.id, activeDecks, includeArchived = false)
             val seen = HashSet<String>()
             var total = 0
             var known = 0
@@ -1116,9 +1126,9 @@ object DeckOrganizer {
         projections: List<CardStatProjection>,
         nowMs: Long = System.currentTimeMillis()
     ): DeckModeStats {
-        val descendantIds = collectDescendantDeckIds(rootDeckId, allDecks)
+        val descendantIds = collectDescendantDeckIds(rootDeckId, allDecks, includeArchived = false)
         val scopeSet = descendantIds.toSet()
-        val directChildren = allDecks.count { it.parentDeckId == rootDeckId }
+        val directChildren = allDecks.count { it.parentDeckId == rootDeckId && it.deletedAt == null && !it.isArchived }
         val seen = HashSet<String>()
 
         var total = 0
@@ -1230,10 +1240,11 @@ object DeckOrganizer {
     ): Map<String, DeckWithStats> {
         val categoriesById = allCategories.associateBy { it.id }
         val cardsByDeck = allCards.groupBy { it.deckId }
-        val directChildCountByParent = allDecks.groupingBy { it.parentDeckId }.eachCount()
+        val activeDecks = allDecks.filter { it.deletedAt == null && !it.isArchived }
+        val directChildCountByParent = activeDecks.groupingBy { it.parentDeckId }.eachCount()
 
         return allDecks.associate { deck ->
-            val scopeIds = collectDescendantDeckIds(deck.id, allDecks)
+            val scopeIds = collectDescendantDeckIds(deck.id, activeDecks, includeArchived = false)
             val seen = HashSet<String>()
             val uniqueCards = ArrayList<CardEntity>()
             for (did in scopeIds) {

@@ -67,4 +67,44 @@ class UndoRedoManagerTest {
         assertEquals(a2, mgr.peekUndo())
         assertFalse(mgr.canRedo)
     }
+
+    @Test
+    fun `commitPopRedo stores replacement action with fresh history ID on undo stack`() {
+        val mgr = UndoRedoManager()
+        val card = CardEntity(id = "c1", deckId = "d1", front = "Q", back = "A")
+        val origHistory = ReviewHistoryEntity(
+            id = "hist-old",
+            cardId = "c1",
+            deckId = "d1",
+            rating = ReviewRating.GOOD,
+            previousIntervalDays = 0.0,
+            newIntervalDays = 4.0,
+            dueAt = 2000L,
+            difficultyAfter = 5.0,
+            stabilityAfter = 4.0,
+            reviewedAt = 1000L,
+            sessionId = "s1"
+        )
+        val original = UndoableAction.ReviewAction(
+            txId = "tx-1",
+            sessionId = "s1",
+            cardIndex = 0,
+            previousCardState = card,
+            updatedCardState = card.copy(status = CardStatus.REVIEW),
+            historyId = "hist-old",
+            historyEntry = origHistory
+        )
+        mgr.record(original)
+        assertTrue(mgr.commitPopUndo(original))
+
+        val reminted = original.copy(
+            historyId = "hist-new",
+            historyEntry = origHistory.copy(id = "hist-new", deletedAt = null)
+        )
+        assertTrue(mgr.commitPopRedo(original, reminted))
+        val topUndo = mgr.peekUndo() as UndoableAction.ReviewAction
+        assertEquals("hist-new", topUndo.historyId)
+        assertEquals("hist-new", topUndo.historyEntry?.id)
+        assertFalse(mgr.canRedo)
+    }
 }

@@ -36,6 +36,7 @@ import {
   buildDeckCategorizationLabel,
   collectDescendantDeckIds,
   computeHierarchicalDeckStats,
+  isCardDueForRecall,
 } from '../utils/deckOrganizer';
 import {
   formatHierarchyPath,
@@ -241,8 +242,8 @@ export function DeckDetailView({
       total: scopedCards.length,
       flashcardCount: flashcards.length,
       mcqCount: mcqs.length,
-      flashcardDue: flashcards.filter((c) => !c.dueAt || c.dueAt <= now).length,
-      mcqDue: mcqs.filter((c) => !c.dueAt || c.dueAt <= now).length,
+      flashcardDue: flashcards.filter((c) => isCardDueForRecall(c, now)).length,
+      mcqDue: mcqs.filter((c) => isCardDueForRecall(c, now)).length,
     };
   }, [scopedCards]);
 

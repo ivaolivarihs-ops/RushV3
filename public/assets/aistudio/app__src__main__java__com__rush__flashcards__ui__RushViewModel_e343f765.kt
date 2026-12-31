@@ -505,8 +505,19 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val cramWriteMutex = Mutex()
     private val undoRedoMutex = Mutex()
     private val reviewPersistMutex = Mutex()
+    private val cramMutationSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var activeReviewerSessionId: String? = null
     @Volatile private var activeReviewerDeckScopeIds: Set<String> = emptySet()
+
+    private fun mergePersistedCramSession(
+        current: CramSessionEntity,
+        persisted: CramSessionEntity
+    ): CramSessionEntity {
+        return persisted.copy(
+            currentIndex = current.currentIndex,
+            cardIdsOrderJson = current.cardIdsOrderJson
+        )
+    }
 
     fun registerActiveReviewerSession(sessionId: String, deckScopeIds: Set<String>) {
         activeReviewerSessionId = sessionId
@@ -1808,52 +1819,61 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 undoRedoManager.beginApplying()
                 try {
-                    repo.applyUndo(action)
-                    undoRedoManager.commitPopUndo(action)
-                    analyticsDirty = true
                     if (action is UndoableAction.CramEvaluationAction) {
-                        val refreshedSession = _activeMcqCramSession.value.session
-                        if (refreshedSession?.id == action.sessionId) {
-                            val updatedCards = _activeMcqCramSession.value.orderedCards.map { c ->
-                                if (c.id == action.previousCardState.id) action.previousCardState else c
-                            }
-                            val prevState = _activeMcqCramSession.value.questionStatesByCardId[action.previousCardState.id]
-                            val restoredEval = action.previousEvaluationName?.let {
-                                runCatching { CramEvaluation.valueOf(it) }.getOrNull()
-                            }
-                            val nextStates = if (prevState != null) {
-                                _activeMcqCramSession.value.questionStatesByCardId + (
-                                    action.previousCardState.id to prevState.copy(
-                                        selectedChoiceLabel = action.previousSelectedChoiceLabel,
-                                        evaluation = restoredEval,
-                                        isSkipped = action.previousIsSkipped,
-                                        isRationaleRevealed = action.previousIsRationaleRevealed
+                        cramWriteMutex.withLock {
+                            cramMutationSeq.incrementAndGet()
+                            repo.applyUndo(action)
+                            undoRedoManager.commitPopUndo(action)
+                            analyticsDirty = true
+                            val refreshedSession = _activeMcqCramSession.value.session
+                            if (refreshedSession?.id == action.sessionId) {
+                                val updatedCards = _activeMcqCramSession.value.orderedCards.map { c ->
+                                    if (c.id == action.previousCardState.id) action.previousCardState else c
+                                }
+                                val prevState = _activeMcqCramSession.value.questionStatesByCardId[action.previousCardState.id]
+                                val restoredEval = action.previousEvaluationName?.let {
+                                    runCatching { CramEvaluation.valueOf(it) }.getOrNull()
+                                }
+                                val nextStates = if (prevState != null) {
+                                    _activeMcqCramSession.value.questionStatesByCardId + (
+                                        action.previousCardState.id to prevState.copy(
+                                            selectedChoiceLabel = action.previousSelectedChoiceLabel,
+                                            evaluation = restoredEval,
+                                            isSkipped = action.previousIsSkipped,
+                                            isRationaleRevealed = action.previousIsRationaleRevealed
+                                        )
                                     )
-                                )
-                            } else {
-                                _activeMcqCramSession.value.questionStatesByCardId
-                            }
-                            _activeMcqCramSession.update { st ->
-                                val summary = CramSessionEngine.computeScoreSummary(
-                                    st.session?.totalQuestions ?: updatedCards.size,
-                                    nextStates.values
-                                )
-                                st.copy(
-                                    orderedCards = updatedCards,
-                                    questionStatesByCardId = nextStates,
-                                    session = st.session?.copy(
-                                        status = CramSessionStatus.IN_PROGRESS,
-                                        completedAt = null,
-                                        currentIndex = action.cardIndex.coerceIn(0, (updatedCards.size - 1).coerceAtLeast(0)),
-                                        evaluatedCount = summary.evaluatedCount,
-                                        correctCount = summary.correctCount,
-                                        wrongCount = summary.wrongCount,
-                                        scoreOutOf100 = summary.scoreOutOf100,
-                                        accuracyPercent = summary.accuracyPercent
+                                } else {
+                                    _activeMcqCramSession.value.questionStatesByCardId
+                                }
+                                val targetIndex = action.cardIndex.coerceIn(0, (updatedCards.size - 1).coerceAtLeast(0))
+                                repo.updateCramSessionProgress(action.sessionId, targetIndex)
+                                _activeMcqCramSession.update { st ->
+                                    val summary = CramSessionEngine.computeScoreSummary(
+                                        st.session?.totalQuestions ?: updatedCards.size,
+                                        nextStates.values
                                     )
-                                )
+                                    st.copy(
+                                        orderedCards = updatedCards,
+                                        questionStatesByCardId = nextStates,
+                                        session = st.session?.copy(
+                                            status = CramSessionStatus.IN_PROGRESS,
+                                            completedAt = null,
+                                            currentIndex = targetIndex,
+                                            evaluatedCount = summary.evaluatedCount,
+                                            correctCount = summary.correctCount,
+                                            wrongCount = summary.wrongCount,
+                                            scoreOutOf100 = summary.scoreOutOf100,
+                                            accuracyPercent = summary.accuracyPercent
+                                        )
+                                    )
+                                }
                             }
                         }
+                    } else {
+                        repo.applyUndo(action)
+                        undoRedoManager.commitPopUndo(action)
+                        analyticsDirty = true
                     }
                     _reviewerHistorySyncEvent.value = ReviewerHistorySyncEvent(action = action, isRedo = false)
                     onRestored?.invoke(action)
@@ -1879,53 +1899,64 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 undoRedoManager.beginApplying()
                 try {
-                    repo.applyRedo(action)
-                    undoRedoManager.commitPopRedo(action)
-                    analyticsDirty = true
-                    if (action is UndoableAction.CramEvaluationAction) {
-                        val refreshedSession = _activeMcqCramSession.value.session
-                        if (refreshedSession?.id == action.sessionId) {
-                            val updatedCards = _activeMcqCramSession.value.orderedCards.map { c ->
-                                if (c.id == action.updatedCardState.id) action.updatedCardState else c
-                            }
-                            val existingState = _activeMcqCramSession.value.questionStatesByCardId[action.updatedCardState.id]
-                            val nextEval = action.newEvaluationName?.let {
-                                runCatching { CramEvaluation.valueOf(it) }.getOrNull()
-                            }
-                            val nextStates = if (existingState != null) {
-                                _activeMcqCramSession.value.questionStatesByCardId + (
-                                    action.updatedCardState.id to existingState.copy(
-                                        selectedChoiceLabel = action.newSelectedChoiceLabel ?: existingState.selectedChoiceLabel,
-                                        evaluation = nextEval,
-                                        isSkipped = nextEval == null,
-                                        isRationaleRevealed = if (nextEval != null) true else action.previousIsRationaleRevealed
+                    val committedAction: UndoableAction = if (action is UndoableAction.CramEvaluationAction) {
+                        cramWriteMutex.withLock {
+                            cramMutationSeq.incrementAndGet()
+                            val redone = repo.applyRedo(action) as UndoableAction.CramEvaluationAction
+                            undoRedoManager.commitPopRedo(action, redone)
+                            analyticsDirty = true
+                            val refreshedSession = _activeMcqCramSession.value.session
+                            if (refreshedSession?.id == redone.sessionId) {
+                                val updatedCards = _activeMcqCramSession.value.orderedCards.map { c ->
+                                    if (c.id == redone.updatedCardState.id) redone.updatedCardState else c
+                                }
+                                val existingState = _activeMcqCramSession.value.questionStatesByCardId[redone.updatedCardState.id]
+                                val nextEval = redone.newEvaluationName?.let {
+                                    runCatching { CramEvaluation.valueOf(it) }.getOrNull()
+                                }
+                                val nextStates = if (existingState != null) {
+                                    _activeMcqCramSession.value.questionStatesByCardId + (
+                                        redone.updatedCardState.id to existingState.copy(
+                                            selectedChoiceLabel = redone.newSelectedChoiceLabel ?: existingState.selectedChoiceLabel,
+                                            evaluation = nextEval,
+                                            isSkipped = nextEval == null,
+                                            isRationaleRevealed = if (nextEval != null) true else redone.previousIsRationaleRevealed
+                                        )
                                     )
-                                )
-                            } else {
-                                _activeMcqCramSession.value.questionStatesByCardId
-                            }
-                            _activeMcqCramSession.update { st ->
-                                val summary = CramSessionEngine.computeScoreSummary(
-                                    st.session?.totalQuestions ?: updatedCards.size,
-                                    nextStates.values
-                                )
-                                st.copy(
-                                    orderedCards = updatedCards,
-                                    questionStatesByCardId = nextStates,
-                                    session = st.session?.copy(
-                                        currentIndex = action.cardIndex.coerceIn(0, (updatedCards.size - 1).coerceAtLeast(0)),
-                                        evaluatedCount = summary.evaluatedCount,
-                                        correctCount = summary.correctCount,
-                                        wrongCount = summary.wrongCount,
-                                        scoreOutOf100 = summary.scoreOutOf100,
-                                        accuracyPercent = summary.accuracyPercent
+                                } else {
+                                    _activeMcqCramSession.value.questionStatesByCardId
+                                }
+                                val targetIndex = redone.cardIndex.coerceIn(0, (updatedCards.size - 1).coerceAtLeast(0))
+                                repo.updateCramSessionProgress(redone.sessionId, targetIndex)
+                                _activeMcqCramSession.update { st ->
+                                    val summary = CramSessionEngine.computeScoreSummary(
+                                        st.session?.totalQuestions ?: updatedCards.size,
+                                        nextStates.values
                                     )
-                                )
+                                    st.copy(
+                                        orderedCards = updatedCards,
+                                        questionStatesByCardId = nextStates,
+                                        session = st.session?.copy(
+                                            currentIndex = targetIndex,
+                                            evaluatedCount = summary.evaluatedCount,
+                                            correctCount = summary.correctCount,
+                                            wrongCount = summary.wrongCount,
+                                            scoreOutOf100 = summary.scoreOutOf100,
+                                            accuracyPercent = summary.accuracyPercent
+                                        )
+                                    )
+                                }
                             }
+                            redone
                         }
+                    } else {
+                        val redone = repo.applyRedo(action)
+                        undoRedoManager.commitPopRedo(action, redone)
+                        analyticsDirty = true
+                        redone
                     }
-                    _reviewerHistorySyncEvent.value = ReviewerHistorySyncEvent(action = action, isRedo = true)
-                    onRestored?.invoke(action)
+                    _reviewerHistorySyncEvent.value = ReviewerHistorySyncEvent(action = committedAction, isRedo = true)
+                    onRestored?.invoke(committedAction)
                 } finally {
                     undoRedoManager.endApplying()
                     syncUndoState()
@@ -1940,7 +1971,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 val action = undoRedoManager.peekUndo() ?: return@withLock
                 undoRedoManager.beginApplying()
                 try {
-                    repo.applyUndo(action)
+                    if (action is UndoableAction.CramEvaluationAction) {
+                        cramWriteMutex.withLock {
+                            cramMutationSeq.incrementAndGet()
+                            repo.applyUndo(action)
+                        }
+                    } else {
+                        repo.applyUndo(action)
+                    }
                     undoRedoManager.commitPopUndo(action)
                     analyticsDirty = true
                     when (action) {
@@ -1978,8 +2016,15 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 val action = undoRedoManager.peekRedo() ?: return@withLock
                 undoRedoManager.beginApplying()
                 try {
-                    repo.applyRedo(action)
-                    undoRedoManager.commitPopRedo(action)
+                    val redoneAction = if (action is UndoableAction.CramEvaluationAction) {
+                        cramWriteMutex.withLock {
+                            cramMutationSeq.incrementAndGet()
+                            repo.applyRedo(action)
+                        }
+                    } else {
+                        repo.applyRedo(action)
+                    }
+                    undoRedoManager.commitPopRedo(action, redoneAction)
                     analyticsDirty = true
                 } finally {
                     undoRedoManager.endApplying()
@@ -3562,25 +3607,28 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 questionStatesByCardId = updatedList.associateBy { it.cardId }
             )
         }
+        val opSeq = cramMutationSeq.incrementAndGet()
         viewModelScope.launch {
-            val persisted = cramWriteMutex.withLock {
-                repo.saveCramChoiceAndScore(
-                    sessionId = sessionId,
-                    cardId = cardId,
-                    orderIndex = orderIndex,
-                    selectedChoiceLabel = normalizedLabel,
-                    autoEvaluation = autoEvaluation
-                )
-            }
-            if (persisted != null) {
-                _activeMcqCramSession.update { state ->
-                    val current = state.session ?: return@update state
-                    if (current.id != sessionId) state
-                    else if (current.status == CramSessionStatus.COMPLETED && persisted.first.status != CramSessionStatus.COMPLETED) state
-                    else state.copy(
-                        session = persisted.first,
-                        questionStatesByCardId = persisted.second.associateBy { it.cardId }
+            undoRedoMutex.withLock {
+                val persisted = cramWriteMutex.withLock {
+                    repo.saveCramChoiceAndScore(
+                        sessionId = sessionId,
+                        cardId = cardId,
+                        orderIndex = orderIndex,
+                        selectedChoiceLabel = normalizedLabel,
+                        autoEvaluation = autoEvaluation
                     )
+                }
+                if (persisted != null && cramMutationSeq.get() == opSeq) {
+                    _activeMcqCramSession.update { state ->
+                        val current = state.session ?: return@update state
+                        if (current.id != sessionId) state
+                        else if (current.status == CramSessionStatus.COMPLETED && persisted.first.status != CramSessionStatus.COMPLETED) state
+                        else state.copy(
+                            session = mergePersistedCramSession(current, persisted.first),
+                            questionStatesByCardId = persisted.second.associateBy { it.cardId }
+                        )
+                    }
                 }
             }
         }
@@ -3594,6 +3642,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         val shouldRecordSkipUndo = beforeCard != null &&
             beforeSnapshot.session?.id == sessionId &&
             beforeQState?.evaluation == null
+        val opSeq = cramMutationSeq.incrementAndGet()
 
         _activeMcqCramSession.update { state ->
             val currentSession = state.session ?: return@update state
@@ -3611,37 +3660,39 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 questionStatesByCardId = updatedList.associateBy { it.cardId }
             )
         }
-        if (shouldRecordSkipUndo && beforeCard != null) {
-            undoRedoManager.record(
-                UndoableAction.CramEvaluationAction(
-                    txId = java.util.UUID.randomUUID().toString(),
-                    sessionId = sessionId,
-                    cardIndex = orderIndex,
-                    previousCardState = beforeCard,
-                    updatedCardState = beforeCard,
-                    previousSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
-                    newSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
-                    previousEvaluationName = null,
-                    newEvaluationName = null,
-                    previousIsSkipped = beforeQState?.isSkipped == true,
-                    previousIsRationaleRevealed = beforeQState?.isRationaleRevealed == true
-                )
-            )
-            syncUndoState()
-        }
         viewModelScope.launch {
-            val persisted = cramWriteMutex.withLock {
-                repo.markCramQuestionSkippedIfUnevaluated(sessionId, cardId, orderIndex)
-            }
-            if (persisted != null) {
-                _activeMcqCramSession.update { state ->
-                    val current = state.session ?: return@update state
-                    if (current.id != sessionId) state
-                    else if (current.status == CramSessionStatus.COMPLETED && persisted.first.status != CramSessionStatus.COMPLETED) state
-                    else state.copy(
-                        session = persisted.first,
-                        questionStatesByCardId = persisted.second.associateBy { it.cardId }
+            undoRedoMutex.withLock {
+                val persisted = cramWriteMutex.withLock {
+                    repo.markCramQuestionSkippedIfUnevaluated(sessionId, cardId, orderIndex)
+                }
+                if (shouldRecordSkipUndo && beforeCard != null && persisted != null) {
+                    undoRedoManager.record(
+                        UndoableAction.CramEvaluationAction(
+                            txId = java.util.UUID.randomUUID().toString(),
+                            sessionId = sessionId,
+                            cardIndex = orderIndex,
+                            previousCardState = beforeCard,
+                            updatedCardState = beforeCard,
+                            previousSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
+                            newSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
+                            previousEvaluationName = null,
+                            newEvaluationName = null,
+                            previousIsSkipped = beforeQState?.isSkipped == true,
+                            previousIsRationaleRevealed = beforeQState?.isRationaleRevealed == true
+                        )
                     )
+                    syncUndoState()
+                }
+                if (persisted != null && cramMutationSeq.get() == opSeq) {
+                    _activeMcqCramSession.update { state ->
+                        val current = state.session ?: return@update state
+                        if (current.id != sessionId) state
+                        else if (current.status == CramSessionStatus.COMPLETED && persisted.first.status != CramSessionStatus.COMPLETED) state
+                        else state.copy(
+                            session = mergePersistedCramSession(current, persisted.first),
+                            questionStatesByCardId = persisted.second.associateBy { it.cardId }
+                        )
+                    }
                 }
             }
         }
@@ -3649,6 +3700,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun revealMcqCramRationale(sessionId: String, cardId: String, orderIndex: Int) {
         val now = System.currentTimeMillis()
+        val opSeq = cramMutationSeq.incrementAndGet()
         _activeMcqCramSession.update { state ->
             if (state.session?.id != sessionId) return@update state
             val prev = state.questionStatesByCardId[cardId]
@@ -3673,13 +3725,15 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch {
-            val persisted = cramWriteMutex.withLock {
-                repo.saveCramRationaleRevealed(sessionId, cardId, orderIndex)
-            }
-            if (persisted != null) {
-                _activeMcqCramSession.update { state ->
-                    if (state.session?.id != sessionId) state
-                    else state.copy(questionStatesByCardId = state.questionStatesByCardId + (cardId to persisted))
+            undoRedoMutex.withLock {
+                val persisted = cramWriteMutex.withLock {
+                    repo.saveCramRationaleRevealed(sessionId, cardId, orderIndex)
+                }
+                if (persisted != null && cramMutationSeq.get() == opSeq) {
+                    _activeMcqCramSession.update { state ->
+                        if (state.session?.id != sessionId) state
+                        else state.copy(questionStatesByCardId = state.questionStatesByCardId + (cardId to persisted))
+                    }
                 }
             }
         }
@@ -3695,6 +3749,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         val beforeSnapshot = _activeMcqCramSession.value
         val beforeCard = beforeSnapshot.orderedCards.firstOrNull { it.id == cardId }
         val beforeQState = beforeSnapshot.questionStatesByCardId[cardId]
+        val opSeq = cramMutationSeq.incrementAndGet()
 
         _activeMcqCramSession.update { state ->
             val currentSession = state.session ?: return@update state
@@ -3714,69 +3769,73 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch {
-            var updatedCardAfterEvidence: CardEntity? = beforeCard
-            if (beforeCard != null && CardTypeDetector.resolveEffectiveCardType(beforeCard) == CardType.MULTIPLE_CHOICE) {
-                val mcqMeta = CardTypeDetector.parseMcqMetadata(beforeCard.typeMetadataJson)
-                    ?: CardTypeDetector.detect(
-                        front = beforeCard.front,
-                        back = beforeCard.back,
-                        notes = beforeCard.notes,
-                        existingMetadataJson = beforeCard.typeMetadataJson,
-                        currentCardType = beforeCard.cardType
-                    ).mcqMetadata
-                if (mcqMeta != null) {
-                    val selectedLabels = McqAdaptiveEngine.decodeSelectedLabels(beforeQState?.selectedChoiceLabel)
-                    val isMulti = McqAdaptiveEngine.resolveEffectiveMultiSelect(
-                        mcqMeta.question.ifBlank { beforeCard.front },
-                        mcqMeta
-                    )
-                    updatedCardAfterEvidence = recordMcqAdaptiveEvidence(
-                        card = beforeCard,
-                        fallbackMcq = mcqMeta,
-                        selectedLabels = selectedLabels,
-                        isRight = evaluation == CramEvaluation.RIGHT,
-                        isMultiSelect = isMulti
-                    )
-                    _activeMcqCramSession.update { st ->
-                        if (st.session?.id != sessionId) st
-                        else st.copy(
-                            orderedCards = st.orderedCards.map { c ->
-                                if (c.id == cardId) updatedCardAfterEvidence!! else c
+            undoRedoMutex.withLock {
+                cramWriteMutex.withLock {
+                    var updatedCardAfterEvidence: CardEntity? = beforeCard
+                    if (beforeCard != null && CardTypeDetector.resolveEffectiveCardType(beforeCard) == CardType.MULTIPLE_CHOICE) {
+                        val mcqMeta = CardTypeDetector.parseMcqMetadata(beforeCard.typeMetadataJson)
+                            ?: CardTypeDetector.detect(
+                                front = beforeCard.front,
+                                back = beforeCard.back,
+                                notes = beforeCard.notes,
+                                existingMetadataJson = beforeCard.typeMetadataJson,
+                                currentCardType = beforeCard.cardType
+                            ).mcqMetadata
+                        if (mcqMeta != null) {
+                            val selectedLabels = McqAdaptiveEngine.decodeSelectedLabels(beforeQState?.selectedChoiceLabel)
+                            val isMulti = McqAdaptiveEngine.resolveEffectiveMultiSelect(
+                                mcqMeta.question.ifBlank { beforeCard.front },
+                                mcqMeta
+                            )
+                            updatedCardAfterEvidence = recordMcqAdaptiveEvidence(
+                                card = beforeCard,
+                                fallbackMcq = mcqMeta,
+                                selectedLabels = selectedLabels,
+                                isRight = evaluation == CramEvaluation.RIGHT,
+                                isMultiSelect = isMulti
+                            )
+                            if (cramMutationSeq.get() == opSeq) {
+                                _activeMcqCramSession.update { st ->
+                                    if (st.session?.id != sessionId) st
+                                    else st.copy(
+                                        orderedCards = st.orderedCards.map { c ->
+                                            if (c.id == cardId) updatedCardAfterEvidence!! else c
+                                        }
+                                    )
+                                }
                             }
-                        )
+                        }
                     }
-                }
-            }
-            if (beforeCard != null) {
-                undoRedoManager.record(
-                    UndoableAction.CramEvaluationAction(
-                        txId = java.util.UUID.randomUUID().toString(),
-                        sessionId = sessionId,
-                        cardIndex = orderIndex,
-                        previousCardState = beforeCard,
-                        updatedCardState = updatedCardAfterEvidence ?: beforeCard,
-                        previousSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
-                        newSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
-                        previousEvaluationName = beforeQState?.evaluation?.name,
-                        newEvaluationName = evaluation.name,
-                        previousIsSkipped = beforeQState?.isSkipped == true,
-                        previousIsRationaleRevealed = beforeQState?.isRationaleRevealed == true
-                    )
-                )
-                syncUndoState()
-            }
-            val persisted = cramWriteMutex.withLock {
-                repo.saveCramManualEvaluation(sessionId, cardId, orderIndex, evaluation)
-            }
-            if (persisted != null) {
-                _activeMcqCramSession.update { state ->
-                    val current = state.session ?: return@update state
-                    if (current.id != sessionId) state
-                    else if (current.status == CramSessionStatus.COMPLETED && persisted.first.status != CramSessionStatus.COMPLETED) state
-                    else state.copy(
-                        session = persisted.first,
-                        questionStatesByCardId = persisted.second.associateBy { it.cardId }
-                    )
+                    val persisted = repo.saveCramManualEvaluation(sessionId, cardId, orderIndex, evaluation)
+                    if (beforeCard != null) {
+                        undoRedoManager.record(
+                            UndoableAction.CramEvaluationAction(
+                                txId = java.util.UUID.randomUUID().toString(),
+                                sessionId = sessionId,
+                                cardIndex = orderIndex,
+                                previousCardState = beforeCard,
+                                updatedCardState = updatedCardAfterEvidence ?: beforeCard,
+                                previousSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
+                                newSelectedChoiceLabel = beforeQState?.selectedChoiceLabel,
+                                previousEvaluationName = beforeQState?.evaluation?.name,
+                                newEvaluationName = evaluation.name,
+                                previousIsSkipped = beforeQState?.isSkipped == true,
+                                previousIsRationaleRevealed = beforeQState?.isRationaleRevealed == true
+                            )
+                        )
+                        syncUndoState()
+                    }
+                    if (persisted != null && cramMutationSeq.get() == opSeq) {
+                        _activeMcqCramSession.update { state ->
+                            val current = state.session ?: return@update state
+                            if (current.id != sessionId) state
+                            else if (current.status == CramSessionStatus.COMPLETED && persisted.first.status != CramSessionStatus.COMPLETED) state
+                            else state.copy(
+                                session = mergePersistedCramSession(current, persisted.first),
+                                questionStatesByCardId = persisted.second.associateBy { it.cardId }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -3791,8 +3850,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(session = s.copy(currentIndex = clamped, updatedAt = now))
         }
         viewModelScope.launch {
-            cramWriteMutex.withLock {
-                repo.updateCramSessionProgress(sessionId, nextIndex)
+            undoRedoMutex.withLock {
+                cramWriteMutex.withLock {
+                    repo.updateCramSessionProgress(sessionId, nextIndex)
+                }
             }
         }
     }
@@ -3820,14 +3881,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch {
-            cramWriteMutex.withLock {
-                repo.updateCramSessionProgress(sessionId, fromIndex, reorderedIds)
+            undoRedoMutex.withLock {
+                cramWriteMutex.withLock {
+                    repo.updateCramSessionProgress(sessionId, fromIndex, reorderedIds)
+                }
             }
         }
     }
 
     fun completeMcqCramSession(sessionId: String) {
         val now = System.currentTimeMillis()
+        val opSeq = cramMutationSeq.incrementAndGet()
         _activeMcqCramSession.update { state ->
             val s = state.session ?: return@update state
             if (s.id != sessionId) return@update state
@@ -3839,16 +3903,18 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(session = finalized)
         }
         viewModelScope.launch {
-            val persisted = cramWriteMutex.withLock {
-                repo.completeCramSession(sessionId)
-            }
-            if (persisted != null) {
-                _activeMcqCramSession.update { state ->
-                    if (state.session?.id != sessionId) state
-                    else state.copy(
-                        session = persisted.first,
-                        questionStatesByCardId = persisted.second.associateBy { it.cardId }
-                    )
+            undoRedoMutex.withLock {
+                val persisted = cramWriteMutex.withLock {
+                    repo.completeCramSession(sessionId)
+                }
+                if (persisted != null && cramMutationSeq.get() == opSeq) {
+                    _activeMcqCramSession.update { state ->
+                        if (state.session?.id != sessionId) state
+                        else state.copy(
+                            session = persisted.first,
+                            questionStatesByCardId = persisted.second.associateBy { it.cardId }
+                        )
+                    }
                 }
             }
         }

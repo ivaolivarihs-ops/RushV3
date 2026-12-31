@@ -51,6 +51,7 @@ abstract class RushDatabase : RoomDatabase() {
         private var INSTANCE: RushDatabase? = null
 
         const val DATABASE_NAME = "rush_flashcards.db"
+        const val CURRENT_SCHEMA_VERSION = 18
 
         private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
             return db.query("PRAGMA table_info($table)").use { cursor ->
@@ -639,9 +640,41 @@ abstract class RushDatabase : RoomDatabase() {
         }
 
         /**
-         * Creates an immutable safety copy of the SQLite database (+ WAL/SHM journals) in
-         * `filesDir/db_recovery_backups/` before any manual recovery action. Never deletes
-         * or resets the live database.
+         * Reads the existing SQLite `PRAGMA user_version` of [dbFile] without opening Room.
+         * Uses read-only [android.database.sqlite.SQLiteDatabase] first (so WAL-updated headers
+         * are respected) and falls back to reading SQLite header bytes 60..63 directly.
+         */
+        internal fun readExistingSchemaVersion(dbFile: java.io.File): Int? {
+            if (!dbFile.exists() || dbFile.length() < 100L) return null
+            val fromSqlite = runCatching {
+                android.database.sqlite.SQLiteDatabase.openDatabase(
+                    dbFile.absolutePath,
+                    null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+                ).use { it.version }
+            }.getOrNull()
+            if (fromSqlite != null && fromSqlite > 0) return fromSqlite
+
+            return runCatching {
+                java.io.RandomAccessFile(dbFile, "r").use { raf ->
+                    if (raf.length() >= 64L) {
+                        raf.seek(60L)
+                        val b0 = raf.read()
+                        val b1 = raf.read()
+                        val b2 = raf.read()
+                        val b3 = raf.read()
+                        if (b0 >= 0 && b1 >= 0 && b2 >= 0 && b3 >= 0) {
+                            (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+                        } else null
+                    } else null
+                }
+            }.getOrNull()
+        }
+
+        /**
+         * Creates a verified immutable safety copy of the SQLite database (+ WAL/SHM journals) in
+         * `filesDir/db_recovery_backups/` before schema migrations or manual recovery actions.
+         * Never deletes or resets the live database. Returns null if the copy cannot be verified.
          */
         fun backupDatabaseForSafety(context: Context, reason: String = "migration_safety"): java.io.File? {
             return runCatching {
@@ -652,11 +685,26 @@ abstract class RushDatabase : RoomDatabase() {
                 val safeReason = reason.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32)
                 val stamp = System.currentTimeMillis()
                 val destMain = java.io.File(backupDir, "${DATABASE_NAME}.${safeReason}.${stamp}.bak")
+                val expectedMainLen = dbFile.length()
                 dbFile.copyTo(destMain, overwrite = true)
-                listOf("-wal", "-shm").forEach { suffix ->
+                if (!destMain.exists() || destMain.length() != expectedMainLen) {
+                    runCatching { destMain.delete() }
+                    return@runCatching null
+                }
+                val copiedJournals = mutableListOf<java.io.File>()
+                for (suffix in listOf("-wal", "-shm")) {
                     val journal = java.io.File("${dbFile.absolutePath}$suffix")
                     if (journal.exists() && journal.length() > 0L) {
-                        journal.copyTo(java.io.File("${destMain.absolutePath}$suffix"), overwrite = true)
+                        val destJournal = java.io.File("${destMain.absolutePath}$suffix")
+                        val expectedJournalLen = journal.length()
+                        journal.copyTo(destJournal, overwrite = true)
+                        if (!destJournal.exists() || destJournal.length() != expectedJournalLen) {
+                            runCatching { destMain.delete() }
+                            copiedJournals.forEach { runCatching { it.delete() } }
+                            runCatching { destJournal.delete() }
+                            return@runCatching null
+                        }
+                        copiedJournals.add(destJournal)
                     }
                 }
                 // Retain the 5 most recent safety snapshots to avoid unbounded disk growth.
@@ -672,13 +720,42 @@ abstract class RushDatabase : RoomDatabase() {
             }.getOrNull()
         }
 
+        /**
+         * Ensures a verified safety backup exists on disk BEFORE Room opens and executes any
+         * schema upgrade (`existingVersion < targetVersion`). Skips fresh installs and already
+         * up-to-date databases so normal startup pays zero copy overhead.
+         */
+        internal fun ensurePreMigrationBackupIfNeeded(
+            context: Context,
+            targetVersion: Int = CURRENT_SCHEMA_VERSION
+        ): java.io.File? {
+            val appCtx = context.applicationContext
+            val dbFile = appCtx.getDatabasePath(DATABASE_NAME)
+            if (!dbFile.exists() || dbFile.length() <= 0L) return null
+            val existingVersion = readExistingSchemaVersion(dbFile)
+            if (existingVersion != null && existingVersion >= targetVersion) return null
+            val fromLabel = existingVersion?.toString() ?: "unknown"
+            val backup = backupDatabaseForSafety(
+                appCtx,
+                "pre_migration_v${fromLabel}_to_v${targetVersion}"
+            )
+            if (backup == null || !backup.exists() || backup.length() != dbFile.length()) {
+                throw IllegalStateException(
+                    "Aborted Room migration v$fromLabel -> v$targetVersion: failed to create verified safety backup of $DATABASE_NAME"
+                )
+            }
+            return backup
+        }
+
         fun getInstance(context: Context): RushDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: run {
                     val appCtx = context.applicationContext
+                    // Always create a verified recovery snapshot BEFORE Room runs any schema migration.
+                    ensurePreMigrationBackupIfNeeded(appCtx, CURRENT_SCHEMA_VERSION)
                     // Never use fallbackToDestructiveMigration(): preserve existing user study data
                     // across all schema upgrades; if a schema mismatch ever occurs, fail safely
-                    // after snapping a recovery backup rather than silently wiping cards/history.
+                    // with the pre-migration backup intact rather than silently wiping cards/history.
                     Room.databaseBuilder(
                         appCtx,
                         RushDatabase::class.java,

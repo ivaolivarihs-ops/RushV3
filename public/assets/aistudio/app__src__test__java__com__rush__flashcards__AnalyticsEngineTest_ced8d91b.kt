@@ -765,5 +765,31 @@ class AnalyticsEngineTest {
         )
         assertEquals(6.0, dashboard.avgStabilityDays, 0.01)
     }
+
+    @Test
+    fun `buildDashboard excludes archived decks and subdecks from summaries while preserving categorizationMetadata`() {
+        val activeMain = DeckEntity(id = "d-active", title = "Active Cardiology", isMainDeck = true, isArchived = false)
+        val archivedSub = DeckEntity(
+            id = "d-arch-sub",
+            title = "Archived ECG",
+            parentDeckId = "d-active",
+            isArchived = true
+        )
+        val archivedMain = DeckEntity(id = "d-arch-main", title = "Archived Old Course", isMainDeck = true, isArchived = true)
+        val cards = listOf(
+            CardEntity(id = "c-active", deckId = "d-active", front = "Q1", back = "A1", status = CardStatus.REVIEW, reviewCount = 2),
+            CardEntity(id = "c-arch-sub", deckId = "d-arch-sub", front = "Q2", back = "A2", status = CardStatus.REVIEW, reviewCount = 5),
+            CardEntity(id = "c-arch-main", deckId = "d-arch-main", front = "Q3", back = "A3", status = CardStatus.NEW)
+        )
+        val dashboard = AnalyticsEngine.buildDashboard(
+            decks = listOf(activeMain, archivedSub, archivedMain),
+            cards = cards,
+            history = emptyList()
+        )
+        assertEquals(listOf("d-active"), dashboard.majorDecks.map { it.deck.id })
+        assertTrue(dashboard.subdecks.none { it.deck.id == "d-arch-sub" })
+        assertEquals(1, dashboard.majorDecks.single().availableCards)
+        assertTrue(dashboard.categorizationMetadata.records.containsKey("d-arch-main"))
+    }
 }
 

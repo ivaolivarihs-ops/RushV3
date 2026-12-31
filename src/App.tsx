@@ -76,6 +76,7 @@ import {
   clearLastStoragePersistenceError,
   flushPendingCollectionSaves,
   loadCollectionFromIndexedDb,
+  persistCollectionDurably,
   saveAttachment,
   saveCollectionToStorage,
   subscribeStoragePersistenceErrors,
@@ -755,7 +756,7 @@ export default function App() {
         const activeDecks = prev.decks.filter((d) => !d.deletedAt);
         const toDelete = new Set<string>();
         for (const rootId of deckIds) {
-          for (const did of collectDescendantDeckIds(rootId, activeDecks)) {
+          for (const did of collectDescendantDeckIds(rootId, activeDecks, { includeArchived: true })) {
             toDelete.add(did);
           }
         }
@@ -894,6 +895,7 @@ export default function App() {
     loadPersistedReviewTransactions(),
   );
   const [revertRestoreToken, setRevertRestoreToken] = useState<RevertRestoreToken | null>(null);
+  const [cramPassId, setCramPassId] = useState<string>(() => createUuid());
 
   const handleRecordMcqJudgment = useCallback(
     (cardId: string, judgment: 'RIGHT' | 'WRONG', ctx: McqJudgmentContext): string | null => {
@@ -905,9 +907,11 @@ export default function App() {
       const deck = currentCollection.decks.find((d) => d.id === target.deckId);
       const txId = createUuid();
       const preCard = ctx.preJudgmentCardSnapshot ?? target;
+      const effectiveMode = route.name === 'review' ? route.mode : 'CRAM';
       const updatedCard: CardEntity = {
         ...target,
         typeMetadataJson: ctx.nextTypeMetadataJson,
+        lastCramStudiedAt: effectiveMode === 'CRAM' ? now : target.lastCramStudiedAt,
         updatedAt: now,
       };
 
@@ -927,7 +931,7 @@ export default function App() {
             txId,
             deckId: target.deckId,
             parentDeckId: deck?.parentDeckId ?? null,
-            mode: route.name === 'review' ? route.mode : 'CRAM',
+            mode: effectiveMode,
             filter: route.name === 'review' ? route.filter : 'MCQ',
             cardId,
             cardIndex: ctx.cardIndex,
@@ -946,6 +950,7 @@ export default function App() {
             previousCramEvaluation: ctx.previousJudgment,
             previousCramDifficulty: preCard.cramDifficulty,
             advancesCard: false,
+            sessionPassId: effectiveMode === 'CRAM' ? cramPassId : undefined,
             recordedAt: now,
             synced: false,
             revertedAt: null,
@@ -956,7 +961,7 @@ export default function App() {
       });
       return txId;
     },
-    [collection, commit, route],
+    [collection, commit, cramPassId, route],
   );
 
   const handleRateCard = (
@@ -1117,6 +1122,7 @@ export default function App() {
       previousCramEvaluation: ctx?.pendingEvidenceTxId ? null : (ctx?.judgment ?? null),
       previousCramDifficulty: preSnapshot.cramDifficulty,
       advancesCard: true,
+      sessionPassId: cramPassId,
       recordedAt: now,
       synced: false,
       revertedAt: null,
@@ -1151,6 +1157,7 @@ export default function App() {
         mode: activeMode,
         filter: activeFilter,
         allowedCardIds,
+        sessionPassId: activeMode === 'CRAM' ? cramPassId : undefined,
       });
       if (targetIdx === -1) {
         notify('Nothing to revert');
@@ -1198,7 +1205,7 @@ export default function App() {
       });
       notify('Reverted last action');
     },
-    [commit, notify, reviewTxStack],
+    [commit, cramPassId, notify, reviewTxStack],
   );
 
   const handleRedoLastReview = useCallback(
@@ -1214,6 +1221,7 @@ export default function App() {
         mode: activeMode,
         filter: activeFilter,
         allowedCardIds,
+        sessionPassId: activeMode === 'CRAM' ? cramPassId : undefined,
       });
       if (targetIdx === -1) {
         notify('Nothing to redo');
@@ -1221,9 +1229,31 @@ export default function App() {
       }
       const tx = reviewTxStack[targetIdx];
       const now = Date.now();
+      const freshHistoryId = tx.createdHistoryEntryId ? createUuid() : undefined;
+      const sourceEntry =
+        tx.createdHistoryEntry ??
+        (tx.createdHistoryEntryId
+          ? (collectionRef.current?.reviewHistory.find((h) => h.id === tx.createdHistoryEntryId) ??
+            null)
+          : null);
+      const nextRedoneHistoryEntry =
+        freshHistoryId && sourceEntry
+          ? (() => {
+              const { revertedTxId: _ignored, ...clean } = sourceEntry as typeof sourceEntry & {
+                revertedTxId?: string;
+              };
+              return { ...clean, id: freshHistoryId, deletedAt: null };
+            })()
+          : tx.createdHistoryEntry ?? null;
 
       commit((prev) => {
-        const redone = applyReversibleReviewRedo(tx, prev.cards, prev.reviewHistory, now);
+        const redone = applyReversibleReviewRedo(
+          tx,
+          prev.cards,
+          prev.reviewHistory,
+          now,
+          freshHistoryId,
+        );
         if (redone.alreadyActive) return prev;
         return {
           ...prev,
@@ -1238,7 +1268,19 @@ export default function App() {
       });
 
       setReviewTxStack((prev) => {
-        const next = prev.map((t) => (t.txId === tx.txId ? { ...t, revertedAt: null } : t));
+        const next = prev.map((t) =>
+          t.txId === tx.txId
+            ? {
+                ...t,
+                revertedAt: null,
+                createdHistoryEntryId:
+                  freshHistoryId && nextRedoneHistoryEntry
+                    ? freshHistoryId
+                    : t.createdHistoryEntryId,
+                createdHistoryEntry: nextRedoneHistoryEntry,
+              }
+            : t,
+        );
         savePersistedReviewTransactions(next);
         return next;
       });
@@ -1259,7 +1301,7 @@ export default function App() {
       });
       notify('Redid action');
     },
-    [commit, notify, reviewTxStack],
+    [commit, cramPassId, notify, reviewTxStack],
   );
 
   // Compute active reviewer scope once so main toolbar Revert/Redo and keyboard shortcuts stay in sync.
@@ -1277,12 +1319,14 @@ export default function App() {
         })
         .map((c) => c.id),
     );
+    const activePassId = route.mode === 'CRAM' ? cramPassId : undefined;
     const canRevert =
       findLatestRevertibleTransactionIndex(reviewTxStack, {
         scopeDeckIds: scopeIds,
         mode: route.mode,
         filter: route.filter,
         allowedCardIds,
+        sessionPassId: activePassId,
       }) !== -1;
     const canRedo =
       findLatestRedoableTransactionIndex(reviewTxStack, {
@@ -1290,6 +1334,7 @@ export default function App() {
         mode: route.mode,
         filter: route.filter,
         allowedCardIds,
+        sessionPassId: activePassId,
       }) !== -1;
     return {
       deck,
@@ -1429,6 +1474,9 @@ export default function App() {
           onExportDeck={(id) => setRoute({ name: 'export', preselectedDeckId: id })}
           onStartStudy={(mode, filter) => {
             setRevertRestoreToken(null);
+            if (mode === 'CRAM') {
+              setCramPassId(createUuid());
+            }
             setRoute({ name: 'review', deckId: deck.id, mode, filter });
           }}
           onAddCard={(card) => {
@@ -1557,6 +1605,10 @@ export default function App() {
           onTagCramDifficulty={(cardId, difficulty, ctx) =>
             handleTagCram(cardId, difficulty, ctx, route.filter)
           }
+          onRestartCramPass={() => {
+            setRevertRestoreToken(null);
+            setCramPassId(createUuid());
+          }}
           onExit={() => {
             setRevertRestoreToken(null);
             setRoute({ name: 'deck', deckId: deck.id });
@@ -1612,13 +1664,14 @@ export default function App() {
       return (
         <ImportView
           collection={collection}
-          onApplyImport={(next) => {
+          onApplyImport={async (next) => {
             const synced = syncDetectedCategoriesIntoCollection(next);
+            // Persist durably first so quota/IDB failures reject before mutating React state
+            // and allow ImportView to roll back newly written or overwritten attachments.
+            await persistCollectionDurably(synced);
             applyThemeToDocument(getThemeByKey(synced.settings.themeKey));
             applyTextScaleToDocument(synced.settings.textScale);
             setCollection(synced);
-            saveCollectionToStorage(synced);
-            void flushPendingCollectionSaves();
           }}
           onNotify={notify}
         />

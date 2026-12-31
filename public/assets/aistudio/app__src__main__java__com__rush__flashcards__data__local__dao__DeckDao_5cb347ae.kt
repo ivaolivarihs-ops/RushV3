@@ -24,29 +24,29 @@ interface DeckDao {
     @Query("""
         SELECT d.*,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL)
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL)
                     ELSE COUNT(c.id)
                END AS totalCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0)
                END AS knownCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND (sc.status = 'RELEARNING' OR sc.status = 'LEARNING'))
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND (sc.status = 'RELEARNING' OR sc.status = 'LEARNING'))
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0)
                END AS difficultCards,
                COALESCE(top.name, crs.name, prog.name, cat.name) AS categoryName,
-               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL AND sd.isArchived = 0) AS subdeckCount,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'NEW')
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'NEW')
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'NEW' THEN 1 ELSE 0 END), 0)
                END AS newCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status IN ('LEARNING', 'RELEARNING'))
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status IN ('LEARNING', 'RELEARNING'))
                     ELSE COALESCE(SUM(CASE WHEN c.status IN ('LEARNING', 'RELEARNING') THEN 1 ELSE 0 END), 0)
                END AS learningCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0)
                END AS reviewCards,
                prog.name AS programName,
@@ -67,29 +67,29 @@ interface DeckDao {
     @Query("""
         SELECT d.*,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL)
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL)
                     ELSE COUNT(c.id)
                END AS totalCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0)
                END AS knownCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND (sc.status = 'RELEARNING' OR sc.status = 'LEARNING'))
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND (sc.status = 'RELEARNING' OR sc.status = 'LEARNING'))
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0)
                END AS difficultCards,
                COALESCE(top.name, crs.name, prog.name, cat.name) AS categoryName,
-               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL AND sd.isArchived = 0) AS subdeckCount,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'NEW')
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'NEW')
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'NEW' THEN 1 ELSE 0 END), 0)
                END AS newCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status IN ('LEARNING', 'RELEARNING'))
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status IN ('LEARNING', 'RELEARNING'))
                     ELSE COALESCE(SUM(CASE WHEN c.status IN ('LEARNING', 'RELEARNING') THEN 1 ELSE 0 END), 0)
                END AS learningCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0)
                END AS reviewCards,
                prog.name AS programName,
@@ -113,7 +113,7 @@ interface DeckDao {
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
                COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
                COALESCE(top.name, crs.name, prog.name, cat.name) AS categoryName,
-               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL AND sd.isArchived = 0) AS subdeckCount,
                COALESCE(SUM(CASE WHEN c.status = 'NEW' THEN 1 ELSE 0 END), 0) AS newCards,
                COALESCE(SUM(CASE WHEN c.status IN ('LEARNING', 'RELEARNING') THEN 1 ELSE 0 END), 0) AS learningCards,
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS reviewCards,
@@ -135,29 +135,29 @@ interface DeckDao {
     @Query("""
         SELECT d.*,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL)
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL)
                     ELSE COUNT(c.id)
                END AS totalCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0)
                END AS knownCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND (sc.status = 'RELEARNING' OR sc.status = 'LEARNING'))
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND (sc.status = 'RELEARNING' OR sc.status = 'LEARNING'))
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0)
                END AS difficultCards,
                COALESCE(top.name, crs.name, prog.name, cat.name) AS categoryName,
-               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL AND sd.isArchived = 0) AS subdeckCount,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'NEW')
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'NEW')
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'NEW' THEN 1 ELSE 0 END), 0)
                END AS newCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status IN ('LEARNING', 'RELEARNING'))
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status IN ('LEARNING', 'RELEARNING'))
                     ELSE COALESCE(SUM(CASE WHEN c.status IN ('LEARNING', 'RELEARNING') THEN 1 ELSE 0 END), 0)
                END AS learningCards,
                CASE WHEN d.isMainDeck = 1
-                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL AND sd.isArchived = 0 WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
                     ELSE COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0)
                END AS reviewCards,
                prog.name AS programName,
@@ -181,7 +181,7 @@ interface DeckDao {
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
                COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
                COALESCE(top.name, crs.name, prog.name, cat.name) AS categoryName,
-               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL AND sd.isArchived = 0) AS subdeckCount,
                COALESCE(SUM(CASE WHEN c.status = 'NEW' THEN 1 ELSE 0 END), 0) AS newCards,
                COALESCE(SUM(CASE WHEN c.status IN ('LEARNING', 'RELEARNING') THEN 1 ELSE 0 END), 0) AS learningCards,
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS reviewCards,
@@ -207,7 +207,7 @@ interface DeckDao {
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
                COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
                COALESCE(top.name, crs.name, prog.name, cat.name) AS categoryName,
-               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL AND sd.isArchived = 0) AS subdeckCount,
                COALESCE(SUM(CASE WHEN c.status = 'NEW' THEN 1 ELSE 0 END), 0) AS newCards,
                COALESCE(SUM(CASE WHEN c.status IN ('LEARNING', 'RELEARNING') THEN 1 ELSE 0 END), 0) AS learningCards,
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS reviewCards,
@@ -240,7 +240,7 @@ interface DeckDao {
     @Query("SELECT * FROM decks WHERE id = :id AND deletedAt IS NULL")
     fun observeById(id: String): Flow<DeckEntity?>
 
-    @Query("SELECT * FROM decks WHERE parentDeckId = :parentDeckId AND deletedAt IS NULL ORDER BY title ASC")
+    @Query("SELECT * FROM decks WHERE parentDeckId = :parentDeckId AND deletedAt IS NULL AND isArchived = 0 ORDER BY title ASC")
     suspend fun getSubdecksOnce(parentDeckId: String): List<DeckEntity>
 
     @Query("SELECT * FROM decks WHERE deletedAt IS NULL")
@@ -258,7 +258,7 @@ interface DeckDao {
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
                COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
                COALESCE(top.name, crs.name, prog.name, cat.name) AS categoryName,
-               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL AND sd.isArchived = 0) AS subdeckCount,
                COALESCE(SUM(CASE WHEN c.status = 'NEW' THEN 1 ELSE 0 END), 0) AS newCards,
                COALESCE(SUM(CASE WHEN c.status IN ('LEARNING', 'RELEARNING') THEN 1 ELSE 0 END), 0) AS learningCards,
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS reviewCards,
@@ -271,7 +271,7 @@ interface DeckDao {
         LEFT JOIN categories prog ON prog.id = d.programCategoryId AND prog.deletedAt IS NULL
         LEFT JOIN categories crs ON crs.id = d.courseCategoryId AND crs.deletedAt IS NULL
         LEFT JOIN categories top ON top.id = d.topicCategoryId AND top.deletedAt IS NULL
-        WHERE d.deletedAt IS NULL
+        WHERE d.deletedAt IS NULL AND d.isArchived = 0
           AND (d.title LIKE '%' || :query || '%'
            OR d.description LIKE '%' || :query || '%'
            OR d.sourceUrl LIKE '%' || :query || '%'

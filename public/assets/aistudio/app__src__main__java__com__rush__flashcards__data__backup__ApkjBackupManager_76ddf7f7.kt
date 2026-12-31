@@ -594,7 +594,8 @@ class ApkjBackupManager(
                     correctCount = 0,
                     lapses = 0,
                     lastReviewedAt = null,
-                    dueAt = null
+                    dueAt = null,
+                    fsrsStateUpdatedAt = 0L
                 )
             },
             reviewHistory = emptyList(),

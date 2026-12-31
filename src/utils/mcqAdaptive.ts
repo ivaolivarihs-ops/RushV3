@@ -485,6 +485,7 @@ export function reconcileChoicesAndEvidence(
   }
 
   const claimedOldIds = new Set<string>();
+  const usedIds = new Set<string>(oldById.keys());
   const newChoices: McqChoice[] = newChoicesInput.map((input, idx) => {
     const label = (input.label || MCQ_LABELS[idx] || String(idx + 1)).trim().toUpperCase();
     const text = input.text ?? '';
@@ -495,6 +496,7 @@ export function reconcileChoicesAndEvidence(
       const prev = oldById.get(input.choiceId);
       if (prev && prev.fingerprint === fp) {
         claimedOldIds.add(prev.choiceId!);
+        usedIds.add(prev.choiceId!);
         return { label, text, choiceId: prev.choiceId!, fingerprint: fp };
       }
     }
@@ -504,16 +506,18 @@ export function reconcileChoicesAndEvidence(
     const matched = pool.find((c) => !claimedOldIds.has(c.choiceId!));
     if (matched) {
       claimedOldIds.add(matched.choiceId!);
+      usedIds.add(matched.choiceId!);
       return { label, text, choiceId: matched.choiceId!, fingerprint: fp };
     }
 
     // 3. Brand new or modified choice text -> fresh choiceId so stale evidence never transfers
     let occ = 0;
     let freshId = makeStableChoiceId(label, text, occ);
-    while (oldById.has(freshId) || newChoicesInput.some((_, j) => j < idx && false)) {
+    while (usedIds.has(freshId)) {
       occ += 1;
       freshId = makeStableChoiceId(label, text, occ);
     }
+    usedIds.add(freshId);
     return { label, text, choiceId: freshId, fingerprint: fp };
   });
 
@@ -593,6 +597,8 @@ export interface ReversibleReviewTransaction {
   previousCramEvaluation: 'RIGHT' | 'WRONG' | null;
   previousCramDifficulty: CardEntity['cramDifficulty'];
   advancesCard?: boolean;
+  /** Optional Cram pass identifier so "Study Again" starts a fresh Revert/Redo scope. */
+  sessionPassId?: string;
   recordedAt: number;
   synced?: boolean;
   revertedAt?: number | null;
@@ -603,7 +609,7 @@ export const REVIEW_TX_STORAGE_KEY = 'rush_web_review_tx_v1';
 
 /**
  * Finds the latest un-reverted transaction matching the active study scope, mode,
- * filter (FLASHCARDS vs MCQ), and active card set. Returns -1 if none qualifies.
+ * filter (FLASHCARDS vs MCQ), optional Cram pass, and active card set. Returns -1 if none qualifies.
  */
 export function findLatestRevertibleTransactionIndex(
   stack: readonly ReversibleReviewTransaction[],
@@ -612,6 +618,7 @@ export function findLatestRevertibleTransactionIndex(
     mode?: 'RECALL' | 'CRAM';
     filter?: StudyCardFilter;
     allowedCardIds?: ReadonlySet<string>;
+    sessionPassId?: string;
   },
 ): number {
   for (let i = stack.length - 1; i >= 0; i--) {
@@ -621,6 +628,7 @@ export function findLatestRevertibleTransactionIndex(
     if (options.scopeDeckIds && !options.scopeDeckIds.has(candidate.deckId)) continue;
     if (options.filter && candidate.filter && candidate.filter !== options.filter) continue;
     if (options.allowedCardIds && !options.allowedCardIds.has(candidate.cardId)) continue;
+    if (options.sessionPassId && candidate.sessionPassId !== options.sessionPassId) continue;
     return i;
   }
   return -1;
@@ -628,7 +636,7 @@ export function findLatestRevertibleTransactionIndex(
 
 /**
  * Finds the most recently reverted transaction matching the active study scope, mode,
- * filter, and active card set so Redo restores undone actions in exact reverse order.
+ * filter, optional Cram pass, and active card set so Redo restores undone actions in exact reverse order.
  */
 export function findLatestRedoableTransactionIndex(
   stack: readonly ReversibleReviewTransaction[],
@@ -637,6 +645,7 @@ export function findLatestRedoableTransactionIndex(
     mode?: 'RECALL' | 'CRAM';
     filter?: StudyCardFilter;
     allowedCardIds?: ReadonlySet<string>;
+    sessionPassId?: string;
   },
 ): number {
   let bestIdx = -1;
@@ -648,6 +657,7 @@ export function findLatestRedoableTransactionIndex(
     if (options.scopeDeckIds && !options.scopeDeckIds.has(candidate.deckId)) continue;
     if (options.filter && candidate.filter && candidate.filter !== options.filter) continue;
     if (options.allowedCardIds && !options.allowedCardIds.has(candidate.cardId)) continue;
+    if (options.sessionPassId && candidate.sessionPassId !== options.sessionPassId) continue;
     if (bestIdx === -1 || candidate.revertedAt > bestRevertedAt) {
       bestIdx = i;
       bestRevertedAt = candidate.revertedAt;
@@ -691,6 +701,47 @@ export function applyCardRevertToQueue(
   return { queue: next, index: clampedIndex };
 }
 
+/**
+ * Computes the next queue and index when Redo re-applies a single card action.
+ * In Recall mode, if Redo advances past the end of the queue and the redone card is
+ * a minute-based learning/relearning step within the learn-ahead window, appends it
+ * so the student is not prematurely sent to "Session Complete".
+ */
+export function applyCardRedoToQueue(
+  queue: readonly CardEntity[],
+  redoneCard: CardEntity,
+  targetIndex: number,
+  mode: 'RECALL' | 'CRAM',
+  advancesCard: boolean,
+  learnAheadCutoffMs: number = Number.POSITIVE_INFINITY,
+): { queue: CardEntity[]; index: number } {
+  const base = applyCardRevertToQueue(queue, redoneCard, targetIndex, mode);
+  if (!advancesCard) {
+    return base;
+  }
+  const nextQueue = [...base.queue];
+  const nextIndex = Math.min(base.index + 1, nextQueue.length);
+  const isMinuteLearning =
+    (redoneCard.status === 'LEARNING' || redoneCard.status === 'RELEARNING') &&
+    redoneCard.intervalDays < 1.0;
+  if (
+    mode === 'RECALL' &&
+    nextIndex >= nextQueue.length &&
+    isMinuteLearning &&
+    (redoneCard.dueAt ?? Number.POSITIVE_INFINITY) <= learnAheadCutoffMs
+  ) {
+    nextQueue.push(redoneCard);
+  }
+  return { queue: nextQueue, index: nextIndex };
+}
+
+function mintRedoneHistoryId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `hist-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export interface ReviewRevertResult {
   canRevert: boolean;
   alreadyReverted: boolean;
@@ -708,8 +759,10 @@ export interface ReviewRevertResult {
 /**
  * Applies an exactly-once rollback of a single reversible review transaction.
  * Never alters unrelated review history or unrelated cards.
- * If the transaction was already marked synced, keeps a soft-deleted tombstone
- * (`deletedAt` + `revertedTxId`) so sync cannot resurrect the reverted review.
+ * Always writes a soft-deleted tombstone (`deletedAt` + `revertedTxId`) for the created
+ * history entry so cross-device `.rush` sync cannot resurrect the reverted review, and
+ * advances only the mode-appropriate timestamp (`lastCramStudiedAt` for CRAM;
+ * `fsrsStateUpdatedAt` for RECALL).
  */
 export function applyReversibleReviewRollback(
   tx: ReversibleReviewTransaction,
@@ -731,40 +784,45 @@ export function applyReversibleReviewRollback(
     };
   }
 
-  // Restore exact pre-submission card state (FSRS scheduling, counters, typeMetadataJson, cramDifficulty)
-  // and advance fsrsStateUpdatedAt/updatedAt so timestamp-based sync merges preserve the rollback (S-01/M-05).
-  const nextCards = cards.map((c) =>
-    c.id === tx.cardId
-      ? {
-          ...tx.previousCardSnapshot,
-          updatedAt: Math.max(nowMs, (c.updatedAt ?? 0) + 1),
-          fsrsStateUpdatedAt: Math.max(nowMs, (c.fsrsStateUpdatedAt ?? c.lastReviewedAt ?? 0) + 1),
-        }
-      : c,
-  );
+  // Restore exact pre-submission card state and monotonically advance ONLY the
+  // mode-appropriate timestamp so Cram undo never touches fsrsStateUpdatedAt.
+  const nextCards = cards.map((c) => {
+    if (c.id !== tx.cardId) return c;
+    const nextUpdatedAt = Math.max(nowMs, (c.updatedAt ?? 0) + 1);
+    if (tx.mode === 'CRAM') {
+      return {
+        ...tx.previousCardSnapshot,
+        updatedAt: nextUpdatedAt,
+        lastCramStudiedAt: Math.max(nowMs, (c.lastCramStudiedAt ?? 0) + 1),
+      };
+    }
+    return {
+      ...tx.previousCardSnapshot,
+      updatedAt: nextUpdatedAt,
+      fsrsStateUpdatedAt: Math.max(nowMs, (c.fsrsStateUpdatedAt ?? c.lastReviewedAt ?? 0) + 1),
+    };
+  });
 
-  // Roll back ONLY the history entry created by this transaction (and restore any replaced entry)
+  // Always soft-delete (tombstone) the history entry created by this transaction so
+  // monotonic tombstone-wins sync propagates the revert across Android and Web devices.
   let nextHistory: ReviewHistoryEntity[];
   if (tx.createdHistoryEntryId) {
-    if (tx.synced) {
-      // Compensating soft-delete tombstone for synced history
-      nextHistory = reviewHistory.map((h) => {
-        if (h.id === tx.createdHistoryEntryId) {
-          return { ...h, deletedAt: nowMs, revertedTxId: tx.txId } as ReviewHistoryEntity;
-        }
-        if (tx.replacedHistoryEntryId && h.id === tx.replacedHistoryEntryId) {
-          return { ...h, deletedAt: null };
-        }
-        return h;
-      });
-    } else {
-      nextHistory = reviewHistory
-        .filter((h) => h.id !== tx.createdHistoryEntryId)
-        .map((h) =>
-          tx.replacedHistoryEntryId && h.id === tx.replacedHistoryEntryId
-            ? { ...h, deletedAt: null }
-            : h,
-        );
+    let foundCreated = false;
+    nextHistory = reviewHistory.map((h) => {
+      if (h.id === tx.createdHistoryEntryId) {
+        foundCreated = true;
+        return { ...h, deletedAt: nowMs, revertedTxId: tx.txId } as ReviewHistoryEntity;
+      }
+      if (tx.replacedHistoryEntryId && h.id === tx.replacedHistoryEntryId) {
+        return { ...h, deletedAt: null };
+      }
+      return h;
+    });
+    if (!foundCreated && tx.createdHistoryEntry) {
+      nextHistory = [
+        ...nextHistory,
+        { ...tx.createdHistoryEntry, deletedAt: nowMs, revertedTxId: tx.txId } as ReviewHistoryEntity,
+      ];
     }
   } else {
     nextHistory = [...reviewHistory];
@@ -780,51 +838,78 @@ export function applyReversibleReviewRollback(
 
 /**
  * Re-applies a single previously reverted review transaction (Redo).
- * Restores updatedCardSnapshot and the transaction's reviewHistory entry without touching unrelated cards.
+ * Restores updatedCardSnapshot with mode-appropriate monotonic timestamps, keeps any
+ * previously tombstoned reviewHistory row deleted (so tombstone-wins sync stays monotonic),
+ * and appends a fresh active ReviewHistoryEntity with a new UUID.
  */
 export function applyReversibleReviewRedo(
   tx: ReversibleReviewTransaction,
   cards: readonly CardEntity[],
   reviewHistory: readonly ReviewHistoryEntity[],
   nowMs = Date.now(),
+  nextHistoryId?: string,
 ): {
   cards: CardEntity[];
   reviewHistory: ReviewHistoryEntity[];
   alreadyActive: boolean;
+  redoneHistoryEntryId: string | null;
+  redoneHistoryEntry: ReviewHistoryEntity | null;
 } {
   if (tx.revertedAt == null) {
     return {
       cards: [...cards],
       reviewHistory: [...reviewHistory],
       alreadyActive: true,
+      redoneHistoryEntryId: tx.createdHistoryEntryId,
+      redoneHistoryEntry: tx.createdHistoryEntry ?? null,
     };
   }
 
-  const nextCards = cards.map((c) =>
-    c.id === tx.cardId
-      ? {
-          ...tx.updatedCardSnapshot,
-          updatedAt: Math.max(nowMs, (c.updatedAt ?? 0) + 1),
-          fsrsStateUpdatedAt: Math.max(nowMs, (c.fsrsStateUpdatedAt ?? c.lastReviewedAt ?? 0) + 1),
-        }
-      : c,
-  );
+  const nextCards = cards.map((c) => {
+    if (c.id !== tx.cardId) return c;
+    const nextUpdatedAt = Math.max(nowMs, (c.updatedAt ?? 0) + 1);
+    if (tx.mode === 'CRAM') {
+      return {
+        ...tx.updatedCardSnapshot,
+        updatedAt: nextUpdatedAt,
+        lastCramStudiedAt: Math.max(nowMs, (c.lastCramStudiedAt ?? 0) + 1),
+      };
+    }
+    return {
+      ...tx.updatedCardSnapshot,
+      updatedAt: nextUpdatedAt,
+      fsrsStateUpdatedAt: Math.max(nowMs, (c.fsrsStateUpdatedAt ?? c.lastReviewedAt ?? 0) + 1),
+    };
+  });
+
   let nextHistory: ReviewHistoryEntity[];
+  let redoneHistoryEntryId: string | null = null;
+  let redoneHistoryEntry: ReviewHistoryEntity | null = null;
   if (tx.createdHistoryEntryId) {
-    let foundExisting = false;
+    let sourceEntry: ReviewHistoryEntity | null = tx.createdHistoryEntry ?? null;
     nextHistory = reviewHistory.map((h) => {
       if (h.id === tx.createdHistoryEntryId) {
-        foundExisting = true;
-        const { revertedTxId: _ignored, ...rest } = h as ReviewHistoryEntity & { revertedTxId?: string };
-        return { ...rest, deletedAt: null };
+        if (!sourceEntry) sourceEntry = h;
+        // Keep the tombstoned record deleted so cross-device tombstone-wins sync converges cleanly.
+        return h.deletedAt != null ? h : ({ ...h, deletedAt: nowMs } as ReviewHistoryEntity);
       }
       if (tx.replacedHistoryEntryId && h.id === tx.replacedHistoryEntryId) {
         return { ...h, deletedAt: nowMs };
       }
       return h;
     });
-    if (!foundExisting && tx.createdHistoryEntry) {
-      nextHistory = [...nextHistory, { ...tx.createdHistoryEntry, deletedAt: null }];
+    if (sourceEntry) {
+      const freshId = nextHistoryId ?? mintRedoneHistoryId();
+      const { revertedTxId: _ignored, ...cleanSource } = sourceEntry as ReviewHistoryEntity & {
+        revertedTxId?: string;
+      };
+      redoneHistoryEntry = {
+        ...cleanSource,
+        id: freshId,
+        deletedAt: null,
+      };
+      redoneHistoryEntryId = freshId;
+      nextHistory = [...nextHistory, redoneHistoryEntry];
     }
   } else {
     nextHistory = [...reviewHistory];
@@ -834,6 +919,8 @@ export function applyReversibleReviewRedo(
     cards: nextCards,
     reviewHistory: nextHistory,
     alreadyActive: false,
+    redoneHistoryEntryId,
+    redoneHistoryEntry,
   };
 }
 
