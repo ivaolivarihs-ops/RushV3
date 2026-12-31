@@ -28,6 +28,22 @@ object RushLauncherIconManager {
         return "$packageName.$suffix"
     }
 
+    /**
+     * Returns the canonical adaptive XML launcher drawable resource name for [theme].
+     * All 7 themes resolve strictly to adaptive XML icons (no legacy raster PNG fallbacks);
+     * Glossy Black (`DARK_GLASSY_GLOSS`) uses `ic_launcher_dark_glossy_black` with the
+     * white/silver R vector foreground (`ic_launcher_foreground_dark_glossy_black.xml`).
+     */
+    fun launcherDrawableNameFor(theme: RushAppTheme): String = when (theme) {
+        RushAppTheme.SOFT_APRICOT -> "ic_launcher_soft_apricot"
+        RushAppTheme.LIGHT_GLOSSY_PINK -> "ic_launcher_light_glossy_pink"
+        RushAppTheme.PLATINUM_SLATE -> "ic_launcher_platinum_slate"
+        RushAppTheme.DEEP_BURGUNDY -> "ic_launcher_dark_burgundy_rose"
+        RushAppTheme.MUTED_VIOLET -> "ic_launcher_muted_violet"
+        RushAppTheme.DARK_AMETHYST -> "ic_launcher_dark_amethyst"
+        RushAppTheme.DARK_GLASSY_GLOSS -> "ic_launcher_dark_glossy_black"
+    }
+
     fun isManifestDefaultAlias(theme: RushAppTheme): Boolean =
         theme == RushAppTheme.DARK_GLASSY_GLOSS
 

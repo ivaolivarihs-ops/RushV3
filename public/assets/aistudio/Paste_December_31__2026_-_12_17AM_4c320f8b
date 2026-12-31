@@ -1,0 +1,679 @@
+# RUSH — Comprehensive Critical Bug Fix and Data Integrity Implementation
+
+You are working on **RUSH**, an existing Android flashcard/reviewer application with a Web SPA. Your task is to resolve the critical and high-priority defects identified in the second independent technical audit.
+
+This is an implementation task, not another audit-only task.
+
+Your primary objective is to make RUSH reliable, preserve existing user data, and ensure Android and Web behave consistently, especially when importing, exporting, restoring, synchronizing, studying, reverting, and calculating FSRS statistics.
+
+## 1. Mandatory instructions before modifying anything
+
+### Inspect the actual source of truth
+
+Before editing:
+
+1. Read the project documentation first:
+   - `GEMINI.md`
+   - `ARCHITECTURE.md`
+   - `FEATURE_STATUS.md`
+   - `CHANGELOG.md`
+2. Identify the currently active Android and Web implementations.
+3. Verify the actual Room schema version, migration files, database entities, DAOs, repository implementations, sync logic, backup managers, and FSRS implementation.
+4. Trace the relevant code paths before deciding how to fix each issue.
+5. Do not assume the previous audit's file paths or implementation descriptions are still accurate. Verify every finding against the current source.
+
+Avoid scanning unrelated directories, generated files, stale copies, embedded archives, or inactive implementations.
+
+### Non-negotiable data protection rules
+
+- Never delete, reset, recreate, or silently discard an existing user's database.
+- Never use destructive migration as a shortcut.
+- Never discard FSRS scheduling state, review history, Cram progress, tombstones, or metadata to make an import or migration succeed.
+- Preserve UUIDs and existing record relationships.
+- Preserve `.rush`, APKG, and existing backup compatibility.
+- Preserve existing Android/Web synchronization behavior unless a change is necessary to correct a verified defect.
+- Maintain backward compatibility with older supported backup versions.
+- Do not introduce Hilt, Dagger, or unnecessary architectural rewrites.
+- Do not redesign the UI or change unrelated features.
+- Keep the implementation efficient for low-memory Android devices and collections containing 2,000–10,000+ cards.
+
+If a change requires a schema or metadata modification, implement a backward-compatible migration and document the change.
+
+---
+
+# 2. Phase 1 — Critical data protection
+
+These issues must be fixed before proceeding to lower-priority improvements.
+
+## P-03 — Room destructive migration and migration safety
+
+**Problem:** The production database initialization uses `.fallbackToDestructiveMigration()`. The audit also identified missing or incorrectly ordered migration logic, including a missing migration path and an index created before its required column exists.
+
+**Required implementation:**
+
+1. Inspect every Room migration from the earliest supported schema through the current version.
+2. Identify missing migration paths, incorrect SQL, missing columns, indexes, constraints, and foreign keys.
+3. Correct migration ordering.
+4. Ensure every supported historical schema can migrate safely to the current schema.
+5. Remove destructive migration fallback from production only after safe migration coverage and recovery behavior are established.
+6. Enable Room schema export and maintain checked-in schema history.
+7. Add migration tests using Room MigrationTestHelper.
+8. Preserve existing records, IDs, review history, scheduling state, and metadata.
+
+**Important:** Do not simply remove `.fallbackToDestructiveMigration()` and leave users unable to open their databases. Provide an explicit, safe recovery path for genuinely unsupported or corrupted databases. Preserve a backup before any recovery operation.
+
+**Acceptance criteria:**
+- Existing databases migrate without losing records.
+- Missing migration paths fail safely rather than silently wiping data.
+- Indexes are created only after their required columns exist.
+- Historical database versions are covered by tests.
+
+## P-01 — Google Drive automatic sync overwrite protection
+
+**Problem:** Automatic synchronization may upload local data and delete remote data without checking whether an unseen remote backup has changed.
+
+**Required implementation:**
+
+1. Revalidate remote file signatures and modification state inside the synchronization lock immediately before uploading or deleting anything.
+2. Do not rely exclusively on stale cached remote-pending flags.
+3. If an unknown or newer remote revision is detected, abort automatic overwrite and preserve both versions.
+4. Ensure an empty device that successfully restores a remote backup records the correct remote signature.
+5. Prevent false remote-pending alerts after a successful restore.
+6. Make remote deletion conditional on a verified successful replacement and confirmed remote state.
+7. Keep synchronization operations serialized.
+8. Preserve existing conflict detection and user-facing conflict resolution behavior.
+
+**Acceptance criteria:**
+- A newer remote backup cannot be silently overwritten by automatic sync.
+- A newly restored device does not incorrectly report the restored backup as a pending change.
+- Failed uploads never cause the only valid remote backup to be deleted.
+- Conflicts preserve both local and remote data.
+
+## M-01 — `.rush` restore foreign-key integrity
+
+**Problem:** Full exports may contain child records referencing tombstoned or deleted parents that are omitted from the exported parent collections. Restoring these files can trigger foreign-key violations.
+
+**Required implementation:**
+
+1. Trace all exported entities and their relationships.
+2. Identify every child table that references decks, cards, categories, or other parent records.
+3. Establish consistent backup semantics for active records and tombstones.
+4. Preserve tombstones required for multi-device deletion propagation.
+5. Ensure child records never reference omitted parents.
+6. Add defensive validation during restoration.
+7. Support both replace and merge restore modes.
+8. Ensure the restore transaction either succeeds completely or leaves the previous database intact.
+
+Do not solve this by indiscriminately deleting tombstones or historical records. Preserve deletion semantics and synchronization behavior.
+
+**Required tests:**
+- Trashed deck with reviewed cards.
+- Trashed card with review history.
+- Trashed card with images.
+- Cram sessions referencing deleted records.
+- Export followed by database wipe and restore.
+- Replace restore and merge restore.
+- Multi-device deletion propagation after restoration.
+
+## IE-01 — SQLite variable limit
+
+**Problem:** Unchunked SQL `IN (:ids)` operations can exceed SQLite's bind-variable limit on supported Android versions.
+
+**Required implementation:**
+
+1. Search all relevant batch operations, including export, swap, undo/redo, restore, and bulk updates.
+2. Implement safe chunking with a conservative maximum of 900 IDs per query.
+3. Combine results correctly across chunks.
+4. Preserve transaction boundaries where required.
+5. Ensure empty ID collections are handled safely.
+6. Avoid creating oversized SQL statements through alternative query construction.
+
+**Required tests:**
+- 1,500 cards.
+- 2,500 cards.
+- More than 1,000 decks.
+- Bulk image and review-history operations.
+- Minimum supported Android API/SQLite environment.
+
+## M-02 — Unsafe APKG media extraction
+
+**Problem:** Archive inspection and import may write extracted media into live storage before payload and attachment integrity have been verified.
+
+**Required implementation:**
+
+1. Extract media into a temporary staging directory.
+2. Validate the archive manifest and all relevant payload and attachment checksums before committing media.
+3. Make archive inspection completely read-only.
+4. Promote staged files into live storage only after successful validation and successful import commit.
+5. Implement cleanup and rollback for failed imports.
+6. Handle existing filenames safely.
+7. Allow damaged or missing existing media to be repaired when a valid replacement is supplied.
+8. Prevent partially extracted files from becoming visible to the application.
+
+**Required tests:**
+- Corrupted payload.
+- Invalid attachment checksum.
+- Failed import after extraction.
+- Duplicate filenames.
+- Existing damaged media with a valid replacement.
+- Archive inspection without creating or modifying live files.
+
+---
+
+# 3. Phase 2 — Metadata, merge, and synchronization correctness
+
+## M-03 — Locally trashed records invisible during merge
+
+**Problem:** Merge logic loads active-only records. Existing trashed records may be excluded, causing incoming records with matching IDs to be silently ignored or incorrectly associated with trashed parent decks.
+
+**Required implementation:**
+
+1. Inspect how soft deletion and tombstones are represented.
+2. Include deleted records when resolving merge conflicts.
+3. Define deterministic conflict resolution between incoming active records and locally deleted records.
+4. Consider timestamps, revisions, and deletion state rather than relying on `insertIgnore`.
+5. Prevent active incoming cards from being incorrectly hidden under trashed parents.
+6. Preserve intended trash and multi-device synchronization behavior.
+
+**Required tests:**
+- Local trashed deck with newer active incoming backup.
+- Local trashed card with active incoming backup.
+- Newer deletion versus older active record.
+- Repeated merge of the same backup.
+
+## M-05 — Separate content modification from study activity
+
+**Problem:** Studying a card updates `updatedAt`, which can cause synchronization to treat a review as a content edit and overwrite a newer question or rationale.
+
+**Required implementation:**
+
+Separate the concepts of:
+
+- Content modification timestamp/revision.
+- FSRS scheduling state modification timestamp/revision.
+- Cram progress modification state.
+- Deletion state and revision.
+
+Content changes should include question, answer, rationale, category, card type, and type metadata.
+
+Study activity must not overwrite newer content.
+
+Use deterministic conflict resolution. Do not rely solely on timestamps if concurrent changes can have identical or unreliable timestamps.
+
+**Required test:**
+
+1. Device A edits a question and rationale.
+2. Device B studies the older version.
+3. Both devices synchronize.
+4. The newer content from A must survive.
+5. The valid FSRS state from B must also survive.
+
+## S-01 — Reverted FSRS state resurrected during sync
+
+**Problem:** Revert can restore an older scheduling state, but synchronization may interpret that state as older and restore a previously reviewed state.
+
+**Required implementation:**
+
+1. Trace review, revert, history tombstoning, export, and merge.
+2. Introduce or correctly use a monotonic FSRS state revision or equivalent conflict mechanism.
+3. Ensure review and revert both update scheduling-state revision.
+4. Preserve consistency between FSRS state and review history.
+5. Prevent tombstoned review events from being treated as valid current reviews.
+6. Ensure both Android and Web follow the same conflict rules.
+
+**Required test:**
+- Review card.
+- Export backup.
+- Revert review.
+- Merge an older backup containing the previous review.
+- Confirm that the reverted state remains correct and history stays consistent.
+
+## M-04 — Web image merge duplication
+
+**Problem:** Web merge generates new UUIDs for existing image IDs and may incorrectly deduplicate files with identical names across different archive folders.
+
+**Required implementation:**
+
+1. Make image merge idempotent.
+2. Preserve stable image IDs when appropriate.
+3. Use stable record identity or a verified composite key for matching.
+4. Separate `images/` and `note_attachments/` filename namespaces.
+5. Preserve image-to-card relationships.
+6. Prevent repeated imports from creating duplicate images.
+
+**Required tests:**
+- Import the same backup twice using MERGE.
+- Confirm no duplicate image records.
+- Same filename in `images/` and `note_attachments/`.
+- Existing image ID with updated valid content.
+
+## C-01 — Diagnostic source deck metadata inconsistency
+
+**Problem:** Android uses `sourceDeckId`, while Web uses `deckId`.
+
+**Required implementation:**
+
+1. Identify the canonical diagnostic source-deck field.
+2. Preserve legacy compatibility through a fallback mapping.
+3. Normalize the field during import.
+4. Preserve it during export.
+5. Remap references correctly when deck IDs change.
+6. Ensure Android and Web use the same meaning.
+
+**Required test:** Android export → Web import → Web export → Android import.
+
+## M-06 — Inconsistent Android full backup restoration
+
+**Required implementation:**
+
+1. Ensure replace restoration handles activity logs correctly.
+2. Ensure category synchronization runs after restore.
+3. Correct merge behavior for deck flags and timestamps.
+4. Preserve valid `lastStudiedAt`, `isFavorite`, and `isPinned` values according to deterministic merge rules.
+5. Chunk large upsert operations.
+6. Consolidate duplicated restore logic into a consistent, tested pipeline where practical.
+
+Do not overwrite newer user state with older backup values without a deliberate conflict rule.
+
+---
+
+# 4. Phase 3 — FSRS and reviewer correctness
+
+## S-02 — Recall overwrites manual Cram difficulty
+
+**Problem:** Recall can overwrite manually assigned `cramDifficulty`.
+
+**Required implementation:**
+
+- Preserve manually assigned Cram difficulty.
+- Only automatically classify when the field is unset, unless the user explicitly requests a recalculation.
+- Keep the classification behavior consistent across Android and Web.
+
+**Required test:** A manually marked DIFFICULT card must remain DIFFICULT after a GOOD Recall response.
+
+## S-03 — Learning cards incorrectly limited by daily review cap
+
+**Problem:** Overdue LEARNING and RELEARNING cards are capped by `maxReviewsPerDay`, while future minute-learning cards bypass the cap.
+
+**Required implementation:**
+
+- Separate due learning/relearning cards from ordinary due reviews.
+- Ensure overdue learning steps are not blocked by the ordinary daily review cap.
+- Preserve proper learning-step ordering.
+- Avoid duplicate queue entries.
+
+**Required test:** When the daily review limit is reached, overdue learning and relearning cards must still be available.
+
+## S-04 — Single learning-step FSRS behavior
+
+**Problem:** A NEW card receiving GOOD with only one learning step may move directly to REVIEW.
+
+**Required implementation:**
+
+1. Verify the expected FSRS/Anki scheduling convention.
+2. Inspect the current implementation and configuration semantics.
+3. Compare behavior for one-step and multiple-step configurations.
+4. Correct only if the implementation is demonstrably inconsistent with the intended scheduling algorithm.
+5. Add deterministic tests.
+
+Do not change FSRS behavior based on assumptions.
+
+## F-01 — Reviewer Revert/Redo not scoped to the active session
+
+**Problem:** Global undo/redo state may allow actions from a previous deck or session to modify the current reviewer.
+
+**Required implementation:**
+
+- Scope reviewer undo/redo actions to the appropriate deck/session.
+- Clear or invalidate stale actions when appropriate.
+- Disable unavailable actions.
+- Prevent previous-session operations from mutating the current deck.
+- Preserve correct undo/redo behavior within the active session.
+
+**Required test:** Review Deck A, switch to Deck B, and verify that Deck A's Revert cannot modify Deck B.
+
+## F-02 — Recall review persistence can be cancelled
+
+**Problem:** Review persistence relies on a composable-owned coroutine scope and may be cancelled when the composable exits.
+
+**Required implementation:**
+
+- Move durable review persistence to an appropriate ViewModel or repository/application-owned scope.
+- Serialize conflicting review operations.
+- Ensure the DAO transaction completes even if the composable is disposed.
+- Avoid duplicate review submissions.
+
+**Required test:** Submit a final review rating, immediately leave the screen, and verify that the database still contains the committed result.
+
+## F-03 — Cram redo does not restore selected choice
+
+**Problem:** Redo does not restore `selectedChoiceLabel`.
+
+**Required implementation:**
+
+- Capture the selected choice in the undo action.
+- Restore it during redo.
+- Preserve answer correctness, visual selection, and existing Cram behavior.
+
+**Required test:** Select B, undo, redo, and verify that B is selected again.
+
+## F-04 — Swap front/back corrupts MCQ metadata
+
+**Problem:** Swap operations can reverse front/back fields without updating `typeMetadataJson`, potentially corrupting MCQ structure.
+
+**Required implementation:**
+
+1. Chunk large card ID collections.
+2. Identify BASIC, CLOZE, and MULTIPLE_CHOICE behavior.
+3. Define a safe swap operation for each supported card type.
+4. If safe MCQ transformation is not supported, explicitly skip MCQ cards and report the number skipped.
+5. Never leave MCQ metadata inconsistent with front/back content.
+6. Preserve existing card IDs and scheduling state.
+
+**Required test:** Swap a collection containing at least 1,500 mixed card types.
+
+## F-05 — Concurrent undo/redo operations
+
+**Problem:** Concurrent coroutines can modify undo/redo stacks before database transactions successfully complete.
+
+**Required implementation:**
+
+- Serialize undo/redo operations using an appropriate Mutex or equivalent mechanism.
+- Commit database changes before permanently moving stack entries.
+- Restore stack state if a transaction fails.
+- Preserve LIFO behavior.
+
+**Required test:** Multiple rapid undo/redo requests must not corrupt the database or stack.
+
+## F-06 — Recall revert leaves stale queue state
+
+**Problem:** Revert may leave stale entries in pending-minute queues, session-day locks, or duplicate promoted cards.
+
+**Required implementation:**
+
+- Reconcile reviewer queue state after revert.
+- Remove stale pending-minute entries.
+- Restore appropriate session-day state.
+- Prevent duplicate card promotion.
+- Handle sibling cloze prompts consistently.
+
+**Required test:** Answer AGAIN, allow the card to enter the requeue flow, revert the answer, and verify that the queue contains exactly the expected cards.
+
+---
+
+# 5. Phase 4 — Web persistence, imports, and analytics
+
+## P-02 — Web IndexedDB persistence is not atomic
+
+**Problem:** Existing persistence clears stores and rewrites them in separate transactions. An interrupted operation can leave the database empty or partially populated. Full rewrites also occur frequently after mutations.
+
+**Required implementation:**
+
+1. Trace the full persistence lifecycle in `storage.ts`.
+2. Preserve the last known good database state until replacement data has been fully persisted.
+3. Replace unsafe clear-then-rewrite behavior with a robust atomic or staged-generation strategy.
+4. Do not assume that one enormous IndexedDB transaction is always safe.
+5. Prefer incremental/diff-based persistence where appropriate.
+6. Surface quota and storage errors instead of silently swallowing them.
+7. Handle pending writes during page visibility changes and page shutdown as reliably as browser APIs allow.
+8. Prevent overlapping persistence operations from racing.
+9. Preserve existing collection contents after a failed write.
+
+**Required test:**
+
+Inject a failure midway through persistence and confirm that the previous complete collection remains usable and intact.
+
+Also test:
+- Large collections.
+- Rapid successive edits.
+- Browser refresh during pending writes.
+- Storage quota failure.
+- Multiple mutations before a persistence operation completes.
+
+## P-04 — Analytics and export memory efficiency
+
+**Problem:** Android analytics loads unnecessary card fields and large review-history collections into memory. Web analytics repeatedly scans review history for each deck. Export may serialize payloads more than once.
+
+**Required implementation:**
+
+- Use targeted database projections for analytics.
+- Avoid loading full question, answer, notes, and metadata when not needed.
+- Group history once instead of repeatedly scanning the full collection.
+- Avoid unnecessary duplicate serialization during export.
+- Preserve analytics calculations and historical accuracy.
+- Optimize for low-memory devices.
+
+Benchmark using representative datasets:
+- 500 decks.
+- 10,000 cards.
+- 50,000 review events.
+
+Report measured results and the test environment. Do not invent performance results or enforce arbitrary timing thresholds without a valid baseline.
+
+## A-01 — Deleted-record analytics consistency
+
+**Problem:** Android and Web differ in whether deleted deck/card history contributes to heatmaps and totals.
+
+**Required implementation:**
+
+Define and document two distinct concepts where appropriate:
+
+1. Active collection statistics: statistics for currently active cards and decks.
+2. Lifetime study history: actual study activity, including historical activity from subsequently deleted cards.
+
+Align Android and Web behavior.
+
+Do not erase legitimate historical learning activity merely to make the numbers match.
+
+**Required tests:** Active and deleted records with review history across both platforms.
+
+## A-02 — Hierarchical deck statistics
+
+**Problem:** Android statistics may incorrectly calculate direct cards, subdecks, and grandchildren. Favorites and Recent may include archived decks.
+
+**Required implementation:**
+
+- Correct hierarchical aggregation.
+- Include direct cards and descendant cards according to the intended deck statistics policy.
+- Exclude archived decks from active Favorites and Recent views.
+- Avoid double-counting cards.
+
+**Required test:** Three-level deck hierarchy containing direct cards, child cards, and grandchild cards.
+
+## A-03 — Android/Web analytics formula differences
+
+**Problem:** The two platforms use inconsistent formulas and null-handling behavior.
+
+**Required implementation:**
+
+1. Compare the actual formulas used by Android and Web.
+2. Establish mathematically correct definitions.
+3. Create shared golden test fixtures.
+4. Align equivalent metrics across platforms.
+5. Exclude zero-stability NEW cards from averages where mathematically appropriate.
+6. Handle null due dates consistently.
+7. Do not force parity by copying an incorrect formula.
+
+**Required test:** The same dataset must produce equivalent metrics on both platforms, within explicitly documented rounding rules.
+
+## IE-02 — Web import attachment staging and normalization
+
+**Problem:** Web import may write attachments before the import is confirmed or committed. Category/theme/text-scale normalization may also be skipped.
+
+**Required implementation:**
+
+- Stage attachments until validation and import commit.
+- Roll back newly created attachments after failed imports.
+- Apply category, theme, and text-scale normalization after successful import.
+- Preserve existing files and relationships.
+- Ensure import cancellation does not leave orphaned attachments.
+
+---
+
+# 6. Cross-platform consistency requirements
+
+Android and Web must agree on:
+
+- `.rush` backup structure and compatibility.
+- Card and deck UUID handling.
+- Deleted-record and tombstone semantics.
+- FSRS scheduling state and review history.
+- Content versus study-state conflict resolution.
+- Diagnostic source-deck metadata.
+- Image and note attachment identity.
+- Active versus lifetime analytics.
+- Import, merge, replace, and restore behavior.
+
+Create shared golden fixtures for important cross-platform cases.
+
+Do not modify the `.rush` format unnecessarily. If a format change is required, implement backward compatibility and document the migration.
+
+---
+
+# 7. Required implementation workflow
+
+Work in controlled stages.
+
+### Stage 1: Critical data protection
+
+Implement and verify:
+- P-03
+- P-01
+- M-01
+- IE-01
+- M-02
+
+Do not proceed to lower-priority work if these changes introduce unresolved data-loss risks.
+
+### Stage 2: Metadata and sync
+
+Implement and verify:
+- M-03
+- M-05
+- S-01
+- M-04
+- C-01
+- M-06
+
+### Stage 3: Reviewer and FSRS
+
+Implement and verify:
+- S-02
+- S-03
+- S-04
+- F-01
+- F-02
+- F-03
+- F-04
+- F-05
+- F-06
+
+### Stage 4: Web persistence and analytics
+
+Implement and verify:
+- P-02
+- P-04
+- A-01
+- A-02
+- A-03
+- IE-02
+
+### Stage 5: Full regression verification
+
+Run the available Android and Web tests, migration tests, backup/restore tests, and cross-platform fixtures.
+
+If the environment cannot execute Android builds or tests, clearly state that limitation. Do not claim a build passed based on static inspection.
+
+---
+
+# 8. Testing requirements
+
+For every issue, add a regression test that reproduces the original failure and verifies the corrected behavior.
+
+Prioritize these end-to-end scenarios:
+
+1. Existing Room database migrates without losing data.
+2. Remote Drive changes cannot be silently overwritten.
+3. Full `.rush` backup with tombstones restores successfully.
+4. Large collections do not exceed SQLite bind-variable limits.
+5. Corrupted archive imports do not leave live media files.
+6. Repeated Web MERGE imports do not duplicate images.
+7. Content edits and FSRS reviews synchronize independently.
+8. Reverted FSRS states remain reverted after synchronization.
+9. Deleted records reconcile correctly during merge.
+10. Undo/redo cannot modify the wrong reviewer session.
+11. Review persistence survives immediate screen exit.
+12. MCQ metadata survives bulk operations.
+13. Web persistence failures preserve the last known good database.
+14. Android and Web analytics agree on shared golden fixtures.
+
+Use realistic test data and avoid tests that only verify implementation details without checking actual behavior.
+
+---
+
+# 9. Documentation requirements
+
+After implementing the fixes:
+
+Update the relevant documentation:
+
+- `ARCHITECTURE.md`: describe important data-flow, migration, backup, synchronization, and persistence changes.
+- `FEATURE_STATUS.md`: mark only verified fixes as completed.
+- `CHANGELOG.md`: document user-visible fixes and relevant compatibility changes.
+- `GEMINI.md`: update development instructions only if the workflow or architecture has materially changed.
+
+Do not mark untested work as completed.
+
+---
+
+# 10. Final report required
+
+When finished, provide a structured implementation report containing:
+
+### A. Completed fixes
+For each audit ID:
+- Audit ID.
+- Root cause.
+- Actual files modified.
+- What changed.
+- How the fix prevents the original failure.
+
+### B. Tests
+For each test:
+- Test name.
+- What it verifies.
+- Result: PASS, FAIL, or NOT RUN.
+
+### C. Data safety
+Explicitly confirm whether:
+- Existing Room databases are preserved.
+- `.rush` compatibility is maintained.
+- FSRS history and scheduling state are preserved.
+- Tombstones and deletion synchronization remain correct.
+- Existing images and attachments are protected.
+- Android/Web merge behavior is consistent.
+
+### D. Remaining issues
+List every unresolved audit finding, incomplete implementation, known limitation, or test that could not be executed.
+
+### E. Build verification
+Report actual Android and Web build/test results separately. Include the exact commands executed and whether they succeeded.
+
+### F. GitHub readiness
+Ensure the final changes are actual source-code changes in the active repository, not merely recommendations, screenshots, or a generated APK.
+
+Do not create a ZIP unless specifically requested.
+
+---
+
+## Final instruction
+
+**Prioritize data integrity over speed, convenience, or the number of issues marked complete.**
+
+Do not make superficial changes that merely hide symptoms. Trace each failure to its root cause and fix the underlying logic.
+
+Do not perform a broad rewrite of RUSH. Make focused, maintainable changes that preserve the existing architecture and functionality.
+
+If an issue cannot be safely resolved without a design decision, stop that specific change, explain the competing approaches and their data implications, and identify the safest recommendation. Never silently choose a destructive compromise.
+
+The goal is a stable, data-safe, cross-platform RUSH application—not simply a codebase with fewer reported audit findings.

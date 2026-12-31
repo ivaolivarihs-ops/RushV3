@@ -315,18 +315,21 @@ object DeckOrganizer {
     }
 
     private fun applyQueueOrderAndLimits(
-        due: List<CardEntity>,
+        dueReviews: List<CardEntity>,
+        dueLearning: List<CardEntity>,
         minuteLearning: List<CardEntity>,
         newCards: List<CardEntity>,
         settings: SchedulingSettings?,
         alreadyNewToday: Int = 0,
         alreadyReviewsToday: Int = 0
     ): List<CardEntity> {
+        // S-03: Only REVIEW cards are subject to maxReviewsPerDay; overdue LEARNING/RELEARNING
+        // steps (dueLearning) and learn-ahead minute steps (minuteLearning) are never starved.
         val cappedReviews = if (settings != null) {
             val remainingReviews = (settings.maxReviewsPerDay - alreadyReviewsToday).coerceAtLeast(0)
-            due.take(remainingReviews)
+            dueReviews.take(remainingReviews)
         } else {
-            due
+            dueReviews
         }
         val cappedNew = if (settings != null) {
             val remainingNew = (settings.newCardsPerDay - alreadyNewToday).coerceAtLeast(0)
@@ -335,10 +338,13 @@ object DeckOrganizer {
             newCards
         }
         val combined = when (settings?.reviewOrder ?: ReviewOrder.DUE_FIRST) {
-            ReviewOrder.DUE_FIRST -> cappedReviews + minuteLearning + cappedNew
-            ReviewOrder.NEW_FIRST -> cappedNew + minuteLearning + cappedReviews
+            ReviewOrder.DUE_FIRST -> dueLearning + cappedReviews + minuteLearning + cappedNew
+            ReviewOrder.NEW_FIRST -> cappedNew + dueLearning + minuteLearning + cappedReviews
             ReviewOrder.MIXED -> {
-                val interleaved = ArrayList<CardEntity>(cappedReviews.size + cappedNew.size + minuteLearning.size)
+                val interleaved = ArrayList<CardEntity>(
+                    dueLearning.size + cappedReviews.size + cappedNew.size + minuteLearning.size
+                )
+                interleaved.addAll(dueLearning)
                 interleaved.addAll(minuteLearning)
                 val maxLen = maxOf(cappedReviews.size, cappedNew.size)
                 for (i in 0 until maxLen) {
@@ -366,14 +372,28 @@ object DeckOrganizer {
         } else {
             Long.MAX_VALUE
         }
-        val due = typed
-            .filter { it.status != CardStatus.NEW && it.dueAt != null && it.dueAt <= nowMs }
+        val dueLearning = typed
+            .filter {
+                (it.status == CardStatus.LEARNING || it.status == CardStatus.RELEARNING) &&
+                    it.dueAt != null && it.dueAt <= nowMs
+            }
+            .sortedWith(compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id }))
+        val dueReviews = typed
+            .filter { it.status == CardStatus.REVIEW && it.dueAt != null && it.dueAt <= nowMs }
             .sortedWith(compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id }))
         val minuteLearning = typed
             .filter { isPendingMinuteLearningCard(it, nowMs) && (it.dueAt ?: Long.MAX_VALUE) <= learnAheadCutoff }
             .sortedWith(compareBy<CardEntity>({ it.dueAt ?: Long.MAX_VALUE }, { it.id }))
         val newCards = typed.filter { it.status == CardStatus.NEW }
-        return applyQueueOrderAndLimits(due, minuteLearning, newCards, settings, alreadyNewToday, alreadyReviewsToday)
+        return applyQueueOrderAndLimits(
+            dueReviews = dueReviews,
+            dueLearning = dueLearning,
+            minuteLearning = minuteLearning,
+            newCards = newCards,
+            settings = settings,
+            alreadyNewToday = alreadyNewToday,
+            alreadyReviewsToday = alreadyReviewsToday
+        )
     }
 
     /**
@@ -541,10 +561,24 @@ object DeckOrganizer {
             }
         }
         if (settings == null) return interleaved
-        val due = interleaved.filter { it.status != CardStatus.NEW && it.dueAt != null && it.dueAt <= nowMs }
+        val dueLearning = interleaved.filter {
+            (it.status == CardStatus.LEARNING || it.status == CardStatus.RELEARNING) &&
+                it.dueAt != null && it.dueAt <= nowMs
+        }
+        val dueReviews = interleaved.filter {
+            it.status == CardStatus.REVIEW && it.dueAt != null && it.dueAt <= nowMs
+        }
         val minuteLearning = interleaved.filter { isPendingMinuteLearningCard(it, nowMs) }
         val newCards = interleaved.filter { it.status == CardStatus.NEW }
-        return applyQueueOrderAndLimits(due, minuteLearning, newCards, settings, alreadyNewToday, alreadyReviewsToday)
+        return applyQueueOrderAndLimits(
+            dueReviews = dueReviews,
+            dueLearning = dueLearning,
+            minuteLearning = minuteLearning,
+            newCards = newCards,
+            settings = settings,
+            alreadyNewToday = alreadyNewToday,
+            alreadyReviewsToday = alreadyReviewsToday
+        )
     }
 
     /**
@@ -960,7 +994,7 @@ object DeckOrganizer {
                 if (card.status == CardStatus.NEW) {
                     fcNew = (fcNew - 1).coerceAtLeast(0)
                     mcqNew += 1
-                } else if (card.dueAt == null || card.dueAt <= nowMs) {
+                } else if (card.dueAt != null && card.dueAt <= nowMs) {
                     fcDue = (fcDue - 1).coerceAtLeast(0)
                     mcqDue += 1
                 }

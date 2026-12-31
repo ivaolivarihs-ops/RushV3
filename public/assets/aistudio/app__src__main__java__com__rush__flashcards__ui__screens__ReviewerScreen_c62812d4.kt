@@ -116,8 +116,22 @@ fun ReviewerScreen(
     learnAheadMinutes: Int = 20,
     onRecordOrReplaceReview: (suspend (CardEntity, ReviewRating, String, String?) -> UndoableAction.ReviewAction)? = null,
     onRecordOrReplaceReviewFull: (suspend (CardEntity, ReviewRating, String, String?, CardEntity?, String?, String?, Int) -> UndoableAction.ReviewAction)? = null,
+    onSubmitReviewInScope: ((
+        card: CardEntity,
+        rating: ReviewRating,
+        sessionId: String,
+        resolvePreviousHistoryId: () -> String?,
+        previousCardSnapshotOverride: CardEntity?,
+        previousSelectedChoiceLabel: String?,
+        previousJudgment: String?,
+        cardIndex: Int,
+        onPersisted: (UndoableAction.ReviewAction) -> Unit,
+        onFinally: () -> Unit
+    ) -> Unit)? = null,
     onRecordMcqEvidence: (suspend (CardEntity, McqMetadata, Collection<String>, Boolean, Boolean) -> CardEntity)? = null,
     reviewerHistorySyncEvent: RushViewModel.ReviewerHistorySyncEvent? = null,
+    onRegisterActiveReviewerSession: (sessionId: String, deckScopeIds: Set<String>) -> Unit = { _, _ -> },
+    onClearActiveReviewerSession: (sessionId: String) -> Unit = {},
     onRecordCramPractice: (CardEntity) -> Unit = {},
     cramSessionState: ActiveMcqCramUiState? = null,
     onSelectCramChoice: (sessionId: String, cardId: String, orderIndex: Int, choiceLabel: String) -> Unit = { _, _, _, _ -> },
@@ -167,6 +181,8 @@ fun ReviewerScreen(
             onRegisterPreviousActionWithOwner = onRegisterPreviousActionWithOwner,
             onClearPreviousActionWithOwner = onClearPreviousActionWithOwner,
             reviewerHistorySyncEvent = reviewerHistorySyncEvent,
+            onRegisterActiveReviewerSession = onRegisterActiveReviewerSession,
+            onClearActiveReviewerSession = onClearActiveReviewerSession,
             onFinish = onFinish
         )
         return
@@ -323,8 +339,13 @@ fun ReviewerScreen(
             onRegisterPreviousAction(canGoPrevious, action)
         }
     }
-    DisposableEffect(sessionId) {
+    val sessionDeckScopeIds = remember(cards, initialPendingMinuteCards) {
+        (cards.asSequence() + initialPendingMinuteCards.asSequence()).map { it.deckId }.toSet()
+    }
+    DisposableEffect(sessionId, sessionDeckScopeIds) {
+        onRegisterActiveReviewerSession(sessionId, sessionDeckScopeIds)
         onDispose {
+            onClearActiveReviewerSession(sessionId)
             if (onClearPreviousActionWithOwner != null) {
                 onClearPreviousActionWithOwner(sessionId)
             } else {
@@ -339,20 +360,38 @@ fun ReviewerScreen(
         val event = reviewerHistorySyncEvent ?: return@LaunchedEffect
         if (event.token == lastHandledSyncToken) return@LaunchedEffect
         val action = event.action as? UndoableAction.ReviewAction ?: return@LaunchedEffect
+        if (action.historyEntry.sessionId != sessionId) return@LaunchedEffect
         lastHandledSyncToken = event.token
         if (activeQueue.isEmpty()) return@LaunchedEffect
         val restoredIdx = action.cardIndex.coerceIn(0, (activeQueue.size - 1).coerceAtLeast(0))
         val updated = activeQueue.toMutableList()
         if (!event.isRedo) {
-            val existingAt = updated.indexOfFirst { it.card.id == action.previousCardState.id }
-            if (existingAt >= 0) {
-                updated[existingAt] = updated[existingAt].copy(card = action.previousCardState)
+            // F-06: Clear pending minute & day-locked tracking for the reverted card, update all
+            // matching sibling cloze prompts, and prune any duplicate re-promoted entries after restoredIdx.
+            val revertedCard = action.previousCardState
+            pendingMinuteCards.remove(revertedCard.id)
+            sessionDayLockedDueByCard.remove(revertedCard.id)
+            val targetPrompt = updated.getOrNull(restoredIdx)
+            val seenClozeAfterRestored = HashSet<Int?>()
+            if (targetPrompt != null && targetPrompt.card.id == revertedCard.id) {
+                seenClozeAfterRestored.add(targetPrompt.activeClozeIndex)
             }
-            activeQueue = updated
-            navController.syncQueueSize(updated.size)
-            navController.restoreTo(restoredIdx)
-            index = restoredIdx
-            val pKey = "${updated[restoredIdx].promptKey}#$restoredIdx"
+            val cleaned = ArrayList<StudyCardPrompt>(updated.size)
+            updated.forEachIndexed { idx, item ->
+                if (item.card.id != revertedCard.id) {
+                    cleaned.add(item)
+                } else if (idx <= restoredIdx) {
+                    cleaned.add(item.copy(card = revertedCard))
+                } else if (seenClozeAfterRestored.add(item.activeClozeIndex)) {
+                    cleaned.add(item.copy(card = revertedCard))
+                }
+            }
+            val safeRestoredIdx = restoredIdx.coerceIn(0, (cleaned.size - 1).coerceAtLeast(0))
+            activeQueue = cleaned
+            navController.syncQueueSize(cleaned.size)
+            navController.restoreTo(safeRestoredIdx)
+            index = safeRestoredIdx
+            val pKey = "${cleaned[safeRestoredIdx].promptKey}#$safeRestoredIdx"
             val restoredEval = action.previousJudgment?.let {
                 runCatching { CramEvaluation.valueOf(it) }.getOrNull()
             }
@@ -361,19 +400,30 @@ fun ReviewerScreen(
                 showAnswer = true,
                 selectedChoiceLabel = action.previousSelectedChoiceLabel,
                 recordedRating = null,
-                originalCardSnapshot = action.previousCardState,
+                originalCardSnapshot = revertedCard,
                 historyEntryId = null,
                 studentJudgment = restoredEval,
                 preJudgmentCardSnapshot = null
             )
         } else {
-            val existingAt = updated.indexOfFirst { it.card.id == action.updatedCardState.id }
-            if (existingAt >= 0) {
-                updated[existingAt] = updated[existingAt].copy(card = action.updatedCardState)
+            val updatedCard = action.updatedCardState
+            val refreshed = updated.map { item ->
+                if (item.card.id == updatedCard.id) item.copy(card = updatedCard) else item
             }
-            activeQueue = updated
-            navController.syncQueueSize(updated.size)
-            val pKey = "${updated[restoredIdx].promptKey}#$restoredIdx"
+            val nowOnRedo = System.currentTimeMillis()
+            if (DeckOrganizer.isMinuteBasedLearningCard(updatedCard) && updatedCard.dueAt != null) {
+                sessionDayLockedDueByCard.remove(updatedCard.id)
+                pendingMinuteCards[updatedCard.id] = updatedCard
+            } else if (updatedCard.dueAt != null && updatedCard.dueAt > nowOnRedo) {
+                pendingMinuteCards.remove(updatedCard.id)
+                sessionDayLockedDueByCard[updatedCard.id] = updatedCard.dueAt
+            } else {
+                pendingMinuteCards.remove(updatedCard.id)
+                sessionDayLockedDueByCard.remove(updatedCard.id)
+            }
+            activeQueue = refreshed
+            navController.syncQueueSize(refreshed.size)
+            val pKey = "${refreshed[restoredIdx].promptKey}#$restoredIdx"
             val existingPrompt = promptStates[pKey] ?: RecallPromptState()
             latestHistoryIdByPrompt[pKey] = action.historyEntry.id
             promptStates[pKey] = existingPrompt.copy(
@@ -382,7 +432,7 @@ fun ReviewerScreen(
                 originalCardSnapshot = action.previousCardState,
                 historyEntryId = action.historyEntry.id
             )
-            val nextIdx = (restoredIdx + 1).coerceAtMost(updated.size)
+            val nextIdx = (restoredIdx + 1).coerceAtMost(refreshed.size)
             navController.restoreTo(nextIdx)
             index = nextIdx
         }
@@ -970,7 +1020,66 @@ fun ReviewerScreen(
                     navController.syncQueueSize(updatedQueue.size)
                 }
             }
-            if (onRecordOrReplaceReviewFull != null || onRecordOrReplaceReview != null) {
+            val applyPersistedReview: (UndoableAction.ReviewAction) -> Unit = { action ->
+                latestHistoryIdByPrompt[promptKey] = action.historyEntry.id
+                val latest = promptStates[promptKey] ?: RecallPromptState()
+                val capturedPreSnapshotForState = currentPromptState.preJudgmentCardSnapshot ?: snapshot
+                promptStates[promptKey] = latest.copy(
+                    showAnswer = true,
+                    originalCardSnapshot = capturedPreSnapshotForState,
+                    historyEntryId = action.historyEntry.id
+                )
+                val updatedCard = action.updatedCardState
+                val nowAfterSave = System.currentTimeMillis()
+                if (DeckOrganizer.isMinuteBasedLearningCard(updatedCard) && updatedCard.dueAt != null) {
+                    sessionDayLockedDueByCard.remove(updatedCard.id)
+                    val alreadyUnreviewed = index < activeQueue.size &&
+                        activeQueue.subList(index, activeQueue.size).any { it.card.id == updatedCard.id }
+                    if (alreadyUnreviewed) {
+                        pendingMinuteCards.remove(updatedCard.id)
+                        refreshOrPruneUnreviewedCard(updatedCard, true)
+                    } else {
+                        pendingMinuteCards[updatedCard.id] = updatedCard
+                        if (index >= activeQueue.size) {
+                            val nextBatch = eligibleMinuteCards(
+                                pendingMinuteCards.values,
+                                emptySet(),
+                                nowAfterSave
+                            )
+                            promotePendingCards(nextBatch)
+                        }
+                    }
+                } else if (updatedCard.dueAt != null && updatedCard.dueAt > nowAfterSave) {
+                    pendingMinuteCards.remove(updatedCard.id)
+                    sessionDayLockedDueByCard[updatedCard.id] = updatedCard.dueAt
+                    refreshOrPruneUnreviewedCard(updatedCard, false)
+                } else {
+                    pendingMinuteCards.remove(updatedCard.id)
+                    sessionDayLockedDueByCard.remove(updatedCard.id)
+                    refreshOrPruneUnreviewedCard(updatedCard, false)
+                }
+            }
+            if (onSubmitReviewInScope != null) {
+                val capturedSelected = currentPromptState.selectedChoiceLabel
+                val capturedJudgment = currentPromptState.studentJudgment?.name
+                val capturedPreSnapshot = currentPromptState.preJudgmentCardSnapshot ?: snapshot
+                val capturedCardIndex = index
+                pendingRatingSaves += 1
+                // F-02: Persist via viewModelScope + reviewPersistMutex so leaving ReviewerScreen
+                // never cancels an in-flight Room review transaction.
+                onSubmitReviewInScope(
+                    snapshot,
+                    rating,
+                    sessionId,
+                    { latestHistoryIdByPrompt[promptKey] ?: promptStates[promptKey]?.historyEntryId },
+                    capturedPreSnapshot,
+                    capturedSelected,
+                    capturedJudgment,
+                    capturedCardIndex,
+                    { action -> applyPersistedReview(action) },
+                    { pendingRatingSaves = (pendingRatingSaves - 1).coerceAtLeast(0) }
+                )
+            } else if (onRecordOrReplaceReviewFull != null || onRecordOrReplaceReview != null) {
                 val capturedSelected = currentPromptState.selectedChoiceLabel
                 val capturedJudgment = currentPromptState.studentJudgment?.name
                 val capturedPreSnapshot = currentPromptState.preJudgmentCardSnapshot ?: snapshot
@@ -994,42 +1103,7 @@ fun ReviewerScreen(
                             } else {
                                 onRecordOrReplaceReview!!(snapshot, rating, sessionId, prevHistoryId)
                             }
-                            latestHistoryIdByPrompt[promptKey] = action.historyEntry.id
-                            val latest = promptStates[promptKey] ?: RecallPromptState()
-                            promptStates[promptKey] = latest.copy(
-                                showAnswer = true,
-                                originalCardSnapshot = capturedPreSnapshot,
-                                historyEntryId = action.historyEntry.id
-                            )
-                            val updatedCard = action.updatedCardState
-                            val nowAfterSave = System.currentTimeMillis()
-                            if (DeckOrganizer.isMinuteBasedLearningCard(updatedCard) && updatedCard.dueAt != null) {
-                                sessionDayLockedDueByCard.remove(updatedCard.id)
-                                val alreadyUnreviewed = index < activeQueue.size &&
-                                    activeQueue.subList(index, activeQueue.size).any { it.card.id == updatedCard.id }
-                                if (alreadyUnreviewed) {
-                                    pendingMinuteCards.remove(updatedCard.id)
-                                    refreshOrPruneUnreviewedCard(updatedCard, true)
-                                } else {
-                                    pendingMinuteCards[updatedCard.id] = updatedCard
-                                    if (index >= activeQueue.size) {
-                                        val nextBatch = eligibleMinuteCards(
-                                            pendingMinuteCards.values,
-                                            emptySet(),
-                                            nowAfterSave
-                                        )
-                                        promotePendingCards(nextBatch)
-                                    }
-                                }
-                            } else if (updatedCard.dueAt != null && updatedCard.dueAt > nowAfterSave) {
-                                pendingMinuteCards.remove(updatedCard.id)
-                                sessionDayLockedDueByCard[updatedCard.id] = updatedCard.dueAt
-                                refreshOrPruneUnreviewedCard(updatedCard, false)
-                            } else {
-                                pendingMinuteCards.remove(updatedCard.id)
-                                sessionDayLockedDueByCard.remove(updatedCard.id)
-                                refreshOrPruneUnreviewedCard(updatedCard, false)
-                            }
+                            applyPersistedReview(action)
                         }
                     } finally {
                         pendingRatingSaves = (pendingRatingSaves - 1).coerceAtLeast(0)
@@ -1162,6 +1236,8 @@ private fun PersistentMcqCramReviewer(
     onRegisterPreviousActionWithOwner: ((owner: String, canGoPrevious: Boolean, goPrevious: () -> Unit) -> Unit)? = null,
     onClearPreviousActionWithOwner: ((owner: String) -> Unit)? = null,
     reviewerHistorySyncEvent: RushViewModel.ReviewerHistorySyncEvent? = null,
+    onRegisterActiveReviewerSession: (sessionId: String, deckScopeIds: Set<String>) -> Unit = { _, _ -> },
+    onClearActiveReviewerSession: (sessionId: String) -> Unit = {},
     onFinish: () -> Unit
 ) {
     val tokens = LocalRushThemeTokens.current
@@ -1233,8 +1309,16 @@ private fun PersistentMcqCramReviewer(
             onRegisterPreviousAction(canGoPrevious, action)
         }
     }
-    DisposableEffect(session.id) {
+    val cramDeckScopeIds = remember(orderedCards, session.deckId) {
+        buildSet {
+            add(session.deckId)
+            orderedCards.forEach { add(it.deckId) }
+        }
+    }
+    DisposableEffect(session.id, cramDeckScopeIds) {
+        onRegisterActiveReviewerSession(session.id, cramDeckScopeIds)
         onDispose {
+            onClearActiveReviewerSession(session.id)
             if (onClearPreviousActionWithOwner != null) {
                 onClearPreviousActionWithOwner(session.id)
             } else {

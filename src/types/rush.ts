@@ -270,6 +270,10 @@ export interface CardEntity {
   sortOrder: number;
   createdAt: number;
   updatedAt: number;
+  /** Last timestamp when card text/type/category/metadata content was edited (isolated from FSRS/Cram reviews, M-05) */
+  contentUpdatedAt?: number;
+  /** Last timestamp when FSRS scheduling state changed, including Recall review and Undo/Revert (S-01) */
+  fsrsStateUpdatedAt?: number;
   deletedAt: number | null;
 }
 
@@ -480,8 +484,11 @@ export interface DiagnosticQuestionResultEntity {
   assessmentId: string;
   orderIndex?: number;
   cardId: string;
+  /** Canonical Android/Web field name for the card's deck ID at diagnostic time (C-01) */
   sourceDeckId?: string | null;
+  /** Legacy Web alias retained read-only for backward compatibility with older archives */
   deckId?: string | null;
+  categoryIdSnapshot?: string | null;
   isCorrect?: boolean;
   answeredAt?: number | null;
   [extraKey: string]: unknown;

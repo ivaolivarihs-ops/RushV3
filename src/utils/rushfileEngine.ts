@@ -475,11 +475,21 @@ function selectScopedData(
     : [];
   const diagnosticAssessmentIdSet = new Set(diagnosticAssessments.map((a) => a.id));
   const diagnosticQuestionResults = includeProgress
-    ? (collection.diagnosticQuestionResults ?? []).filter(
-        (r) =>
-          diagnosticAssessmentIdSet.has(r.assessmentId) &&
-          (!deckIds || !r.deckId || scopedDeckIds.has(r.deckId)),
-      )
+    ? (collection.diagnosticQuestionResults ?? [])
+        .filter((r) => {
+          const resolvedDeckId = r.sourceDeckId ?? r.deckId ?? null;
+          return (
+            diagnosticAssessmentIdSet.has(r.assessmentId) &&
+            (!deckIds || !resolvedDeckId || scopedDeckIds.has(resolvedDeckId))
+          );
+        })
+        .map((r) => {
+          const resolvedDeckId = r.sourceDeckId ?? r.deckId ?? null;
+          return {
+            ...r,
+            sourceDeckId: resolvedDeckId,
+          };
+        })
     : [];
   const activityLogs = includeProgress
     ? (collection.activityLogs ?? []).filter((l) => !deckIds || !l.deckId || scopedDeckIds.has(l.deckId))
@@ -575,28 +585,31 @@ export async function buildRushFileArchive(params: {
     `Preparing ${payload.decks.length} deck(s) and ${payload.cards.length} card(s)...`,
   );
 
-  // Collect referenced note attachments and card images (deduplicated by fileName to save storage & RAM)
+  // Collect referenced note attachments and card images, namespaced by ZIP directory
+  // so matching filenames in `note_attachments/` and `images/` never collide (M-04).
   const noteAttachmentQueue: string[] = [];
-  const seenQueued = new Set<string>();
+  const seenArchivePaths = new Set<string>();
   for (const note of payload.deckNotes) {
     const doc = decodeNoteDocument(note.contentJson);
     for (const fileName of extractAttachmentFileNames(doc)) {
-      if (!seenQueued.has(fileName)) {
-        seenQueued.add(fileName);
+      const archiveKey = `${RUSHFILE_MEDIA_PREFIX}${sanitizeArchiveFileName(fileName)}`;
+      if (!seenArchivePaths.has(archiveKey)) {
+        seenArchivePaths.add(archiveKey);
         noteAttachmentQueue.push(fileName);
       }
     }
   }
   const cardImageQueue = payload.cardImages.filter((img) => {
-    if (seenQueued.has(img.fileName)) return false;
-    seenQueued.add(img.fileName);
+    const archiveKey = `${RUSHFILE_CARD_IMAGE_PREFIX}${sanitizeArchiveFileName(img.fileName)}`;
+    if (seenArchivePaths.has(archiveKey)) return false;
+    seenArchivePaths.add(archiveKey);
     return true;
   });
 
   const totalMediaSteps = noteAttachmentQueue.length + cardImageQueue.length;
   let processedMedia = 0;
   const attachmentManifests: RushFileAttachmentManifest[] = [];
-  const addedFileNames = new Set<string>();
+  const addedArchivePaths = new Set<string>();
 
   for (const fileName of noteAttachmentQueue) {
     checkAborted(signal);
@@ -607,7 +620,7 @@ export async function buildRushFileArchive(params: {
     if (record) {
       const digest = await sha256Hex(record.bytes);
       zip.file(archivePath, record.bytes, { compression: 'DEFLATE' });
-      addedFileNames.add(fileName);
+      addedArchivePaths.add(archivePath);
       attachmentManifests.push({
         fileName: safeName,
         archivePath,
@@ -638,7 +651,7 @@ export async function buildRushFileArchive(params: {
     if (record) {
       const digest = await sha256Hex(record.bytes);
       zip.file(archivePath, record.bytes, { compression: 'STORE' });
-      addedFileNames.add(img.fileName);
+      addedArchivePaths.add(archivePath);
       attachmentManifests.push({
         fileName: safeName,
         archivePath,
@@ -2035,16 +2048,24 @@ export async function applyImportPayloadToCollection(params: {
       // Map incoming card ID to the retained local card ID (fixes broken FK remapping on content-matched duplicates)
       cardIdMap.set(incomingCard.id, prevCard.id);
       if (strategy === 'MERGE') {
-        // Non-destructive deterministic merge: never overwrite newer FSRS or Cram progress with older imported state
-        const prevReviewTs = prevCard.lastReviewedAt ?? 0;
-        const incReviewTs = incomingCard.lastReviewedAt ?? 0;
-        const prevHasFsrs = prevCard.reviewCount > 0 || prevCard.lastReviewedAt != null || prevCard.status !== 'NEW';
-        const incHasFsrs = incomingCard.reviewCount > 0 || incomingCard.lastReviewedAt != null || incomingCard.status !== 'NEW';
+        // Non-destructive deterministic merge: compare content, FSRS (including Undo/Revert), and Cram independently (M-05, S-01)
+        const prevFsrsTs =
+          prevCard.fsrsStateUpdatedAt && prevCard.fsrsStateUpdatedAt > 0
+            ? prevCard.fsrsStateUpdatedAt
+            : (prevCard.lastReviewedAt ?? 0);
+        const incFsrsTs =
+          incomingCard.fsrsStateUpdatedAt && incomingCard.fsrsStateUpdatedAt > 0
+            ? incomingCard.fsrsStateUpdatedAt
+            : (incomingCard.lastReviewedAt ?? 0);
+        const prevHasFsrs =
+          prevFsrsTs > 0 || prevCard.reviewCount > 0 || prevCard.lastReviewedAt != null || prevCard.status !== 'NEW';
+        const incHasFsrs =
+          incFsrsTs > 0 || incomingCard.reviewCount > 0 || incomingCard.lastReviewedAt != null || incomingCard.status !== 'NEW';
         const useIncomingFsrs =
           incHasFsrs &&
           (!prevHasFsrs ||
-            incReviewTs > prevReviewTs ||
-            (incReviewTs === prevReviewTs && incomingCard.reviewCount > prevCard.reviewCount));
+            incFsrsTs > prevFsrsTs ||
+            (incFsrsTs === prevFsrsTs && incomingCard.reviewCount > prevCard.reviewCount));
 
         const prevCramTs = prevCard.lastCramStudiedAt ?? 0;
         const incCramTs = incomingCard.lastCramStudiedAt ?? 0;
@@ -2056,10 +2077,20 @@ export async function applyImportPayloadToCollection(params: {
             incCramTs > prevCramTs ||
             (incCramTs === prevCramTs && incomingCard.cramReviewCount > prevCard.cramReviewCount));
 
-        const useIncomingContent = (incomingCard.updatedAt ?? 0) > (prevCard.updatedAt ?? 0);
+        const prevContentTs =
+          prevCard.contentUpdatedAt && prevCard.contentUpdatedAt > 0
+            ? prevCard.contentUpdatedAt
+            : (prevCard.updatedAt ?? 0);
+        const incContentTs =
+          incomingCard.contentUpdatedAt && incomingCard.contentUpdatedAt > 0
+            ? incomingCard.contentUpdatedAt
+            : (incomingCard.updatedAt ?? 0);
+        const useIncomingContent = incContentTs > prevContentTs;
 
         const nextLastReviewedAt = useIncomingFsrs ? incomingCard.lastReviewedAt : prevCard.lastReviewedAt;
         const nextLastCramStudiedAt = useIncomingCram ? incomingCard.lastCramStudiedAt : prevCard.lastCramStudiedAt;
+        const nextContentUpdatedAt = Math.max(prevContentTs, useIncomingContent ? incContentTs : prevContentTs);
+        const nextFsrsStateUpdatedAt = Math.max(prevFsrsTs, useIncomingFsrs ? incFsrsTs : prevFsrsTs);
 
         cards[matchedIdx] = {
           ...prevCard,
@@ -2103,9 +2134,13 @@ export async function applyImportPayloadToCollection(params: {
             includeCategorization && incomingCard.categoryId
               ? categoryIdMap.get(incomingCard.categoryId) ?? prevCard.categoryId
               : prevCard.categoryId,
+          contentUpdatedAt: nextContentUpdatedAt,
+          fsrsStateUpdatedAt: nextFsrsStateUpdatedAt,
           updatedAt: Math.max(
             prevCard.updatedAt ?? 0,
             incomingCard.updatedAt ?? 0,
+            nextContentUpdatedAt,
+            nextFsrsStateUpdatedAt,
             nextLastReviewedAt ?? 0,
             nextLastCramStudiedAt ?? 0,
           ),
@@ -2137,15 +2172,22 @@ export async function applyImportPayloadToCollection(params: {
     summary.cardsAdded++;
   }
 
-  // Merge card images
+  // Merge card images idempotently by ID and composite key (cardId, side, fileName) so repeated MERGEs never duplicate rows (M-04)
   const existingImgIds = new Set(cardImages.map((img) => img.id));
+  const existingImgCompositeKeys = new Set(
+    cardImages.map((img) => `${img.cardId}::${img.side}::${img.fileName}`),
+  );
   for (const img of payload.cardImages) {
     const targetCardId = cardIdMap.get(img.cardId);
     if (!targetCardId) continue;
+    const compositeKey = `${targetCardId}::${img.side}::${img.fileName}`;
+    if (strategy !== 'KEEP_BOTH' && (existingImgIds.has(img.id) || existingImgCompositeKeys.has(compositeKey))) {
+      continue;
+    }
     const nextId = existingImgIds.has(img.id) ? createUuid() : img.id;
-    if (strategy === 'SKIP' && existingImgIds.has(img.id)) continue;
     cardImages.push({ ...img, id: nextId, cardId: targetCardId });
     existingImgIds.add(nextId);
+    existingImgCompositeKeys.add(compositeKey);
   }
 
   // Merge deck notes with canonical SHA-256 contentHash deduplication
@@ -2266,6 +2308,20 @@ export async function applyImportPayloadToCollection(params: {
     const targetSessionId = cramSessionIdMap.get(incomingState.sessionId) ?? (cramSessionIdxById.has(incomingState.sessionId) ? incomingState.sessionId : null);
     const targetCardId = cardIdMap.get(incomingState.cardId);
     if (!targetSessionId || !targetCardId) continue;
+    const legacyRecord = incomingState as CramQuestionStateEntity & { deckId?: unknown };
+    const rawSourceDeckId: string | null =
+      typeof incomingState.sourceDeckId === 'string' && incomingState.sourceDeckId.length > 0
+        ? incomingState.sourceDeckId
+        : typeof legacyRecord.deckId === 'string' && legacyRecord.deckId.length > 0
+          ? legacyRecord.deckId
+          : null;
+    const mappedSourceDeckId = rawSourceDeckId ? (deckIdMap.get(rawSourceDeckId) ?? rawSourceDeckId) : null;
+    const normalizedState: CramQuestionStateEntity = {
+      ...incomingState,
+      sessionId: targetSessionId,
+      cardId: targetCardId,
+      sourceDeckId: mappedSourceDeckId ?? undefined,
+    };
     const existingIdx = cramStateIdxById.get(incomingState.id);
     if (existingIdx !== undefined) {
       if (
@@ -2273,20 +2329,14 @@ export async function applyImportPayloadToCollection(params: {
         (incomingState.updatedAt ?? 0) > (cramQuestionStates[existingIdx].updatedAt ?? 0)
       ) {
         cramQuestionStates[existingIdx] = {
-          ...incomingState,
+          ...normalizedState,
           id: cramQuestionStates[existingIdx].id,
-          sessionId: targetSessionId,
-          cardId: targetCardId,
         };
       }
       continue;
     }
     cramStateIdxById.set(incomingState.id, cramQuestionStates.length);
-    cramQuestionStates.push({
-      ...incomingState,
-      sessionId: targetSessionId,
-      cardId: targetCardId,
-    });
+    cramQuestionStates.push(normalizedState);
   }
 
   // Merge Diagnostic assessments & question results (deduplicated by ID)
@@ -2317,13 +2367,17 @@ export async function applyImportPayloadToCollection(params: {
   const diagResultIds = new Set(diagnosticQuestionResults.map((r) => r.id));
   for (const incomingRes of payload.diagnosticQuestionResults ?? []) {
     if (diagResultIds.has(incomingRes.id)) continue;
-    const mappedDeckId = incomingRes.deckId
-      ? (deckIdMap.get(incomingRes.deckId) ?? incomingRes.deckId)
-      : null;
+    const rawDeckId = incomingRes.sourceDeckId ?? incomingRes.deckId ?? null;
+    const mappedDeckId = rawDeckId ? (deckIdMap.get(rawDeckId) ?? rawDeckId) : null;
     const mappedCardId = cardIdMap.get(incomingRes.cardId) ?? incomingRes.cardId;
+    const rawCatSnap =
+      typeof incomingRes.categoryIdSnapshot === 'string' ? incomingRes.categoryIdSnapshot : null;
+    const mappedCatSnap = rawCatSnap ? (categoryIdMap.get(rawCatSnap) ?? rawCatSnap) : null;
     diagnosticQuestionResults.push({
       ...incomingRes,
-      deckId: mappedDeckId,
+      sourceDeckId: mappedDeckId,
+      ...(incomingRes.deckId !== undefined ? { deckId: mappedDeckId } : {}),
+      ...(rawCatSnap !== null ? { categoryIdSnapshot: mappedCatSnap } : {}),
       cardId: mappedCardId,
     });
     diagResultIds.add(incomingRes.id);

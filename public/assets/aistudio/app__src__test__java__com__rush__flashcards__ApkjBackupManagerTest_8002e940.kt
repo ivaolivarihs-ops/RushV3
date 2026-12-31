@@ -415,4 +415,58 @@ class ApkjBackupManagerTest {
         assertTrue(mcqMeta.contains("\"correctAnswer\":\"A\""))
         assertTrue(mcqMeta.contains("\"correctLabel\":\"A\""))
     }
+
+    @Test
+    fun `M-05 independent contentUpdatedAt and fsrsStateUpdatedAt round-trip cleanly in rush archive`() {
+        val card = CardEntity(
+            id = "c-split-ts",
+            deckId = "d-split",
+            front = "Edited Front",
+            back = "Edited Back",
+            status = CardStatus.REVIEW,
+            stability = 8.5,
+            reviewCount = 3,
+            updatedAt = 2000L,
+            contentUpdatedAt = 2000L,
+            fsrsStateUpdatedAt = 1500L
+        )
+        val payload = ApkjPayload(
+            decks = listOf(DeckEntity(id = "d-split", title = "Split TS")),
+            cards = listOf(card)
+        )
+        val bytes = manager.writeToByteArray(payload, ExportScope.FULL)
+        val restored = manager.readFromByteArray(bytes).payload.cards.single()
+        assertEquals(2000L, restored.contentUpdatedAt)
+        assertEquals(1500L, restored.fsrsStateUpdatedAt)
+    }
+
+    @Test
+    fun `IE-01 deferred media staging rejects tampered archive checksum and cleans up scratch dir`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("rush_staged_test").toFile()
+        try {
+            val stagedManager = ApkjBackupManager(scratchDir = tempRoot)
+            val baos = ByteArrayOutputStream()
+            ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(ZipEntry("images/orphan.png"))
+                zos.write(byteArrayOf(1, 2, 3, 4))
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry(ApkjManifest.MANIFEST_ENTRY))
+                zos.write("""{"format":"RUSH_NATIVE_ARCHIVE","formatVersion":4,"payloadSha256":"0000deadbeef"}""".toByteArray())
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry(ApkjManifest.PAYLOAD_ENTRY))
+                zos.write("""{"decks":[],"cards":[]}""".toByteArray())
+                zos.closeEntry()
+            }
+            val result = runCatching {
+                stagedManager.readArchive(
+                    inputStream = baos.toByteArray().inputStream(),
+                    deferMediaCommit = true
+                )
+            }
+            assertTrue("Tampered checksum must fail", result.isFailure)
+            assertEquals("Scratch dir must have zero leftover temp files", 0, tempRoot.listFiles()?.size ?: 0)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

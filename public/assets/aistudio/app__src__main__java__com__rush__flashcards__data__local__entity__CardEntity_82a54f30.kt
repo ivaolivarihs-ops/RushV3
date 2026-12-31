@@ -62,5 +62,7 @@ data class CardEntity(
     val sortOrder: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val contentUpdatedAt: Long = 0L,
+    val fsrsStateUpdatedAt: Long = 0L
 )

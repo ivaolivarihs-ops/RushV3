@@ -21,6 +21,54 @@ data class CardFrontBackProjection(
     val back: String
 )
 
+data class CardAnalyticsProjection(
+    val id: String,
+    val deckId: String,
+    val categoryId: String?,
+    val cardType: CardType,
+    val isFavorite: Boolean,
+    val cramDifficulty: CramDifficulty,
+    val cramReviewCount: Int,
+    val lastCramStudiedAt: Long?,
+    val status: CardStatus,
+    val difficulty: Double,
+    val stability: Double,
+    val intervalDays: Double,
+    val reviewCount: Int,
+    val correctCount: Int,
+    val lapses: Int,
+    val lastReviewedAt: Long?,
+    val dueAt: Long?,
+    val createdAt: Long,
+    val updatedAt: Long
+) {
+    fun toAnalyticsCardEntity(front: String = "", back: String = ""): CardEntity = CardEntity(
+        id = id,
+        deckId = deckId,
+        front = front,
+        back = back,
+        notes = "",
+        categoryId = categoryId,
+        cardType = cardType,
+        typeMetadataJson = null,
+        isFavorite = isFavorite,
+        cramDifficulty = cramDifficulty,
+        cramReviewCount = cramReviewCount,
+        lastCramStudiedAt = lastCramStudiedAt,
+        status = status,
+        difficulty = difficulty,
+        stability = stability,
+        intervalDays = intervalDays,
+        reviewCount = reviewCount,
+        correctCount = correctCount,
+        lapses = lapses,
+        lastReviewedAt = lastReviewedAt,
+        dueAt = dueAt,
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+}
+
 data class DeckCardAggregate(
     val deckId: String,
     val totalCount: Int,
@@ -185,6 +233,20 @@ interface CardDao {
 
     @Query("SELECT * FROM cards WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<CardEntity>
+
+    @Query("SELECT * FROM cards")
+    suspend fun getAllIncludingDeletedOnce(): List<CardEntity>
+
+    @Query(
+        """
+        SELECT id, deckId, categoryId, cardType, isFavorite, cramDifficulty, cramReviewCount,
+               lastCramStudiedAt, status, difficulty, stability, intervalDays, reviewCount,
+               correctCount, lapses, lastReviewedAt, dueAt, createdAt, updatedAt
+        FROM cards
+        WHERE deletedAt IS NULL
+        """
+    )
+    suspend fun getAnalyticsProjectionsOnce(): List<CardAnalyticsProjection>
 
     @Query("SELECT front, back FROM cards WHERE deletedAt IS NULL ORDER BY id LIMIT :limit OFFSET :offset")
     suspend fun getFrontBackPagedOnce(limit: Int, offset: Int): List<CardFrontBackProjection>

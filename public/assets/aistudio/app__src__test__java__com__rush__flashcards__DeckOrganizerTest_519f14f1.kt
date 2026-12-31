@@ -606,6 +606,40 @@ class DeckOrganizerTest {
         assertNull(onlyDay.nextMinuteDueAtMs)
         assertEquals(now + 3L * 86_400_000L, onlyDay.nextDayDueAtMs)
     }
+
+    @Test
+    fun `S-03 overdue LEARNING and RELEARNING cards bypass maxReviewsPerDay while REVIEW cards remain capped`() {
+        val now = 1_760_000_000_000L
+        val cards = listOf(
+            CardEntity(id = "learn-1", deckId = "d1", front = "L1", back = "A", status = CardStatus.LEARNING, dueAt = now - 60_000L),
+            CardEntity(id = "relearn-1", deckId = "d1", front = "R1", back = "A", status = CardStatus.RELEARNING, dueAt = now - 30_000L),
+            CardEntity(id = "rev-1", deckId = "d1", front = "V1", back = "A", status = CardStatus.REVIEW, dueAt = now - 120_000L),
+            CardEntity(id = "rev-2", deckId = "d1", front = "V2", back = "A", status = CardStatus.REVIEW, dueAt = now - 90_000L),
+            CardEntity(id = "rev-3", deckId = "d1", front = "V3", back = "A", status = CardStatus.REVIEW, dueAt = now - 60_000L)
+        )
+        val queue = DeckOrganizer.buildStudyQueue(
+            cards = cards,
+            nowMs = now,
+            settings = SchedulingSettings(maxReviewsPerDay = 1, newCardsPerDay = 10)
+        )
+        val ids = queue.map { it.id }
+        assertTrue("Overdue LEARNING card must not be capped", "learn-1" in ids)
+        assertTrue("Overdue RELEARNING card must not be capped", "relearn-1" in ids)
+        assertEquals(1, queue.count { it.status == CardStatus.REVIEW })
+    }
+
+    @Test
+    fun `A-03 non-NEW cards with null dueAt are not counted as due in hierarchical deck stats`() {
+        val now = 1_760_000_000_000L
+        val deck = DeckEntity(id = "d1", title = "Parity Deck")
+        val cards = listOf(
+            CardEntity(id = "c-new", deckId = "d1", front = "Q1", back = "A1", status = CardStatus.NEW, dueAt = null),
+            CardEntity(id = "c-learn-null", deckId = "d1", front = "Q2", back = "A2", status = CardStatus.LEARNING, dueAt = null),
+            CardEntity(id = "c-learn-due", deckId = "d1", front = "Q3", back = "A3", status = CardStatus.LEARNING, dueAt = now - 1000L)
+        )
+        val stats = DeckOrganizer.computeHierarchicalDeckStats(listOf(deck), cards, emptyList(), nowMs = now)
+        assertEquals(2, stats.getValue("d1").dueCards)
+    }
 }
 
 

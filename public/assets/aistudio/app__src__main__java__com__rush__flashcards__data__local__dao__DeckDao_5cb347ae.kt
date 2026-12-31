@@ -169,7 +169,7 @@ interface DeckDao {
         LEFT JOIN categories prog ON prog.id = d.programCategoryId AND prog.deletedAt IS NULL
         LEFT JOIN categories crs ON crs.id = d.courseCategoryId AND crs.deletedAt IS NULL
         LEFT JOIN categories top ON top.id = d.topicCategoryId AND top.deletedAt IS NULL
-        WHERE d.deletedAt IS NULL AND d.isFavorite = 1
+        WHERE d.deletedAt IS NULL AND d.isArchived = 0 AND d.isFavorite = 1
         GROUP BY d.id
         ORDER BY d.isPinned DESC, d.updatedAt DESC
     """)
@@ -194,7 +194,7 @@ interface DeckDao {
         LEFT JOIN categories prog ON prog.id = d.programCategoryId AND prog.deletedAt IS NULL
         LEFT JOIN categories crs ON crs.id = d.courseCategoryId AND crs.deletedAt IS NULL
         LEFT JOIN categories top ON top.id = d.topicCategoryId AND top.deletedAt IS NULL
-        WHERE d.deletedAt IS NULL AND d.lastStudiedAt IS NOT NULL AND (d.activityClearedAt IS NULL OR d.lastStudiedAt > d.activityClearedAt)
+        WHERE d.deletedAt IS NULL AND d.isArchived = 0 AND d.lastStudiedAt IS NOT NULL AND (d.activityClearedAt IS NULL OR d.lastStudiedAt > d.activityClearedAt)
         GROUP BY d.id
         ORDER BY d.lastStudiedAt DESC
         LIMIT 20
@@ -220,7 +220,7 @@ interface DeckDao {
         LEFT JOIN categories prog ON prog.id = d.programCategoryId AND prog.deletedAt IS NULL
         LEFT JOIN categories crs ON crs.id = d.courseCategoryId AND crs.deletedAt IS NULL
         LEFT JOIN categories top ON top.id = d.topicCategoryId AND top.deletedAt IS NULL
-        WHERE d.deletedAt IS NULL AND (
+        WHERE d.deletedAt IS NULL AND d.isArchived = 0 AND (
             d.categoryId = :categoryId OR
             d.programCategoryId = :categoryId OR
             d.courseCategoryId = :categoryId OR

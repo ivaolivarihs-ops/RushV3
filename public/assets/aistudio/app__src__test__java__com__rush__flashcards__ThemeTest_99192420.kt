@@ -167,4 +167,15 @@ class ThemeTest {
             )
         )
     }
+
+    @Test
+    fun canonicalAdaptiveXmlLauncherDrawablesAreConsistentAndGlossyBlackUsesWhiteRVector() {
+        val drawableNames = RushAppTheme.entries.map { RushLauncherIconManager.launcherDrawableNameFor(it) }
+        assertEquals(RushAppTheme.entries.size, drawableNames.toSet().size)
+        assertEquals(
+            "ic_launcher_dark_glossy_black",
+            RushLauncherIconManager.launcherDrawableNameFor(RushAppTheme.DARK_GLASSY_GLOSS)
+        )
+        assertTrue(RushLauncherIconManager.isManifestDefaultAlias(RushAppTheme.DARK_GLASSY_GLOSS))
+    }
 }

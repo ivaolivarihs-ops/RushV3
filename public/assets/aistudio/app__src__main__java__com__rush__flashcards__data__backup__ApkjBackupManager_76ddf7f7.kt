@@ -295,6 +295,7 @@ class ApkjBackupManager(
             }
             return digest.digest().joinToString("") { "%02x".format(it) }
         }
+        targetFile.parentFile?.mkdirs()
         val tempFile = File(targetFile.parentFile ?: scratchDir, "${targetFile.name}.part_${System.nanoTime()}")
         var committed = false
         try {
@@ -308,13 +309,14 @@ class ApkjBackupManager(
                 }
                 bos.flush()
             }
-            if (!targetFile.exists() || targetFile.length() == 0L) {
-                if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
-                }
-                committed = true
+            if (targetFile.exists()) {
+                runCatching { targetFile.delete() }
             }
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
+            }
+            committed = true
         } finally {
             if (!committed) {
                 runCatching { tempFile.delete() }
@@ -323,20 +325,58 @@ class ApkjBackupManager(
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private fun promoteStagedFile(stagedFile: File, liveTarget: File, expectedSha256: String?): Boolean {
+        if (!stagedFile.exists() || !stagedFile.isFile) return false
+        liveTarget.parentFile?.mkdirs()
+        val shouldOverwrite = when {
+            !liveTarget.exists() || liveTarget.length() <= 0L -> true
+            liveTarget.length() != stagedFile.length() -> true
+            !expectedSha256.isNullOrBlank() -> runCatching { sha256Hex(liveTarget) != expectedSha256 }.getOrDefault(true)
+            else -> false
+        }
+        if (!shouldOverwrite) return false
+        val tempTarget = File(liveTarget.parentFile, "${liveTarget.name}.promote_${System.nanoTime()}")
+        var replaced = false
+        try {
+            stagedFile.copyTo(tempTarget, overwrite = true)
+            if (liveTarget.exists()) {
+                runCatching { liveTarget.delete() }
+            }
+            if (!tempTarget.renameTo(liveTarget)) {
+                tempTarget.copyTo(liveTarget, overwrite = true)
+                tempTarget.delete()
+            }
+            replaced = true
+        } finally {
+            if (!replaced) {
+                runCatching { tempTarget.delete() }
+            }
+        }
+        return true
+    }
+
     fun readArchive(
         inputStream: InputStream,
         imageStorage: CardImageStorage? = null,
         noteAttachmentStorage: NoteAttachmentStorage? = null,
         onProgress: ((TransferPhase, Int, String) -> Unit)? = null,
-        isCancelled: (() -> Boolean)? = null
+        isCancelled: (() -> Boolean)? = null,
+        deferMediaCommit: Boolean = false
     ): ApkjInspectResult {
         var manifestBytes: ByteArray? = null
         var payloadSha256Actual: String? = null
         var hasPayloadFile = false
         val tempPayloadFile = File.createTempFile("rush_import_payload_", ".json", scratchDir)
+        val needsStaging = imageStorage != null || noteAttachmentStorage != null
+        val stageRoot: File? = if (needsStaging) {
+            val base = scratchDir ?: File(System.getProperty("java.io.tmpdir"))
+            File(base, "rush_media_stage_${System.nanoTime()}").apply { mkdirs() }
+        } else null
+        val stagedImages = linkedMapOf<String, Pair<File, String>>()
+        val stagedNotes = linkedMapOf<String, Pair<File, String>>()
         val actualAttachmentDigests = mutableMapOf<String, String>()
-        var restoredAttachmentCount = 0
         var entriesProcessed = 0
+        var handedOffStagingSession = false
 
         try {
             onProgress?.invoke(TransferPhase.READING, 8, "Reading file...")
@@ -386,16 +426,18 @@ class ApkjBackupManager(
                             }
                             val fileName = sanitizePortableName(rawSubPath)
                             if (fileName != null) {
-                                val target = imageStorage?.getFile(fileName)
+                                val stagedTarget = if (imageStorage != null && stageRoot != null) {
+                                    File(File(stageRoot, "images"), fileName)
+                                } else null
                                 val hash = streamEntryToFileAndHash(
                                     input = zis,
-                                    targetFile = if (target != null && (!target.exists() || target.length() == 0L)) target else null,
+                                    targetFile = stagedTarget,
                                     isCancelled = isCancelled
                                 )
                                 actualAttachmentDigests[entry.name] = hash
                                 actualAttachmentDigests["images/$fileName"] = hash
-                                if (imageStorage != null) {
-                                    restoredAttachmentCount++
+                                if (stagedTarget != null) {
+                                    stagedImages[fileName] = stagedTarget to hash
                                 }
                             }
                             val pct = (52 + (entriesProcessed * 2).coerceAtMost(24))
@@ -409,16 +451,18 @@ class ApkjBackupManager(
                             }
                             val fileName = sanitizePortableName(rawSubPath)
                             if (fileName != null) {
-                                val target = noteAttachmentStorage?.getFile(fileName)
+                                val stagedTarget = if (noteAttachmentStorage != null && stageRoot != null) {
+                                    File(File(stageRoot, "note_attachments"), fileName)
+                                } else null
                                 val hash = streamEntryToFileAndHash(
                                     input = zis,
-                                    targetFile = if (target != null && (!target.exists() || target.length() == 0L)) target else null,
+                                    targetFile = stagedTarget,
                                     isCancelled = isCancelled
                                 )
                                 actualAttachmentDigests[entry.name] = hash
                                 actualAttachmentDigests["note_attachments/$fileName"] = hash
-                                if (noteAttachmentStorage != null) {
-                                    restoredAttachmentCount++
+                                if (stagedTarget != null) {
+                                    stagedNotes[fileName] = stagedTarget to hash
                                 }
                             }
                             val pct = (52 + (entriesProcessed * 2).coerceAtMost(24))
@@ -470,15 +514,64 @@ class ApkjBackupManager(
                 json.decodeFromStream<ApkjPayload>(bis)
             }
             val payload = normalizePayload(rawPayload)
+
+            val session: StagedMediaSession? = if (needsStaging && stageRoot != null) {
+                val stagedImageSnapshot = stagedImages.toMap()
+                val stagedNoteSnapshot = stagedNotes.toMap()
+                object : StagedMediaSession {
+                    private var finished = false
+                    override fun commitToLiveStorage(): Int {
+                        if (finished) return 0
+                        var promoted = 0
+                        try {
+                            if (imageStorage != null) {
+                                stagedImageSnapshot.forEach { (fileName, pair) ->
+                                    val (stagedFile, expectedHash) = pair
+                                    promoteStagedFile(stagedFile, imageStorage.getFile(fileName), expectedHash)
+                                    promoted++
+                                }
+                            }
+                            if (noteAttachmentStorage != null) {
+                                stagedNoteSnapshot.forEach { (fileName, pair) ->
+                                    val (stagedFile, expectedHash) = pair
+                                    promoteStagedFile(stagedFile, noteAttachmentStorage.getFile(fileName), expectedHash)
+                                    promoted++
+                                }
+                            }
+                        } finally {
+                            discard()
+                        }
+                        return promoted
+                    }
+
+                    override fun discard() {
+                        if (finished) return
+                        finished = true
+                        runCatching { stageRoot.deleteRecursively() }
+                    }
+                }
+            } else null
+
+            val restoredCount = if (session != null && !deferMediaCommit) {
+                session.commitToLiveStorage()
+            } else {
+                handedOffStagingSession = (session != null)
+                stagedImages.size + stagedNotes.size
+            }
+
             onProgress?.invoke(TransferPhase.FINALIZING, 100, "Data validated.")
             return ApkjInspectResult(
                 manifest = manifest,
                 payload = payload,
-                restoredAttachmentCount = restoredAttachmentCount,
-                missingAttachmentCount = missingAttachments
+                restoredAttachmentCount = restoredCount,
+                missingAttachmentCount = missingAttachments,
+                stagedMediaSession = if (deferMediaCommit) session else null
             )
         } finally {
             runCatching { tempPayloadFile.delete() }
+            if (!handedOffStagingSession && stageRoot != null) {
+                runCatching { stageRoot.deleteRecursively() }
+            }
         }
     }
 

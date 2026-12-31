@@ -476,7 +476,10 @@ test('.rush native round-trip preserves all RUSH data, card types, categories, n
   assert.deepEqual(manifest.cardTypeBreakdown, { basic: 1, cloze: 1, multipleChoice: 1 });
   assert.equal(manifest.categoryCount, 2);
   assert.equal(manifest.noteCount, 2);
-  assert.equal(manifest.attachmentCount, 2);
+  // M-04: note_attachments/lecture1.pdf + note_attachments/heart_diagram.png + images/heart_diagram.png
+  assert.equal(manifest.attachmentCount, 3);
+  assert.ok(manifest.attachments.some((a) => a.archivePath === 'note_attachments/heart_diagram.png'));
+  assert.ok(manifest.attachments.some((a) => a.archivePath === 'images/heart_diagram.png'));
   assert.equal(await detectRushPackageType(blobBytes), 'RUSH');
 
   const inspected = await inspectRushFileArchive(blobBytes);

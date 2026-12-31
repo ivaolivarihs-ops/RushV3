@@ -365,7 +365,7 @@ export function computeScopeMetrics(params: {
       if (card.dueAt !== null && card.dueAt <= nowMs) dueCards++;
     } else {
       learningCards++;
-      if (card.dueAt === null || card.dueAt <= nowMs) dueCards++;
+      if (card.dueAt !== null && card.dueAt <= nowMs) dueCards++;
     }
 
     if (
@@ -627,10 +627,50 @@ export function buildCollectionAnalyticsReport(
     }
   }
 
+  const historyByDeck = new Map<string, ReviewHistoryEntity[]>();
+  for (const h of activeHistory) {
+    const list = historyByDeck.get(h.deckId);
+    if (list) list.push(h);
+    else historyByDeck.set(h.deckId, [h]);
+  }
+
+  const descendantsCache = new Map<string, string[]>();
+  const getDescendantDeckIdsIndexed = (rootId: string): string[] => {
+    const cached = descendantsCache.get(rootId);
+    if (cached) return cached;
+    const out: string[] = [];
+    const visited = new Set<string>();
+    const stack: string[] = [rootId];
+    while (stack.length > 0) {
+      const curr = stack.pop()!;
+      if (visited.has(curr)) continue;
+      visited.add(curr);
+      out.push(curr);
+      const children = directChildrenByDeck.get(curr);
+      if (children) {
+        for (let i = children.length - 1; i >= 0; i--) {
+          const childId = children[i].id;
+          if (!visited.has(childId)) stack.push(childId);
+        }
+      }
+    }
+    descendantsCache.set(rootId, out);
+    return out;
+  };
+
   const cardsForDeckScope = (deckIds: readonly string[]): CardEntity[] => {
     const scoped: CardEntity[] = [];
     for (const id of deckIds) {
       const list = cardsByDeck.get(id);
+      if (list) scoped.push(...list);
+    }
+    return scoped;
+  };
+
+  const historyForDeckScope = (deckIds: readonly string[]): ReviewHistoryEntity[] => {
+    const scoped: ReviewHistoryEntity[] = [];
+    for (const id of deckIds) {
+      const list = historyByDeck.get(id);
       if (list) scoped.push(...list);
     }
     return scoped;
@@ -659,11 +699,11 @@ export function buildCollectionAnalyticsReport(
       continue;
     }
     const lvl = rec.assignedLevel;
-    const descendantIds = collectDescendantDeckIds(deck.id, activeDecks);
+    const descendantIds = getDescendantDeckIdsIndexed(deck.id);
     const scopeCards = cardsForDeckScope(descendantIds);
     const metrics = computeScopeMetrics({
       cards: scopeCards,
-      reviewHistory: activeHistory,
+      reviewHistory: historyForDeckScope(descendantIds),
       nowMs,
     });
 
@@ -752,14 +792,14 @@ export function buildCollectionAnalyticsReport(
   for (const { ref, programLabel, decks: groupedDecks } of groupedDecksByCourseRef.values()) {
     const scopeDeckIdSet = new Set<string>();
     for (const d of groupedDecks) {
-      for (const id of collectDescendantDeckIds(d.id, activeDecks)) {
+      for (const id of getDescendantDeckIdsIndexed(d.id)) {
         scopeDeckIdSet.add(id);
       }
     }
     const scopeIds = Array.from(scopeDeckIdSet);
     const metrics = computeScopeMetrics({
       cards: cardsForDeckScope(scopeIds),
-      reviewHistory: activeHistory,
+      reviewHistory: historyForDeckScope(scopeIds),
       nowMs,
     });
     coursesOverview.push({
@@ -953,7 +993,7 @@ export function buildCollectionAnalyticsReport(
       continue;
     }
 
-    const deckDescendantIds = collectDescendantDeckIds(deck.id, activeDecks);
+    const deckDescendantIds = getDescendantDeckIdsIndexed(deck.id);
 
     // Strictly prevent non-Program items (Courses, Major Topics, Subtopics) from entering rootMap
     if (chainRefs[0].level !== 'PROGRAM') {
@@ -1118,12 +1158,7 @@ export function buildCollectionAnalyticsReport(
     }
   }
 
-  const historyByDeck = new Map<string, ReviewHistoryEntity[]>();
-  for (const h of activeHistory) {
-    const list = historyByDeck.get(h.deckId);
-    if (list) list.push(h);
-    else historyByDeck.set(h.deckId, [h]);
-  }
+  // historyByDeck was hoisted above the overview loops (P-04) so every scope runs in O(D + H).
 
   const entriesById = new Map<string, LazyHierarchyEntry>();
   const registerIndex = (

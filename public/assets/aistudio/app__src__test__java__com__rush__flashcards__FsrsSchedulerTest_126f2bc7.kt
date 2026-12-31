@@ -2,6 +2,7 @@ package com.rush.flashcards
 
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardStatus
+import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.ReviewRating
 import com.rush.flashcards.domain.FsrsScheduler
 import com.rush.flashcards.domain.SchedulingSettings
@@ -171,5 +172,46 @@ class FsrsSchedulerTest {
         assertEquals(0.909543, FsrsScheduler.deterministicFuzzFactor("card-1", 0), 1e-12)
         assertEquals(0.089382, FsrsScheduler.deterministicFuzzFactor("c-fuzz", 4), 1e-12)
         assertEquals(0.323865, FsrsScheduler.deterministicFuzzFactor("neuro-42", 17), 1e-12)
+    }
+
+    @Test
+    fun `S-02 and M-05 Recall scheduling preserves manual cramDifficulty and bumps fsrsStateUpdatedAt independently of contentUpdatedAt`() {
+        val now = 1_760_000_000_000L
+        val manualCard = CardEntity(
+            id = "manual-cram",
+            deckId = "deck",
+            front = "Q",
+            back = "A",
+            status = CardStatus.NEW,
+            cramDifficulty = CramDifficulty.EASY,
+            contentUpdatedAt = now - 50_000L,
+            fsrsStateUpdatedAt = 0L
+        )
+        val afterAgain = FsrsScheduler.schedule(manualCard, ReviewRating.AGAIN, SchedulingSettings(), nowMs = now)
+        assertEquals(CramDifficulty.EASY, afterAgain.updatedCard.cramDifficulty)
+        assertEquals(now, afterAgain.updatedCard.fsrsStateUpdatedAt)
+        assertEquals(now - 50_000L, afterAgain.updatedCard.contentUpdatedAt)
+
+        val autoCard = manualCard.copy(id = "auto-cram", cramDifficulty = CramDifficulty.NONE)
+        val autoAfterAgain = FsrsScheduler.schedule(autoCard, ReviewRating.AGAIN, SchedulingSettings(), nowMs = now)
+        assertEquals(CramDifficulty.DIFFICULT, autoAfterAgain.updatedCard.cramDifficulty)
+    }
+
+    @Test
+    fun `S-04 single learning step graduates NEW card on GOOD and clamps negative learningStepIndex`() {
+        val now = 1_760_000_000_000L
+        val card = CardEntity(
+            id = "single-step",
+            deckId = "deck",
+            front = "Q",
+            back = "A",
+            status = CardStatus.NEW,
+            learningStepIndex = -2
+        )
+        val settings = SchedulingSettings(learningStepsMinutes = listOf(10), enableFuzz = false)
+        val outcome = FsrsScheduler.schedule(card, ReviewRating.GOOD, settings, nowMs = now)
+        assertEquals(CardStatus.REVIEW, outcome.updatedCard.status)
+        assertTrue(outcome.intervalDays >= 1.0)
+        assertEquals(0, outcome.updatedCard.learningStepIndex)
     }
 }

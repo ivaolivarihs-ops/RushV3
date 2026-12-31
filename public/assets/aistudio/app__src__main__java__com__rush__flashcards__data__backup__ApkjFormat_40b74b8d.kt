@@ -209,11 +209,17 @@ data class ApkjPayload(
     val categorizationMetadata: HierarchicalCategorizationMetadataDto? = null
 )
 
+interface StagedMediaSession {
+    fun commitToLiveStorage(): Int
+    fun discard()
+}
+
 data class ApkjInspectResult(
     val manifest: ApkjManifest,
     val payload: ApkjPayload,
     val restoredAttachmentCount: Int = 0,
-    val missingAttachmentCount: Int = 0
+    val missingAttachmentCount: Int = 0,
+    val stagedMediaSession: StagedMediaSession? = null
 )
 
 data class ApkjRestoreSummary(

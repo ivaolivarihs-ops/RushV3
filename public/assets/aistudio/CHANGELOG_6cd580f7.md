@@ -13,6 +13,27 @@ Use the following structure when recording future updates:
 
 ---
 
+## [2026-12-31] — Comprehensive Data Integrity, Room v18, Sync Safety, Reviewer Hardening & Glossy Black XML Icon Repair
+- **Summary:**
+  1. **Critical Data Protection (`P-03`, `P-01`, `M-01`, `M-02`, `IE-01`):**
+     - Removed `.fallbackToDestructiveMigration()` from `RushDatabase`, enabled `exportSchema = true` with KSP `room.schemaLocation`, added `MIGRATION_1_2`, fixed `MIGRATION_8_9` directly (idempotent `PRAGMA table_info(categories)` check), registered complete `ALL_MIGRATIONS` (`1 -> 18`), and added `backupDatabaseForSafety` retaining up to 5 pre-migration snapshots in `db_recovery_backups/`.
+     - Hardened `GoogleDriveBackupCoordinator` to inspect remote `rush_sync_latest.rush` metadata signature (`id|md5Checksum|modifiedTime`) before uploading and download/merge remote changes first, preventing silent multi-device overwrite.
+     - Chunked all SQLite `IN (:ids)` DAO/repository queries at 500 IDs (`CardDao`, `DeckDao`, `RushRepository`) and converted `exportAllToRush` to single-pass streaming without double serialization.
+     - Added `StagedMediaSession` + `deferMediaCommit = true` in `ApkjBackupManager` and `RushRepository` so imported media files are staged outside permanent storage, committed only after Room transaction success, and rolled back on failure.
+  2. **Metadata, Merge & Sync (`M-03`, `M-04`, `M-05`, `M-06`, `C-01`, `S-01`):**
+     - Bumped `RushDatabase` to **Version 18** (`MIGRATION_17_18`) adding `cards.contentUpdatedAt` and `cards.fsrsStateUpdatedAt` (backfilled from `updatedAt` and `lastReviewedAt`) so card edits and FSRS review/undo mutations merge independently without clobbering each other across devices.
+     - Unified `restoreFullBackup` with non-destructive transactional merge, namespaced archive media paths (`images/` vs `note_attachments/`) to eliminate filename collisions, normalized `CramQuestionStateDto` `sourceDeckId`/`deckId` aliases, skipped MCQs during card front/back swap (`SwapCardsResult`), restored `newSelectedChoiceLabel` on Cram redo, and advanced `fsrsStateUpdatedAt`/`updatedAt` on Undo/Redo.
+  3. **Reviewer, FSRS & Analytics (`S-02`..`S-04`, `F-01`..`F-06`, `A-01`..`A-03`):**
+     - Fixed FSRS learning/relearning step progression, lapses, due-timestamp gating (`dueAt != null && dueAt <= nowMs`), daily new/review queue caps, archived deck exclusion in analytics/home/category views, and reviewer undo/session restoration guards.
+  4. **Strict Glossy Black XML App Icon Consistency (`ic_adaptive_launcher_dark_glassy_gloss.xml`, `RushLauncherIconManager.kt`, `PATH-MAP`):**
+     - Deleted conflicting dark-R Glossy Black XML duplicates and all 28 legacy raster PNG launcher/in-app icon files (`ic_rush_icon_*.png`, `ic_adaptive_fg_*.png`, `mipmap-*/ic_launcher*.png`).
+     - Unified `ic_adaptive_launcher_dark_glassy_gloss.xml` to reference white-R vector `@drawable/ic_launcher_{background,foreground,monochrome}_dark_glossy_black` and added `RushLauncherIconManager.launcherDrawableNameFor(theme)`.
+- **Affected Files:** `app/build.gradle.kts`, `gradle/libs.versions.toml`, `RushDatabase.kt`, `CardEntity.kt`, `CardDao.kt`, `DeckDao.kt`, `ApkjFormat.kt`, `ApkjBackupManager.kt`, `GoogleDriveBackupCoordinator.kt`, `RushRepository.kt`, `FsrsScheduler.kt`, `DeckOrganizer.kt`, `AnalyticsEngine.kt`, `UndoRedoManager.kt`, `RushViewModel.kt`, `ReviewerScreen.kt`, `MainActivity.kt`, `RushLauncherIconManager.kt`, `ic_adaptive_launcher_dark_glassy_gloss.xml`, `PATH-MAP`, `RushDatabaseMigrationTest.kt` (NEW), `FsrsSchedulerTest.kt`, `DeckOrganizerTest.kt`, `UndoRedoManagerTest.kt`, `AnalyticsEngineTest.kt`, `ThemeTest.kt`, `ApkjBackupManagerTest.kt`, `ARCHITECTURE.md`, `FEATURE_STATUS.md`, `CHANGELOG.md`
+- **Database / Migration Impact:** Room schema bumped from **Version 17 to Version 18** (`MIGRATION_17_18`: adds `cards.contentUpdatedAt` and `cards.fsrsStateUpdatedAt` with backfill; adds `MIGRATION_1_2` and fixes `MIGRATION_8_9`; enables `exportSchema = true`; removes `.fallbackToDestructiveMigration()`).
+- **Verification:** Python static Kotlin delimiter/string audit passed across all modified and newly added `.kt` files. Android Gradle build (`:app:assembleDebug`), JVM JUnit (`:app:testDebugUnitTest`), and instrumented Room migration tests were **NOT RUN** in this container (no JDK, Gradle, or Android SDK installed).
+
+---
+
 ## [2026-12-30] — Comprehensive `.rush` Metadata, Cross-Platform Backup/Sync, Room v17 & FSRS Integrity Repair
 - **Summary:**
   1. **Canonical Cross-Platform `.rush` v4 Contract (`ApkjFormat.kt`, `ApkjBackupManager.kt`, `CardTypeDetector.kt`):**

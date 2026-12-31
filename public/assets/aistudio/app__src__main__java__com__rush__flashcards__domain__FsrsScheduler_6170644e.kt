@@ -150,6 +150,10 @@ object FsrsScheduler {
         }
 
         // Learning / Relearning step handling (FSRS4Anki leaves sub-day steps to deck options)
+        // Follows standard Anki FSRS convention: NEW cards begin at step 0, so GOOD advances
+        // to step index + 1; with a single step (e.g. [10]), AGAIN schedules 10m, HARD 15m,
+        // and GOOD graduates directly to REVIEW.
+        val currentStepIdx = card.learningStepIndex.coerceAtLeast(0)
         if (isLearningOrRelearning && steps.isNotEmpty()) {
             when (rating) {
                 ReviewRating.AGAIN -> {
@@ -168,7 +172,7 @@ object FsrsScheduler {
                     )
                 }
                 ReviewRating.HARD -> {
-                    val clampedIdx = card.learningStepIndex.coerceIn(0, steps.lastIndex)
+                    val clampedIdx = currentStepIdx.coerceIn(0, steps.lastIndex)
                     val mins = if (clampedIdx == 0 && steps.size >= 2) {
                         max(1, ((steps[0] + steps[1]) / 2.0).roundToInt())
                     } else {
@@ -179,7 +183,7 @@ object FsrsScheduler {
                         card = card,
                         rating = rating,
                         status = if (card.status == CardStatus.NEW) CardStatus.LEARNING else card.status,
-                        stepIndex = card.learningStepIndex,
+                        stepIndex = clampedIdx,
                         difficulty = newDifficulty,
                         stability = newStability,
                         intervalDays = mins / 1440.0,
@@ -188,7 +192,7 @@ object FsrsScheduler {
                     )
                 }
                 ReviewRating.GOOD -> {
-                    val nextStepIdx = card.learningStepIndex + 1
+                    val nextStepIdx = currentStepIdx + 1
                     if (nextStepIdx < steps.size) {
                         val mins = steps[nextStepIdx].coerceAtLeast(1)
                         val due = nowMs + mins * MIN_MS
@@ -334,10 +338,17 @@ object FsrsScheduler {
             lapses = card.lapses + if (rating == ReviewRating.AGAIN && card.status == CardStatus.REVIEW) 1 else 0,
             lastReviewedAt = nowMs,
             dueAt = dueAt,
-            updatedAt = nowMs
+            updatedAt = nowMs,
+            fsrsStateUpdatedAt = nowMs
         )
+        // S-02: Preserve explicit user-assigned Cram difficulty tags (EASY/MODERATE/DIFFICULT);
+        // only auto-classify cards that are still unassigned (NONE).
         val updated = preliminary.copy(
-            cramDifficulty = classifyRecallDifficulty(preliminary)
+            cramDifficulty = if (card.cramDifficulty == CramDifficulty.NONE) {
+                classifyRecallDifficulty(preliminary)
+            } else {
+                card.cramDifficulty
+            }
         )
         return SchedulingOutcome(
             updatedCard = updated,

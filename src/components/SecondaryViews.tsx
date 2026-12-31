@@ -239,7 +239,7 @@ export function HomeView({
   const activeDecks = useMemo(
     () =>
       collection.decks
-        .filter((d) => !d.deletedAt)
+        .filter((d) => !d.deletedAt && !d.isArchived)
         .sort(
           (a, b) =>
             Number(b.isPinned) - Number(a.isPinned) ||
@@ -632,7 +632,7 @@ export function CategoriesView({
   const activeDecks = useMemo(
     () =>
       collection.decks
-        .filter((d) => !d.deletedAt)
+        .filter((d) => !d.deletedAt && !d.isArchived)
         .sort(
           (a, b) =>
             Number(b.isPinned) - Number(a.isPinned) ||

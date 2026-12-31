@@ -355,10 +355,14 @@ function buildOutcome(
     lastReviewedAt: nowMs,
     dueAt,
     updatedAt: nowMs,
+    fsrsStateUpdatedAt: nowMs,
   };
+  // S-02: Preserve explicit user-assigned Cram difficulty tags (EASY/MODERATE/DIFFICULT);
+  // only auto-classify cards that are still unassigned ('NONE').
   const updatedCard: CardEntity = {
     ...preliminary,
-    cramDifficulty: classifyRecallDifficulty(preliminary),
+    cramDifficulty:
+      card.cramDifficulty === 'NONE' ? classifyRecallDifficulty(preliminary) : card.cramDifficulty,
   };
   return {
     updatedCard,
@@ -414,7 +418,12 @@ export function scheduleRecallCard(
         : nextRecallStability(card.difficulty, card.stability, r, rating, w);
   }
 
-  const currentStepIdx = Number.isFinite(card.learningStepIndex) ? card.learningStepIndex : 0;
+  // Standard Anki FSRS convention: NEW cards begin at step 0, so GOOD advances to
+  // currentStepIdx + 1; with a single step (e.g. [10]), AGAIN schedules 10m, HARD 15m,
+  // and GOOD graduates directly to REVIEW.
+  const currentStepIdx = Number.isFinite(card.learningStepIndex)
+    ? Math.max(0, Math.floor(card.learningStepIndex))
+    : 0;
 
   if (isLearningOrRelearning && steps.length > 0) {
     if (rating === 'AGAIN') {
@@ -441,7 +450,7 @@ export function scheduleRecallCard(
         card,
         rating,
         card.status === 'NEW' ? 'LEARNING' : card.status,
-        currentStepIdx,
+        clampedIdx,
         newDifficulty,
         newStability,
         mins / 1440,

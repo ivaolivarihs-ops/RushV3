@@ -408,18 +408,35 @@ export function buildRecallStudyQueue<T extends CardEntity>(
     options?.learnAheadMinutes !== undefined
       ? nowMs + Math.max(0, options.learnAheadMinutes) * 60_000
       : Number.POSITIVE_INFINITY;
-  const due = cards
-    .filter((c) => c.status !== 'NEW' && c.dueAt !== null && c.dueAt <= nowMs)
+  // S-03: Separate overdue LEARNING/RELEARNING steps (never capped by maxReviewsPerDay)
+  // from overdue REVIEW cards (capped by maxReviewsPerDay).
+  const dueLearning = cards
+    .filter(
+      (c) =>
+        (c.status === 'LEARNING' || c.status === 'RELEARNING') &&
+        c.dueAt !== null &&
+        c.dueAt <= nowMs,
+    )
+    .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
+  const dueReviews = cards
+    .filter((c) => c.status === 'REVIEW' && c.dueAt !== null && c.dueAt <= nowMs)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
   const minuteLearning = cards
-    .filter((c) => isPendingMinuteLearningCard(c, nowMs) && (c.dueAt ?? Number.POSITIVE_INFINITY) <= learnAheadCutoff)
+    .filter(
+      (c) =>
+        isPendingMinuteLearningCard(c, nowMs) &&
+        (c.dueAt ?? Number.POSITIVE_INFINITY) <= learnAheadCutoff,
+    )
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.id.localeCompare(b.id));
   const freshAll = cards.filter((c) => c.status === 'NEW');
 
-  const cappedDue =
+  const cappedDueReviews =
     options?.maxReviewsPerDay !== undefined
-      ? due.slice(0, Math.max(0, options.maxReviewsPerDay - (options.alreadyReviewsToday ?? 0)))
-      : due;
+      ? dueReviews.slice(
+          0,
+          Math.max(0, options.maxReviewsPerDay - (options.alreadyReviewsToday ?? 0)),
+        )
+      : dueReviews;
   const cappedNew =
     options?.newCardsPerDay !== undefined
       ? freshAll.slice(0, Math.max(0, options.newCardsPerDay - (options.alreadyNewToday ?? 0)))
@@ -427,16 +444,16 @@ export function buildRecallStudyQueue<T extends CardEntity>(
 
   let ordered: T[];
   if (options?.reviewOrder === 'NEW_FIRST') {
-    ordered = [...cappedNew, ...minuteLearning, ...cappedDue];
+    ordered = [...cappedNew, ...dueLearning, ...minuteLearning, ...cappedDueReviews];
   } else if (options?.reviewOrder === 'MIXED') {
-    ordered = [...minuteLearning];
-    const maxLen = Math.max(cappedDue.length, cappedNew.length);
+    ordered = [...dueLearning, ...minuteLearning];
+    const maxLen = Math.max(cappedDueReviews.length, cappedNew.length);
     for (let i = 0; i < maxLen; i++) {
-      if (i < cappedDue.length) ordered.push(cappedDue[i]);
+      if (i < cappedDueReviews.length) ordered.push(cappedDueReviews[i]);
       if (i < cappedNew.length) ordered.push(cappedNew[i]);
     }
   } else {
-    ordered = [...cappedDue, ...minuteLearning, ...cappedNew];
+    ordered = [...dueLearning, ...cappedDueReviews, ...minuteLearning, ...cappedNew];
   }
 
   const seen = new Set<string>();
@@ -506,7 +523,7 @@ export function computeHierarchicalDeckStats(
         if (c.dueAt !== null && c.dueAt <= nowMs) dueCards++;
       } else {
         learningCards++;
-        if (!c.dueAt || c.dueAt <= nowMs) dueCards++;
+        if (c.dueAt !== null && c.dueAt <= nowMs) dueCards++;
       }
     }
 

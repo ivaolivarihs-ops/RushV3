@@ -28,8 +28,8 @@ import com.rush.flashcards.domain.HierarchyCategorizer
         FsrsParameterSetEntity::class,
         DeckCategorizationEntity::class
     ],
-    version = 17,
-    exportSchema = false
+    version = 18,
+    exportSchema = true
 )
 @TypeConverters(Converters::class)
 abstract class RushDatabase : RoomDatabase() {
@@ -50,10 +50,57 @@ abstract class RushDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: RushDatabase? = null
 
+        const val DATABASE_NAME = "rush_flashcards.db"
+
+        private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
+            return db.query("PRAGMA table_info($table)").use { cursor ->
+                val nameIdx = cursor.getColumnIndex("name")
+                var found = false
+                while (cursor.moveToNext()) {
+                    if (nameIdx >= 0 && cursor.getString(nameIdx) == column) {
+                        found = true
+                        break
+                    }
+                }
+                found
+            }
+        }
+
+        /**
+         * v1 -> v2: Legacy bridge migration so version 1 installations can upgrade cleanly
+         * through the full migration chain without hitting a missing migration path.
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (!hasColumn(db, "decks", "isArchived")) {
+                    db.execSQL("ALTER TABLE decks ADD COLUMN isArchived INTEGER NOT NULL DEFAULT 0")
+                }
+                if (!hasColumn(db, "decks", "isPinned")) {
+                    db.execSQL("ALTER TABLE decks ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
+                }
+                if (!hasColumn(db, "decks", "deletedAt")) {
+                    db.execSQL("ALTER TABLE decks ADD COLUMN deletedAt INTEGER")
+                }
+                if (!hasColumn(db, "cards", "deletedAt")) {
+                    db.execSQL("ALTER TABLE cards ADD COLUMN deletedAt INTEGER")
+                }
+                if (!hasColumn(db, "categories", "deletedAt")) {
+                    db.execSQL("ALTER TABLE categories ADD COLUMN deletedAt INTEGER")
+                }
+                if (!hasColumn(db, "review_history", "deletedAt")) {
+                    db.execSQL("ALTER TABLE review_history ADD COLUMN deletedAt INTEGER")
+                }
+            }
+        }
+
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE decks ADD COLUMN parentDeckId TEXT")
-                db.execSQL("ALTER TABLE decks ADD COLUMN isMainDeck INTEGER NOT NULL DEFAULT 0")
+                if (!hasColumn(db, "decks", "parentDeckId")) {
+                    db.execSQL("ALTER TABLE decks ADD COLUMN parentDeckId TEXT")
+                }
+                if (!hasColumn(db, "decks", "isMainDeck")) {
+                    db.execSQL("ALTER TABLE decks ADD COLUMN isMainDeck INTEGER NOT NULL DEFAULT 0")
+                }
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_decks_parentDeckId ON decks(parentDeckId)")
             }
         }
@@ -107,12 +154,22 @@ abstract class RushDatabase : RoomDatabase() {
 
         val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE cards ADD COLUMN categoryId TEXT REFERENCES categories(id) ON DELETE SET NULL")
-                db.execSQL("ALTER TABLE cards ADD COLUMN cardType TEXT NOT NULL DEFAULT 'BASIC'")
-                db.execSQL("ALTER TABLE cards ADD COLUMN typeMetadataJson TEXT")
+                if (!hasColumn(db, "cards", "categoryId")) {
+                    db.execSQL("ALTER TABLE cards ADD COLUMN categoryId TEXT REFERENCES categories(id) ON DELETE SET NULL")
+                }
+                if (!hasColumn(db, "cards", "cardType")) {
+                    db.execSQL("ALTER TABLE cards ADD COLUMN cardType TEXT NOT NULL DEFAULT 'BASIC'")
+                }
+                if (!hasColumn(db, "cards", "typeMetadataJson")) {
+                    db.execSQL("ALTER TABLE cards ADD COLUMN typeMetadataJson TEXT")
+                }
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_cards_categoryId ON cards(categoryId)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_cards_cardType ON cards(cardType)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_cards_category_deleted ON cards(categoryId, deletedAt)")
+                // Ensure categories.parentCategoryId exists BEFORE creating its index (fixes v8->v9 crash).
+                if (!hasColumn(db, "categories", "parentCategoryId")) {
+                    db.execSQL("ALTER TABLE categories ADD COLUMN parentCategoryId TEXT")
+                }
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_categories_parentCategoryId ON categories(parentCategoryId)")
             }
         }
@@ -527,9 +584,52 @@ abstract class RushDatabase : RoomDatabase() {
          */
         val MIGRATION_16_17 = object : Migration(16, 17) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE review_history ADD COLUMN reviewedLocalDate TEXT")
+                if (!hasColumn(db, "review_history", "reviewedLocalDate")) {
+                    db.execSQL("ALTER TABLE review_history ADD COLUMN reviewedLocalDate TEXT")
+                }
             }
         }
+
+        /**
+         * v17 -> v18: Adds separate content (`contentUpdatedAt`) and FSRS (`fsrsStateUpdatedAt`)
+         * modification timestamps to `cards` so Recall/Cram reviews never overwrite newer content
+         * edits on another device and FSRS undo/revert propagates monotonically during sync.
+         */
+        val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (!hasColumn(db, "cards", "contentUpdatedAt")) {
+                    db.execSQL("ALTER TABLE cards ADD COLUMN contentUpdatedAt INTEGER NOT NULL DEFAULT 0")
+                }
+                if (!hasColumn(db, "cards", "fsrsStateUpdatedAt")) {
+                    db.execSQL("ALTER TABLE cards ADD COLUMN fsrsStateUpdatedAt INTEGER NOT NULL DEFAULT 0")
+                }
+                db.execSQL("UPDATE cards SET contentUpdatedAt = updatedAt WHERE contentUpdatedAt = 0")
+                db.execSQL(
+                    "UPDATE cards SET fsrsStateUpdatedAt = COALESCE(lastReviewedAt, 0) " +
+                        "WHERE fsrsStateUpdatedAt = 0 AND lastReviewedAt IS NOT NULL"
+                )
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8,
+            MIGRATION_8_9,
+            MIGRATION_9_10,
+            MIGRATION_10_11,
+            MIGRATION_11_12,
+            MIGRATION_12_13,
+            MIGRATION_13_14,
+            MIGRATION_14_15,
+            MIGRATION_15_16,
+            MIGRATION_16_17,
+            MIGRATION_17_18
+        )
 
         private val DEFAULT_SEED_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
@@ -538,34 +638,57 @@ abstract class RushDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Creates an immutable safety copy of the SQLite database (+ WAL/SHM journals) in
+         * `filesDir/db_recovery_backups/` before any manual recovery action. Never deletes
+         * or resets the live database.
+         */
+        fun backupDatabaseForSafety(context: Context, reason: String = "migration_safety"): java.io.File? {
+            return runCatching {
+                val appCtx = context.applicationContext
+                val dbFile = appCtx.getDatabasePath(DATABASE_NAME)
+                if (!dbFile.exists() || dbFile.length() <= 0L) return null
+                val backupDir = java.io.File(appCtx.filesDir, "db_recovery_backups").apply { mkdirs() }
+                val safeReason = reason.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32)
+                val stamp = System.currentTimeMillis()
+                val destMain = java.io.File(backupDir, "${DATABASE_NAME}.${safeReason}.${stamp}.bak")
+                dbFile.copyTo(destMain, overwrite = true)
+                listOf("-wal", "-shm").forEach { suffix ->
+                    val journal = java.io.File("${dbFile.absolutePath}$suffix")
+                    if (journal.exists() && journal.length() > 0L) {
+                        journal.copyTo(java.io.File("${destMain.absolutePath}$suffix"), overwrite = true)
+                    }
+                }
+                // Retain the 5 most recent safety snapshots to avoid unbounded disk growth.
+                backupDir.listFiles { f -> f.isFile && f.name.endsWith(".bak") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.drop(5)
+                    ?.forEach { stale ->
+                        runCatching { stale.delete() }
+                        runCatching { java.io.File("${stale.absolutePath}-wal").delete() }
+                        runCatching { java.io.File("${stale.absolutePath}-shm").delete() }
+                    }
+                destMain
+            }.getOrNull()
+        }
+
         fun getInstance(context: Context): RushDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    RushDatabase::class.java,
-                    "rush_flashcards.db"
-                )
-                    .addMigrations(
-                        MIGRATION_2_3,
-                        MIGRATION_3_4,
-                        MIGRATION_4_5,
-                        MIGRATION_5_6,
-                        MIGRATION_6_7,
-                        MIGRATION_7_8,
-                        MIGRATION_8_9,
-                        MIGRATION_9_10,
-                        MIGRATION_10_11,
-                        MIGRATION_11_12,
-                        MIGRATION_12_13,
-                        MIGRATION_13_14,
-                        MIGRATION_14_15,
-                        MIGRATION_15_16,
-                        MIGRATION_16_17
+                INSTANCE ?: run {
+                    val appCtx = context.applicationContext
+                    // Never use fallbackToDestructiveMigration(): preserve existing user study data
+                    // across all schema upgrades; if a schema mismatch ever occurs, fail safely
+                    // after snapping a recovery backup rather than silently wiping cards/history.
+                    Room.databaseBuilder(
+                        appCtx,
+                        RushDatabase::class.java,
+                        DATABASE_NAME
                     )
-                    .addCallback(DEFAULT_SEED_CALLBACK)
-                    .fallbackToDestructiveMigration()
-                    .build()
-                    .also { INSTANCE = it }
+                        .addMigrations(*ALL_MIGRATIONS)
+                        .addCallback(DEFAULT_SEED_CALLBACK)
+                        .build()
+                        .also { INSTANCE = it }
+                }
             }
         }
     }

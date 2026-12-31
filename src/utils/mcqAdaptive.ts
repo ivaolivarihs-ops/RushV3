@@ -732,7 +732,16 @@ export function applyReversibleReviewRollback(
   }
 
   // Restore exact pre-submission card state (FSRS scheduling, counters, typeMetadataJson, cramDifficulty)
-  const nextCards = cards.map((c) => (c.id === tx.cardId ? { ...tx.previousCardSnapshot } : c));
+  // and advance fsrsStateUpdatedAt/updatedAt so timestamp-based sync merges preserve the rollback (S-01/M-05).
+  const nextCards = cards.map((c) =>
+    c.id === tx.cardId
+      ? {
+          ...tx.previousCardSnapshot,
+          updatedAt: Math.max(nowMs, (c.updatedAt ?? 0) + 1),
+          fsrsStateUpdatedAt: Math.max(nowMs, (c.fsrsStateUpdatedAt ?? c.lastReviewedAt ?? 0) + 1),
+        }
+      : c,
+  );
 
   // Roll back ONLY the history entry created by this transaction (and restore any replaced entry)
   let nextHistory: ReviewHistoryEntity[];
@@ -791,7 +800,15 @@ export function applyReversibleReviewRedo(
     };
   }
 
-  const nextCards = cards.map((c) => (c.id === tx.cardId ? { ...tx.updatedCardSnapshot } : c));
+  const nextCards = cards.map((c) =>
+    c.id === tx.cardId
+      ? {
+          ...tx.updatedCardSnapshot,
+          updatedAt: Math.max(nowMs, (c.updatedAt ?? 0) + 1),
+          fsrsStateUpdatedAt: Math.max(nowMs, (c.fsrsStateUpdatedAt ?? c.lastReviewedAt ?? 0) + 1),
+        }
+      : c,
+  );
   let nextHistory: ReviewHistoryEntity[];
   if (tx.createdHistoryEntryId) {
     let foundExisting = false;

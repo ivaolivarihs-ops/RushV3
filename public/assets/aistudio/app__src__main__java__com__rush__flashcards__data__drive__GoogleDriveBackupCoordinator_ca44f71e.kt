@@ -190,13 +190,32 @@ class GoogleDriveBackupCoordinator(
                 "$payloadSha|att=${syncMeta.noteAttachmentCount}|cat=${syncMeta.categoryCount}".toByteArray(Charsets.UTF_8)
             )
         }
+
+        internal fun buildFileSignature(file: DriveBackupFile): String =
+            "${file.id}:${file.modifiedAtMs}:${file.md5Checksum.orEmpty()}"
+
+        /**
+         * Returns sync files on Google Drive whose revision signature is not present in
+         * [knownSignatures]. Used inside `syncMutex` before any auto-upload or remote delete
+         * so a stale device can never clobber newer changes from another device.
+         */
+        internal fun findUnseenRemoteSyncFiles(
+            syncFiles: List<DriveBackupFile>,
+            knownSignatures: Set<String>,
+            knownSyncFileId: String? = null
+        ): List<DriveBackupFile> {
+            return selectSyncFiles(syncFiles, knownSyncFileId)
+                .filter { buildFileSignature(it) !in knownSignatures }
+                .sortedByDescending { it.modifiedAtMs }
+        }
     }
 
     private data class SyncUploadResult(
         val syncMeta: RushSyncMetadata,
         val files: List<DriveBackupFile>,
         val uploadedFileId: String,
-        val skippedUnchanged: Boolean = false
+        val skippedUnchanged: Boolean = false,
+        val abortedDueToRemoteChanges: List<DriveBackupFile> = emptyList()
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -884,8 +903,42 @@ class GoogleDriveBackupCoordinator(
                                     apiClient.listBackupFiles(hierarchy.syncFolder.id, token, DriveFolderRole.SYNC)
                                 } else throw err
                             }
+
+                            // Atomic remote conflict guard inside syncMutex: re-check live Drive revisions
+                            // right before uploading or deleting anything. Never overwrite unseen remote sync state.
+                            val knownSignatures = loadSyncedSignatures().toMutableSet()
+                            val syncCandidates = selectSyncFiles(syncListBefore, persistedSyncId)
+                            val lastSyncedAt = _status.value.lastSyncedAt
+                            if (knownSignatures.isEmpty() && lastSyncedAt != null && syncCandidates.isNotEmpty()) {
+                                val baseline = syncCandidates.filter { it.modifiedAtMs > 0L && it.modifiedAtMs <= lastSyncedAt + 2_000L }
+                                if (baseline.isNotEmpty()) {
+                                    baseline.forEach { knownSignatures.add(fileSignature(it)) }
+                                    saveSyncedSignatures(knownSignatures)
+                                }
+                            }
+                            val unseenRemoteSyncFiles = findUnseenRemoteSyncFiles(
+                                syncFiles = syncListBefore,
+                                knownSignatures = knownSignatures,
+                                knownSyncFileId = persistedSyncId
+                            )
+                            if (unseenRemoteSyncFiles.isNotEmpty()) {
+                                val mergedFiles = mergeBackupListing(
+                                    syncFiles = syncListBefore,
+                                    manualFiles = emptyList(),
+                                    legacyFiles = _status.value.availableBackups.filterNot {
+                                        it.folderRole == DriveFolderRole.SYNC
+                                    }
+                                )
+                                return@withDriveToken SyncUploadResult(
+                                    syncMeta = syncMeta,
+                                    files = mergedFiles,
+                                    uploadedFileId = "",
+                                    skippedUnchanged = false,
+                                    abortedDueToRemoteChanges = unseenRemoteSyncFiles
+                                )
+                            }
+
                             if (targetSyncId == null) {
-                                val syncCandidates = selectSyncFiles(syncListBefore)
                                 targetSyncId = syncCandidates.firstOrNull { it.name.equals(ROLLING_SYNC_FILENAME, ignoreCase = true) }?.id
                                     ?: syncCandidates.firstOrNull { isAutoSyncFilename(it.name) }?.id
                                     ?: syncCandidates.firstOrNull()?.id
@@ -1053,6 +1106,31 @@ class GoogleDriveBackupCoordinator(
                 tempRush.delete()
 
                 outcome.onSuccess { result ->
+                    if (result.abortedDueToRemoteChanges.isNotEmpty()) {
+                        val unseen = result.abortedDueToRemoteChanges
+                        val pendingInfo = RemotePendingChangesInfo(
+                            pendingFiles = unseen,
+                            latestModifiedAtMs = unseen.maxOfOrNull { it.modifiedAtMs } ?: 0L,
+                            detectedDeckCount = null,
+                            detectedCardCount = null,
+                            detectedReviewCount = null,
+                            detectedNoteCount = null,
+                            summaryText = "${unseen.size} newer sync update${if (unseen.size == 1) "" else "s"} in RUSH/Sync"
+                        )
+                        _status.update { cur ->
+                            cur.copy(
+                                isSyncing = false,
+                                availableBackups = result.files,
+                                hasRemotePendingChanges = true,
+                                pendingRemoteChanges = pendingInfo,
+                                lastSyncError = null,
+                                syncState = computeSyncState(cur.isConnected, cur.isOnline, false, cur.hasPendingChanges, null, cur.lastSyncedAt),
+                                statusText = "Changes available on Google Drive"
+                            )
+                        }
+                        _events.value = "Newer changes found on Google Drive — auto-upload paused to protect remote data. Sync to merge first."
+                        return@onSuccess
+                    }
                     val syncMeta = result.syncMeta
                     val files = result.files
                     val uploadedFileId = result.uploadedFileId
@@ -1202,6 +1280,16 @@ class GoogleDriveBackupCoordinator(
                             )
                         }
                     } else {
+                        val now = System.currentTimeMillis()
+                        val sigs = loadSyncedSignatures().toMutableSet()
+                        sigs.removeAll { it.startsWith("${file.id}:") }
+                        sigs.add(fileSignature(file))
+                        saveSyncedSignatures(sigs)
+                        repo.setSetting(KEY_LAST_SYNCED_AT, now.toString())
+                        repo.setSetting(KEY_PENDING_CHANGES, "false")
+                        if (file.folderRole == DriveFolderRole.SYNC || isAutoSyncFilename(file.name)) {
+                            repo.setSetting(KEY_SYNC_FILE_ID, file.id)
+                        }
                         localApkg.delete()
                         localMeta?.delete()
                         lastDownloadedRestoreFile = null
@@ -1209,12 +1297,28 @@ class GoogleDriveBackupCoordinator(
                         val restoredNotesPart = if (counts.getOrElse(3) { 0 } > 0) ", ${counts[3]} note(s)" else ""
                         _events.value = "Restored ${counts[0]} deck(s), ${counts[1]} card(s), ${counts[2]} review(s)$restoredNotesPart"
                         _status.update { cur ->
+                            val remaining = cur.pendingRemoteChanges?.pendingFiles
+                                ?.filterNot { it.id == file.id && it.modifiedAtMs == file.modifiedAtMs }
+                                .orEmpty()
+                            val remainingInfo = if (remaining.isNotEmpty()) {
+                                cur.pendingRemoteChanges?.copy(
+                                    pendingFiles = remaining,
+                                    summaryText = "${remaining.size} new/updated backup file(s)"
+                                )
+                            } else null
                             cur.copy(
                                 isRestoring = false,
                                 pendingRestoreConflict = null,
                                 hasPendingChanges = false,
+                                lastSyncedAt = now,
+                                hasRemotePendingChanges = remainingInfo != null,
+                                pendingRemoteChanges = remainingInfo,
                                 syncState = SyncState.SYNCED,
-                                statusText = computeStatusText(cur.isConnected, cur.isOnline, false, false, null, cur.lastSyncedAt)
+                                statusText = if (remainingInfo != null) {
+                                    "Changes available on Google Drive"
+                                } else {
+                                    computeStatusText(cur.isConnected, cur.isOnline, false, false, null, now)
+                                }
                             )
                         }
                     }
@@ -1601,8 +1705,7 @@ class GoogleDriveBackupCoordinator(
         return mergeBackupListing(syncFiles, backupFiles, legacyFiles)
     }
 
-    private fun fileSignature(file: DriveBackupFile): String =
-        "${file.id}:${file.modifiedAtMs}:${file.md5Checksum.orEmpty()}"
+    private fun fileSignature(file: DriveBackupFile): String = buildFileSignature(file)
 
     private suspend fun loadSyncedSignatures(): Set<String> {
         val raw = repo.getSettingValue(KEY_SYNCED_REMOTE_SIGNATURES).orEmpty()

@@ -1018,6 +1018,8 @@ export function CardEditorModal({
       sortOrder: initialCard?.sortOrder ?? 0,
       createdAt: initialCard?.createdAt ?? now,
       updatedAt: now,
+      contentUpdatedAt: now,
+      fsrsStateUpdatedAt: initialCard?.fsrsStateUpdatedAt ?? (initialCard?.lastReviewedAt ?? 0),
       deletedAt: null,
     });
   };

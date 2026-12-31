@@ -1252,8 +1252,13 @@ fun RushAppShell(vm: RushViewModel) {
                             onRecordOrReplaceReviewFull = { c, r, s, prev, preSnap, sel, judg, cIdx ->
                                 vm.recordOrReplaceReview(c, r, s, prev, preSnap, sel, judg, cIdx)
                             },
+                            onSubmitReviewInScope = { c, r, s, resolvePrev, preSnap, sel, judg, cIdx, onPersisted, onFinally ->
+                                vm.submitReviewInScope(c, r, s, resolvePrev, preSnap, sel, judg, cIdx, onPersisted, onFinally)
+                            },
                             onRecordMcqEvidence = vm::recordMcqAdaptiveEvidence,
                             reviewerHistorySyncEvent = reviewerHistorySyncEvent,
+                            onRegisterActiveReviewerSession = vm::registerActiveReviewerSession,
+                            onClearActiveReviewerSession = vm::clearActiveReviewerSession,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onFinish = { navController.popBackStack() }
                         )
@@ -1315,8 +1320,13 @@ fun RushAppShell(vm: RushViewModel) {
                             onRecordOrReplaceReviewFull = { c, r, s, prev, preSnap, sel, judg, cIdx ->
                                 vm.recordOrReplaceReview(c, r, s, prev, preSnap, sel, judg, cIdx)
                             },
+                            onSubmitReviewInScope = { c, r, s, resolvePrev, preSnap, sel, judg, cIdx, onPersisted, onFinally ->
+                                vm.submitReviewInScope(c, r, s, resolvePrev, preSnap, sel, judg, cIdx, onPersisted, onFinally)
+                            },
                             onRecordMcqEvidence = vm::recordMcqAdaptiveEvidence,
                             reviewerHistorySyncEvent = reviewerHistorySyncEvent,
+                            onRegisterActiveReviewerSession = vm::registerActiveReviewerSession,
+                            onClearActiveReviewerSession = vm::clearActiveReviewerSession,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onFinish = { navController.popBackStack() }
                         )
@@ -1406,6 +1416,8 @@ fun RushAppShell(vm: RushViewModel) {
                                 vm.loadCramSession(deckId, filterSet, cardFilter, resetExisting = true)
                             },
                             reviewerHistorySyncEvent = reviewerHistorySyncEvent,
+                            onRegisterActiveReviewerSession = vm::registerActiveReviewerSession,
+                            onClearActiveReviewerSession = vm::clearActiveReviewerSession,
                             onFinish = { navController.popBackStack() }
                         )
                     }

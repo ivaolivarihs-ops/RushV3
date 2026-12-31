@@ -73,9 +73,13 @@ import {
 import { buildUniqueQuickDeckTitle, createQuickDeckEntity } from './utils/quickDeck';
 import { createUuid } from './utils/sha256';
 import {
+  clearLastStoragePersistenceError,
+  flushPendingCollectionSaves,
   loadCollectionFromIndexedDb,
   saveAttachment,
   saveCollectionToStorage,
+  subscribeStoragePersistenceErrors,
+  type StoragePersistenceErrorEvent,
 } from './utils/storage';
 import { CardEditorModal, DeckDetailView } from './components/DeckDetailView';
 import { CategorizeDeckModal } from './components/DeckModals';
@@ -135,6 +139,29 @@ export default function App() {
   const [showQuickCardEditor, setShowQuickCardEditor] = useState(false);
   const [quickCardDraftPreview, setQuickCardDraftPreview] = useState('');
   const [categoryUndoStack, setCategoryUndoStack] = useState<CategoryBatchDeletionSnapshot[]>([]);
+  const [storageError, setStorageError] = useState<StoragePersistenceErrorEvent | null>(null);
+
+  // P-02: Surface IndexedDB / QuotaExceededError failures to the user and flush queued writes on tab hide/close.
+  useEffect(() => {
+    const unsubscribe = subscribeStoragePersistenceErrors((event) => {
+      setStorageError(event);
+    });
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushPendingCollectionSaves();
+      }
+    };
+    const handlePageHide = () => {
+      void flushPendingCollectionSaves();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      unsubscribe();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, []);
 
   const notify = useCallback((msg: string, onUndo?: () => void) => {
     setToast({ message: msg, onUndo, token: Date.now() + Math.random() });
@@ -1405,13 +1432,25 @@ export default function App() {
             setRoute({ name: 'review', deckId: deck.id, mode, filter });
           }}
           onAddCard={(card) => {
-            commit((prev) => ({ ...prev, cards: [...prev.cards, card] }));
+            const now = Date.now();
+            const stamped: CardEntity = {
+              ...card,
+              contentUpdatedAt: card.contentUpdatedAt ?? now,
+              fsrsStateUpdatedAt: card.fsrsStateUpdatedAt ?? 0,
+            };
+            commit((prev) => ({ ...prev, cards: [...prev.cards, stamped] }));
             notify('Card added');
           }}
           onUpdateCard={(card) => {
+            const now = Date.now();
+            const stamped: CardEntity = {
+              ...card,
+              updatedAt: now,
+              contentUpdatedAt: now,
+            };
             commit((prev) => ({
               ...prev,
-              cards: prev.cards.map((c) => (c.id === card.id ? card : c)),
+              cards: prev.cards.map((c) => (c.id === card.id ? stamped : c)),
             }));
             notify('Card updated');
           }}
@@ -1574,8 +1613,12 @@ export default function App() {
         <ImportView
           collection={collection}
           onApplyImport={(next) => {
-            setCollection(next);
-            saveCollectionToStorage(next);
+            const synced = syncDetectedCategoriesIntoCollection(next);
+            applyThemeToDocument(getThemeByKey(synced.settings.themeKey));
+            applyTextScaleToDocument(synced.settings.textScale);
+            setCollection(synced);
+            saveCollectionToStorage(synced);
+            void flushPendingCollectionSaves();
           }}
           onNotify={notify}
         />
@@ -1957,6 +2000,32 @@ export default function App() {
               </button>
             </div>
           </header>
+
+          {storageError && (
+            <div
+              role="alert"
+              data-testid="storage-persistence-warning"
+              className="mx-4 mt-3 px-4 py-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-xs flex items-start justify-between gap-3"
+            >
+              <div className="space-y-0.5">
+                <div className="font-semibold text-rose-400">
+                  {storageError.isQuotaError ? 'Storage Quota Exceeded' : 'Storage Save Warning'}
+                </div>
+                <p style={{ color: 'var(--rush-on-surface)' }}>{storageError.message}</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss storage warning"
+                onClick={() => {
+                  clearLastStoragePersistenceError();
+                  setStorageError(null);
+                }}
+                className="p-1 rounded-lg hover:opacity-80 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
           <main
             className={

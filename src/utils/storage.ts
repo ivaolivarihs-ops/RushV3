@@ -156,6 +156,107 @@ function openCollectionDb(): Promise<IDBDatabase> {
   return collectionDbPromise;
 }
 
+export interface StoragePersistenceErrorEvent {
+  isQuotaError: boolean;
+  message: string;
+  timestamp: number;
+  cause?: unknown;
+}
+
+type StorageErrorListener = (event: StoragePersistenceErrorEvent) => void;
+const storageErrorListeners = new Set<StorageErrorListener>();
+let lastStoragePersistenceError: StoragePersistenceErrorEvent | null = null;
+
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name ?? '') : '';
+  const code = 'code' in err ? Number((err as { code?: unknown }).code ?? 0) : 0;
+  const message = 'message' in err ? String((err as { message?: unknown }).message ?? '') : '';
+  return (
+    name === 'QuotaExceededError' ||
+    name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    code === 22 ||
+    code === 1014 ||
+    /quota/i.test(message)
+  );
+}
+
+export function subscribeStoragePersistenceErrors(listener: StorageErrorListener): () => void {
+  storageErrorListeners.add(listener);
+  if (lastStoragePersistenceError) {
+    listener(lastStoragePersistenceError);
+  }
+  return () => {
+    storageErrorListeners.delete(listener);
+  };
+}
+
+export function clearLastStoragePersistenceError(): void {
+  lastStoragePersistenceError = null;
+}
+
+function emitStoragePersistenceError(err: unknown, context: string): StoragePersistenceErrorEvent {
+  const isQuota = isQuotaExceededError(err);
+  const detail = err instanceof Error && err.message ? err.message : String(err ?? 'Unknown error');
+  const event: StoragePersistenceErrorEvent = {
+    isQuotaError: isQuota,
+    message: isQuota
+      ? `Browser storage quota exceeded while ${context}. Free up disk space or export a .rush backup to prevent unsaved changes.`
+      : `Could not save data while ${context}: ${detail}`,
+    timestamp: Date.now(),
+    cause: err,
+  };
+  lastStoragePersistenceError = event;
+  for (const listener of storageErrorListeners) {
+    try {
+      listener(event);
+    } catch {
+      // Never let a listener failure break storage error propagation
+    }
+  }
+  return event;
+}
+
+/** Injectable store adapter for deterministic unit testing of incremental sync & mid-write failures. */
+export interface IncrementalStoreAdapter<T> {
+  getAllKeys(): Promise<string[]>;
+  putChunk(items: readonly T[]): Promise<void>;
+  deleteKeysChunk(keys: readonly string[]): Promise<void>;
+}
+
+/**
+ * Diff-based incremental store sync (P-02):
+ * 1. Reads existing keys.
+ * 2. Upserts all incoming records in bounded chunks FIRST (never calling store.clear()).
+ * 3. Deletes only obsolete keys AFTER all upserts succeed.
+ * If a crash, tab close, or QuotaExceededError aborts mid-write, previously committed records remain intact.
+ */
+export async function syncStoreRecordsIncremental<T>(
+  adapter: IncrementalStoreAdapter<T>,
+  items: readonly T[],
+  getKey: (item: T) => string,
+  chunkSize = NORMALIZED_STORE_BATCH_SIZE,
+): Promise<{ upserted: number; deleted: number }> {
+  const existingKeys = await adapter.getAllKeys();
+  const nextKeySet = new Set<string>();
+  for (const item of items) {
+    nextKeySet.add(getKey(item));
+  }
+
+  const upsertChunks = chunkRecordsForPersistence(items, chunkSize);
+  for (const chunk of upsertChunks) {
+    await adapter.putChunk(chunk);
+  }
+
+  const removedKeys = existingKeys.filter((key) => !nextKeySet.has(key));
+  const deleteChunks = chunkRecordsForPersistence(removedKeys, chunkSize);
+  for (const chunk of deleteChunks) {
+    await adapter.deleteKeysChunk(chunk);
+  }
+
+  return { upserted: items.length, deleted: removedKeys.length };
+}
+
 function readAllFromStore<T>(db: IDBDatabase, storeName: string): Promise<T[]> {
   if (!db.objectStoreNames.contains(storeName)) return Promise.resolve([]);
   return new Promise((resolve, reject) => {
@@ -166,33 +267,68 @@ function readAllFromStore<T>(db: IDBDatabase, storeName: string): Promise<T[]> {
   });
 }
 
-async function replaceStoreChunked<T>(
+function readAllKeysFromStore(db: IDBDatabase, storeName: string): Promise<string[]> {
+  if (!db.objectStoreNames.contains(storeName)) return Promise.resolve([]);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const req = tx.objectStore(storeName).getAllKeys();
+    req.onsuccess = () => resolve(((req.result as unknown[]) ?? []).map((k) => String(k)));
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function syncStoreIncremental<T>(
   db: IDBDatabase,
   storeName: string,
   items: readonly T[],
+  getKey: (item: T) => string,
 ): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(storeName, 'readwrite');
-    tx.objectStore(storeName).clear();
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  const chunks = chunkRecordsForPersistence(items, NORMALIZED_STORE_BATCH_SIZE);
-  for (const chunk of chunks) {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(storeName, 'readwrite');
-      const store = tx.objectStore(storeName);
-      for (const item of chunk) {
-        store.put(item);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+  if (!db.objectStoreNames.contains(storeName)) return;
+  const adapter: IncrementalStoreAdapter<T> = {
+    getAllKeys: () => readAllKeysFromStore(db, storeName),
+    putChunk: (chunk) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        const store = tx.objectStore(storeName);
+        for (const item of chunk) {
+          store.put(item);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error ?? new Error(`IndexedDB put transaction aborted (${storeName})`));
+        tx.onerror = () => reject(tx.error ?? new Error(`IndexedDB put transaction failed (${storeName})`));
+      }),
+    deleteKeysChunk: (keys) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(storeName, 'readwrite');
+        const store = tx.objectStore(storeName);
+        for (const key of keys) {
+          store.delete(key);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error ?? new Error(`IndexedDB delete transaction aborted (${storeName})`));
+        tx.onerror = () => reject(tx.error ?? new Error(`IndexedDB delete transaction failed (${storeName})`));
+      }),
+  };
+  await syncStoreRecordsIncremental(adapter, items, getKey, NORMALIZED_STORE_BATCH_SIZE);
+}
+
+export async function attachmentExists(fileName: string): Promise<boolean> {
+  if (memoryFallback.has(fileName)) return true;
+  try {
+    const db = await openAttachmentsDb();
+    return await new Promise<boolean>((resolve, reject) => {
+      const tx = db.transaction(ATTACHMENTS_STORE_NAME, 'readonly');
+      const req = tx.objectStore(ATTACHMENTS_STORE_NAME).getKey(fileName);
+      req.onsuccess = () => resolve(req.result !== undefined);
+      req.onerror = () => reject(req.error);
     });
+  } catch {
+    return memoryFallback.has(fileName);
   }
 }
 
 export async function saveAttachment(record: BinaryAttachmentRecord): Promise<void> {
-  // Always keep a bounded copy in memory only if IndexedDB fails; prefer IndexedDB for 4GB RAM safety.
+  // Always keep a bounded copy in memory only if IndexedDB is unavailable; surface QuotaExceededError explicitly.
   try {
     const db = await openAttachmentsDb();
     await new Promise<void>((resolve, reject) => {
@@ -204,9 +340,14 @@ export async function saveAttachment(record: BinaryAttachmentRecord): Promise<vo
         bytes: record.bytes.slice().buffer,
       });
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Attachment write aborted'));
+      tx.onerror = () => reject(tx.error ?? new Error('Attachment write failed'));
     });
-  } catch {
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      emitStoragePersistenceError(err, `saving attachment "${record.displayName || record.fileName}"`);
+      throw err;
+    }
     memoryFallback.set(record.fileName, record);
   }
 }
@@ -443,15 +584,44 @@ export async function loadCollectionFromIndexedDb(): Promise<RushCollection | nu
 }
 
 /**
- * Persists a collection into normalized IndexedDB object stores using chunked transactions
- * so 100k+ cards and 100 MB+ of deck categorization records never exceed storage quotas
- * or serialize into a single monolithic database value.
+ * Persists a collection into normalized IndexedDB object stores using diff-based incremental sync
+ * (P-02): upserts incoming records FIRST and deletes obsolete keys AFTER all upserts succeed.
+ * Never calls store.clear() before writing and surfaces QuotaExceededError / IDB failures explicitly.
  */
 export async function saveCollectionToIndexedDb(collection: RushCollection): Promise<void> {
   try {
     const db = await openCollectionDb();
     const catRecords = Object.values(collection.categorizationMetadata?.records ?? {});
 
+    await syncStoreIncremental(db, STORE_CATEGORIES, collection.categories, (c) => c.id);
+    await syncStoreIncremental(db, STORE_DECKS, collection.decks, (d) => d.id);
+    await syncStoreIncremental(db, STORE_CARDS, collection.cards, (c) => c.id);
+    await syncStoreIncremental(db, STORE_DECK_CATEGORIZATION, catRecords, (r) => r.deckId);
+    await syncStoreIncremental(db, STORE_REVIEW_HISTORY, collection.reviewHistory, (h) => h.id);
+    await syncStoreIncremental(db, STORE_DECK_NOTES, collection.deckNotes, (n) => n.id);
+    await syncStoreIncremental(db, STORE_CARD_IMAGES, collection.cardImages, (i) => i.id);
+    await syncStoreIncremental(db, STORE_CRAM_SESSIONS, collection.cramSessions ?? [], (s) => s.id);
+    await syncStoreIncremental(
+      db,
+      STORE_CRAM_QUESTION_STATES,
+      collection.cramQuestionStates ?? [],
+      (q) => q.id,
+    );
+    await syncStoreIncremental(
+      db,
+      STORE_DIAGNOSTIC_ASSESSMENTS,
+      collection.diagnosticAssessments ?? [],
+      (a) => a.id,
+    );
+    await syncStoreIncremental(
+      db,
+      STORE_DIAGNOSTIC_QUESTION_RESULTS,
+      collection.diagnosticQuestionResults ?? [],
+      (r) => r.id,
+    );
+    await syncStoreIncremental(db, STORE_ACTIVITY_LOGS, collection.activityLogs ?? [], (l) => l.id);
+
+    // Commit metadata row last so partial writes never advertise an inconsistent header.
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_META, 'readwrite');
       const store = tx.objectStore(STORE_META);
@@ -467,40 +637,22 @@ export async function saveCollectionToIndexedDb(collection: RushCollection): Pro
         },
       });
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Metadata transaction aborted'));
+      tx.onerror = () => reject(tx.error ?? new Error('Metadata transaction failed'));
     });
 
-    await replaceStoreChunked(db, STORE_CATEGORIES, collection.categories);
-    await replaceStoreChunked(db, STORE_DECKS, collection.decks);
-    await replaceStoreChunked(db, STORE_CARDS, collection.cards);
-    await replaceStoreChunked(db, STORE_DECK_CATEGORIZATION, catRecords);
-    await replaceStoreChunked(db, STORE_REVIEW_HISTORY, collection.reviewHistory);
-    await replaceStoreChunked(db, STORE_DECK_NOTES, collection.deckNotes);
-    await replaceStoreChunked(db, STORE_CARD_IMAGES, collection.cardImages);
-    if (db.objectStoreNames.contains(STORE_CRAM_SESSIONS)) {
-      await replaceStoreChunked(db, STORE_CRAM_SESSIONS, collection.cramSessions ?? []);
-    }
-    if (db.objectStoreNames.contains(STORE_CRAM_QUESTION_STATES)) {
-      await replaceStoreChunked(db, STORE_CRAM_QUESTION_STATES, collection.cramQuestionStates ?? []);
-    }
-    if (db.objectStoreNames.contains(STORE_DIAGNOSTIC_ASSESSMENTS)) {
-      await replaceStoreChunked(db, STORE_DIAGNOSTIC_ASSESSMENTS, collection.diagnosticAssessments ?? []);
-    }
-    if (db.objectStoreNames.contains(STORE_DIAGNOSTIC_QUESTION_RESULTS)) {
-      await replaceStoreChunked(db, STORE_DIAGNOSTIC_QUESTION_RESULTS, collection.diagnosticQuestionResults ?? []);
-    }
-    if (db.objectStoreNames.contains(STORE_ACTIVITY_LOGS)) {
-      await replaceStoreChunked(db, STORE_ACTIVITY_LOGS, collection.activityLogs ?? []);
-    }
-
+    clearLastStoragePersistenceError();
     try {
       localStorage.setItem(COLLECTION_STORAGE_MODE_KEY, 'indexeddb_v2');
     } catch {
       // Ignore storage flag errors
     }
-  } catch {
-    // Fallback to bounded localStorage only when IndexedDB is unavailable
-    saveCollectionToStorage(collection);
+  } catch (err) {
+    emitStoragePersistenceError(err, 'saving your collection to IndexedDB');
+    if (!isQuotaExceededError(err)) {
+      writeBoundedLocalStorageMirror(collection);
+    }
+    throw err;
   }
 }
 
@@ -542,26 +694,62 @@ export async function loadNormalizedCategorizationPage(
   });
 }
 
-let pendingIndexedDbWriteTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingCollectionToWrite: RushCollection | null = null;
+/**
+ * Serialized latest-snapshot async write queue (P-02):
+ * Guarantees at most one IndexedDB write runs at a time, coalesces intermediate rapid updates,
+ * and allows lifecycle hooks (visibilitychange / pagehide) to flush pending writes cleanly.
+ */
+export function createSerializedSaveQueue<T>(
+  writer: (snapshot: T) => Promise<void>,
+  onError?: (err: unknown) => void,
+) {
+  let inFlight: Promise<void> | null = null;
+  let queuedSnapshot: T | null = null;
+  let hasQueued = false;
 
-export function saveCollectionToStorage(collection: RushCollection): void {
-  // Schedule normalized IndexedDB persistence asynchronously (coalescing rapid edits)
-  pendingCollectionToWrite = collection;
-  if (typeof indexedDB !== 'undefined') {
-    if (pendingIndexedDbWriteTimer !== null) {
-      clearTimeout(pendingIndexedDbWriteTimer);
-    }
-    pendingIndexedDbWriteTimer = setTimeout(() => {
-      pendingIndexedDbWriteTimer = null;
-      const snapshot = pendingCollectionToWrite;
-      pendingCollectionToWrite = null;
-      if (snapshot) {
-        void saveCollectionToIndexedDb(snapshot);
+  const drain = (): Promise<void> => {
+    if (inFlight) return inFlight;
+    const run = async () => {
+      while (hasQueued) {
+        const next = queuedSnapshot as T;
+        queuedSnapshot = null;
+        hasQueued = false;
+        try {
+          await writer(next);
+        } catch (err) {
+          onError?.(err);
+        }
       }
-    }, 120);
-  }
+    };
+    inFlight = run().finally(() => {
+      inFlight = null;
+      if (hasQueued) {
+        void drain();
+      }
+    });
+    return inFlight;
+  };
 
+  return {
+    enqueue(snapshot: T): Promise<void> {
+      queuedSnapshot = snapshot;
+      hasQueued = true;
+      return drain();
+    },
+    flush(): Promise<void> {
+      if (hasQueued) {
+        return drain();
+      }
+      return inFlight ?? Promise.resolve();
+    },
+    isBusy(): boolean {
+      return inFlight !== null || hasQueued;
+    },
+  };
+}
+
+function writeBoundedLocalStorageMirror(collection: RushCollection): void {
+  if (typeof localStorage === 'undefined') return;
   // Keep lightweight localStorage mirror ONLY for small collections; large libraries live solely in IndexedDB
   if (collection.cards.length > 2500 || collection.decks.length > 400) {
     try {
@@ -580,6 +768,105 @@ export function saveCollectionToStorage(collection: RushCollection): void {
     }
   } catch {
     // Quota protection: IndexedDB holds the full normalized collection safely
+  }
+}
+
+const collectionSaveQueue = createSerializedSaveQueue<RushCollection>(
+  (snapshot) => saveCollectionToIndexedDb(snapshot),
+  () => {
+    // Error has already been emitted via emitStoragePersistenceError inside saveCollectionToIndexedDb.
+  },
+);
+
+let pendingIndexedDbWriteTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingDebouncedCollection: RushCollection | null = null;
+
+export function saveCollectionToStorage(collection: RushCollection): void {
+  // Schedule normalized IndexedDB persistence via the serialized write queue (coalescing rapid edits)
+  pendingDebouncedCollection = collection;
+  if (typeof indexedDB !== 'undefined') {
+    if (pendingIndexedDbWriteTimer !== null) {
+      clearTimeout(pendingIndexedDbWriteTimer);
+    }
+    pendingIndexedDbWriteTimer = setTimeout(() => {
+      pendingIndexedDbWriteTimer = null;
+      const snapshot = pendingDebouncedCollection;
+      pendingDebouncedCollection = null;
+      if (snapshot) {
+        void collectionSaveQueue.enqueue(snapshot);
+      }
+    }, 120);
+  }
+
+  writeBoundedLocalStorageMirror(collection);
+}
+
+/**
+ * Immediately flushes any debounced or queued IndexedDB writes (call on visibilitychange / pagehide).
+ */
+export async function flushPendingCollectionSaves(): Promise<void> {
+  if (pendingIndexedDbWriteTimer !== null) {
+    clearTimeout(pendingIndexedDbWriteTimer);
+    pendingIndexedDbWriteTimer = null;
+  }
+  const snapshot = pendingDebouncedCollection;
+  pendingDebouncedCollection = null;
+  if (snapshot && typeof indexedDB !== 'undefined') {
+    await collectionSaveQueue.enqueue(snapshot);
+    return;
+  }
+  await collectionSaveQueue.flush();
+}
+
+/**
+ * Persists imported binary attachments with automatic rollback of newly created keys if
+ * the user cancels or any write fails mid-import (IE-02). Pre-existing attachments are preserved.
+ */
+export async function persistImportAttachmentsWithRollback(options: {
+  attachments: readonly BinaryAttachmentRecord[];
+  signal?: AbortSignal;
+  onAborted?: () => Error;
+  onProgress?: (written: number, total: number) => void;
+  existsFn?: (fileName: string) => Promise<boolean>;
+  saveFn?: (record: BinaryAttachmentRecord) => Promise<void>;
+  deleteFn?: (fileName: string) => Promise<void>;
+}): Promise<string[]> {
+  const existsFn = options.existsFn ?? attachmentExists;
+  const saveFn = options.saveFn ?? saveAttachment;
+  const deleteFn = options.deleteFn ?? deleteAttachment;
+  const makeAbortError = options.onAborted ?? (() => new Error('Import cancelled'));
+  const newlyWrittenFiles: string[] = [];
+
+  try {
+    for (let i = 0; i < options.attachments.length; i++) {
+      if (options.signal?.aborted) {
+        throw makeAbortError();
+      }
+      const record = options.attachments[i];
+      const alreadyExists = await existsFn(record.fileName);
+      if (options.signal?.aborted) {
+        throw makeAbortError();
+      }
+      await saveFn(record);
+      if (!alreadyExists) {
+        newlyWrittenFiles.push(record.fileName);
+      }
+      options.onProgress?.(i + 1, options.attachments.length);
+    }
+    if (options.signal?.aborted) {
+      throw makeAbortError();
+    }
+    return newlyWrittenFiles;
+  } catch (err) {
+    // Roll back only attachments newly created during this failed/cancelled import.
+    for (let i = newlyWrittenFiles.length - 1; i >= 0; i--) {
+      try {
+        await deleteFn(newlyWrittenFiles[i]);
+      } catch {
+        // Best-effort rollback
+      }
+    }
+    throw err;
   }
 }
 

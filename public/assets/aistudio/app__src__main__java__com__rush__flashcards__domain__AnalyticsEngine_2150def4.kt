@@ -587,8 +587,9 @@ object AnalyticsEngine {
         val scopedHistory = scheduledHistory.filter { it.deckId in scopeIds }
         val scopedHistoryByCard = scopedHistory.groupBy { it.cardId }
 
-        val avgStability = if (scopedCards.isNotEmpty()) {
-            scopedCards.map { it.stability }.average()
+        val scheduledWithStability = scopedCards.filter { it.stability > 0.0 }
+        val avgStability = if (scheduledWithStability.isNotEmpty()) {
+            scheduledWithStability.map { it.stability }.average()
         } else 0.0
 
         val challenging = scopedCards

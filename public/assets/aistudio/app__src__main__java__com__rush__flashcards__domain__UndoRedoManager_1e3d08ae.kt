@@ -43,6 +43,7 @@ sealed interface UndoableAction {
         val previousCardState: CardEntity,
         val updatedCardState: CardEntity,
         val previousSelectedChoiceLabel: String? = null,
+        val newSelectedChoiceLabel: String? = null,
         val previousEvaluationName: String? = null,
         val newEvaluationName: String? = null,
         val previousIsSkipped: Boolean = false,
@@ -309,6 +310,66 @@ class UndoRedoManager(private val maxHistory: Int = 50) {
         undoStack.addLast(action)
         return action
     }
+
+    /**
+     * Atomically transfers the top undo item to redo only if it still matches [expected]
+     * (after DB persistence succeeds, preventing desynchronized stacks on failure).
+     */
+    fun commitPopUndo(expected: UndoableAction): Boolean {
+        if (undoStack.lastOrNull() !== expected) return false
+        undoStack.removeLast()
+        lastGroupKey = null
+        lastGroupTimestampMs = 0L
+        redoStack.addLast(expected)
+        return true
+    }
+
+    /**
+     * Atomically transfers the top redo item to undo only if it still matches [expected].
+     */
+    fun commitPopRedo(expected: UndoableAction): Boolean {
+        if (redoStack.lastOrNull() !== expected) return false
+        redoStack.removeLast()
+        lastGroupKey = null
+        lastGroupTimestampMs = 0L
+        undoStack.addLast(expected)
+        return true
+    }
+
+    /**
+     * Checks whether an action belongs to the active reviewer session/scope so Revert/Redo
+     * inside a reviewer never pops actions from another deck or previous session.
+     */
+    fun matchesReviewerScope(
+        action: UndoableAction?,
+        activeSessionId: String?,
+        activeDeckScopeIds: Set<String> = emptySet()
+    ): Boolean {
+        if (action == null) return false
+        return when (action) {
+            is UndoableAction.ReviewAction -> {
+                val sessionMatches = activeSessionId.isNullOrBlank() ||
+                    action.historyEntry.sessionId == activeSessionId
+                val deckMatches = activeDeckScopeIds.isEmpty() ||
+                    action.previousCardState.deckId in activeDeckScopeIds
+                sessionMatches && deckMatches
+            }
+            is UndoableAction.CramEvaluationAction -> {
+                val sessionMatches = activeSessionId.isNullOrBlank() ||
+                    action.sessionId == activeSessionId
+                val deckMatches = activeDeckScopeIds.isEmpty() ||
+                    action.previousCardState.deckId in activeDeckScopeIds
+                sessionMatches && deckMatches
+            }
+            else -> false
+        }
+    }
+
+    fun canUndoInReviewer(activeSessionId: String?, activeDeckScopeIds: Set<String> = emptySet()): Boolean =
+        matchesReviewerScope(undoStack.lastOrNull(), activeSessionId, activeDeckScopeIds)
+
+    fun canRedoInReviewer(activeSessionId: String?, activeDeckScopeIds: Set<String> = emptySet()): Boolean =
+        matchesReviewerScope(redoStack.lastOrNull(), activeSessionId, activeDeckScopeIds)
 
     fun serializeState(): String {
         val snapshot = UndoRedoSerializedState(

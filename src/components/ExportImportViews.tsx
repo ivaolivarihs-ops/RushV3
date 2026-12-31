@@ -30,7 +30,11 @@ import {
   type ImportSummary,
   type RushFileInspectResult,
 } from '../utils/rushfileEngine';
-import { readAttachment, saveAttachment, triggerFileDownload } from '../utils/storage';
+import {
+  persistImportAttachmentsWithRollback,
+  readAttachment,
+  triggerFileDownload,
+} from '../utils/storage';
 import { RushExportIconBadge } from './RushSurface';
 
 const EXPORT_DECK_BATCH_SIZE = 20;
@@ -837,16 +841,9 @@ export function ImportView({
     try {
       const attachmentList = Array.from(active.attachments.values());
       const attachmentWeight = attachmentList.length > 0 ? 30 : 0;
-      for (let i = 0; i < attachmentList.length; i++) {
-        if (controller.signal.aborted) throw new TransferCancelledError();
-        await saveAttachment(attachmentList[i]);
-        const pct = Math.round(((i + 1) / attachmentList.length) * attachmentWeight);
-        setProgress({
-          phase: 'IMPORTING',
-          percent: pct,
-          detail: `Saving attachment ${i + 1}/${attachmentList.length}...`,
-        });
-      }
+      const mergeWeight = 100 - attachmentWeight;
+
+      // IE-02: Validate and compute the merged collection in memory BEFORE writing binary attachments.
       const { nextCollection, summary: importSummary } = await applyImportPayloadToCollection({
         existing: collection,
         payload: active.payload,
@@ -855,10 +852,27 @@ export function ImportView({
         attachmentCount: active.attachments.size,
         signal: controller.signal,
         onProgress: (st) => {
-          const scaled = attachmentWeight + Math.round((st.percent / 100) * (100 - attachmentWeight));
+          const scaled = Math.round((st.percent / 100) * mergeWeight);
           setProgress({ ...st, percent: scaled });
         },
       });
+
+      if (attachmentList.length > 0) {
+        await persistImportAttachmentsWithRollback({
+          attachments: attachmentList,
+          signal: controller.signal,
+          onAborted: () => new TransferCancelledError(),
+          onProgress: (written, total) => {
+            const pct = mergeWeight + Math.round((written / total) * attachmentWeight);
+            setProgress({
+              phase: 'IMPORTING',
+              percent: pct,
+              detail: `Saving attachment ${written}/${total}...`,
+            });
+          },
+        });
+      }
+
       onApplyImport(nextCollection, importSummary);
       setSummary(importSummary);
       setPendingRush(null);
