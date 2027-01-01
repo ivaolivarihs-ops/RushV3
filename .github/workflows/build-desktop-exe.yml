@@ -58,11 +58,103 @@ jobs:
           mkdir -p desktop/web-dist desktop/build
           cp -r dist/* desktop/web-dist/
 
-          # Strip Android-only files and repo zips while keeping web icons.
           rm -f desktop/web-dist/rush-*.zip
           if [ -d "desktop/web-dist/assets/aistudio" ]; then
             find desktop/web-dist/assets/aistudio -type f ! -name 'assets__rush_apkg_icon_900a6c9e.webp' -delete
             find desktop/web-dist/assets/aistudio -type d -empty -delete
+          fi
+
+          if [ ! -f "desktop/package.json" ]; then
+            cat <<'EOF' > desktop/package.json
+          {
+            "name": "rush-desktop",
+            "productName": "RUSH",
+            "version": "1.0.0",
+            "description": "RUSH — Offline-first Spaced Repetition Flashcards & Deck Notes (Desktop)",
+            "main": "main.cjs",
+            "private": true,
+            "devDependencies": {
+              "electron": "^33.2.0",
+              "electron-builder": "^25.1.8",
+              "sharp": "^0.33.5"
+            },
+            "build": {
+              "appId": "com.rush.flashcards.desktop",
+              "productName": "RUSH",
+              "directories": { "output": "release" },
+              "files": ["main.cjs", "web-dist/**/*", "build/**/*"],
+              "win": {
+                "target": [
+                  { "target": "portable", "arch": ["x64"] },
+                  { "target": "nsis", "arch": ["x64"] }
+                ]
+              },
+              "portable": { "artifactName": "RUSH-Desktop-Portable.exe" },
+              "nsis": {
+                "oneClick": false,
+                "allowToChangeInstallationDirectory": true,
+                "createDesktopShortcut": true,
+                "createStartMenuShortcut": true,
+                "artifactName": "RUSH-Desktop-Setup.exe"
+              }
+            }
+          }
+          EOF
+          fi
+
+          if [ ! -f "desktop/main.cjs" ]; then
+            cat <<'EOF' > desktop/main.cjs
+          const { app, BrowserWindow, protocol, net, shell } = require('electron');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { pathToFileURL } = require('node:url');
+          const APP_SCHEME = 'rush-app';
+          const WEB_DIST_DIR = path.join(__dirname, 'web-dist');
+          protocol.registerSchemesAsPrivileged([{
+            scheme: APP_SCHEME,
+            privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true }
+          }]);
+          let mainWindow = null;
+          function createMainWindow() {
+            const iconPath = path.join(__dirname, 'build', 'icon.png');
+            const win = new BrowserWindow({
+              title: 'RUSH — Flashcards & Deck Notes',
+              width: 1280, height: 840, minWidth: 900, minHeight: 640,
+              backgroundColor: '#06080c', autoHideMenuBar: true,
+              ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
+              webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+            });
+            win.webContents.setWindowOpenHandler(({ url }) => {
+              if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+              return { action: 'deny' };
+            });
+            win.loadURL(`${APP_SCHEME}://localhost/`);
+            win.on('closed', () => { if (mainWindow === win) mainWindow = null; });
+            mainWindow = win;
+          }
+          if (!app.requestSingleInstanceLock()) {
+            app.quit();
+          } else {
+            app.on('second-instance', () => {
+              if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); }
+            });
+            app.whenReady().then(() => {
+              protocol.handle(APP_SCHEME, (request) => {
+                let relPath = '/index.html';
+                try { relPath = decodeURIComponent(new URL(request.url).pathname || '/'); } catch {}
+                if (!relPath || relPath === '/') relPath = '/index.html';
+                const candidate = path.resolve(WEB_DIST_DIR, `.${relPath}`);
+                const inside = candidate === WEB_DIST_DIR || candidate.startsWith(`${WEB_DIST_DIR}${path.sep}`);
+                const target = inside && fs.existsSync(candidate) && fs.statSync(candidate).isFile()
+                  ? candidate : path.join(WEB_DIST_DIR, 'index.html');
+                return net.fetch(pathToFileURL(target).toString());
+              });
+              createMainWindow();
+              app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createMainWindow(); });
+            });
+            app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+          }
+          EOF
           fi
 
       - name: Install Electron packaging dependencies
@@ -81,15 +173,9 @@ jobs:
             const outPng = path.resolve('build', 'icon.png');
             if (!fs.existsSync(svgPath)) process.exit(0);
             const sharp = require('sharp');
-            sharp(svgPath)
-              .resize(512, 512)
-              .png()
-              .toFile(outPng)
+            sharp(svgPath).resize(512, 512).png().toFile(outPng)
               .then(() => console.log('Generated desktop/build/icon.png'))
-              .catch((err) => {
-                console.warn('Skipping custom icon generation:', err.message);
-                process.exit(0);
-              });
+              .catch((err) => { console.warn('Skipping icon:', err.message); process.exit(0); });
           "
 
       - name: Build Windows Desktop EXE (Portable + Installer)
@@ -103,24 +189,6 @@ jobs:
           else
             npx electron-builder --win --x64 --publish never
           fi
-
-      - name: Write build summary
-        shell: bash
-        run: |
-          {
-            echo "### RUSH Windows Desktop EXE Built Successfully"
-            echo "- **Artifact:** \`rush-desktop-windows-exe\`"
-            for f in desktop/release/*.exe; do
-              if [ -f "$f" ]; then
-                NAME=$(basename "$f")
-                SIZE=$(du -h "$f" | cut -f1)
-                SHA=$(sha256sum "$f" | cut -d' ' -f1)
-                echo "- **$NAME** ($SIZE) — SHA-256: \`$SHA\`"
-              fi
-            done
-            echo ""
-            echo "Download \`RUSH-Desktop-Portable.exe\` to run immediately without installation, or \`RUSH-Desktop-Setup.exe\` to install with a Desktop shortcut."
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Windows Desktop EXE artifacts
         uses: actions/upload-artifact@v4
