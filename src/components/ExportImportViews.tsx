@@ -235,10 +235,10 @@ const EXPORT_FORMATS: {
   },
   {
     id: 'APKG',
-    label: 'Anki (.apkg)',
+    label: 'RUSH Web Package (.apkg)',
     extension: 'apkg',
     description:
-      'Interoperable Anki package with decks, media, cloze cards, automatic RUSH categorization & deck notes extras, and optional study progress.',
+      'Web RUSH .apkg archive with decks, media, cloze cards, categorization, and deck notes. For full Android ↔ Web transfer use .rush; native SQLite Anki .apkg export is available in the Android RUSH app.',
     usesPackageIcon: true,
   },
   {
@@ -428,7 +428,7 @@ export function ExportView({
       <div className="space-y-1">
         <h1 className="text-2xl font-bold tracking-tight">Export</h1>
         <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }}>
-          Use .rush for full-fidelity RUSH backups or .apkg for Anki compatibility.
+          Use .rush for full-fidelity Android ↔ Web backups, or export .apkg, CSV, TSV, TXT, or JSON.
         </p>
       </div>
 
@@ -674,7 +674,7 @@ export function ExportView({
               </label>
 
               <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
-                RUSH categories and deck notes are included automatically. Standard Anki apps ignore RUSH-specific extras.
+                Web .apkg packages store RUSH JSON data for RUSH Web re-import. Use .rush for Android ↔ Web sync, or the Android RUSH app for native SQLite Anki .apkg export.
               </p>
             </div>
 

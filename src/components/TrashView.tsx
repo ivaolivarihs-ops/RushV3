@@ -5,6 +5,7 @@ import {
   CheckSquare,
   Clock,
   Eye,
+  FileText,
   FolderClosed,
   FolderKanban,
   Layers,
@@ -21,6 +22,7 @@ import type {
   TrashDeckRecord,
   TrashFilterMode,
   TrashImpactSummary,
+  TrashNoteRecord,
   TrashRecord,
   TrashRetentionDays,
   TrashSortOrder,
@@ -51,19 +53,23 @@ export interface TrashViewProps {
     | { kind: 'PARENT_MISSING' }
     | { kind: 'DONE' };
   onRestoreCategory: (categoryId: string) => void;
+  onRestoreNote?: (noteId: string) => void;
   onRestoreSelection: (selection: {
     deckIds: string[];
     cardIds: string[];
     categoryIds: string[];
+    noteIds?: string[];
     moveOrphanCardsToRecoveredDeck?: boolean;
   }) => { orphanCardsPending: number };
   onPermanentDeleteDeck: (deckId: string) => void;
   onPermanentDeleteCard: (cardId: string) => void;
   onPermanentDeleteCategory: (categoryId: string) => void;
+  onPermanentDeleteNote?: (noteId: string) => void;
   onPermanentDeleteSelection: (selection: {
     deckIds: string[];
     cardIds: string[];
     categoryIds: string[];
+    noteIds?: string[];
   }) => void;
   onEmptyTrash: () => void;
 }
@@ -81,6 +87,7 @@ const FILTER_OPTIONS: { id: TrashFilterMode; label: string }[] = [
   { id: 'ALL', label: 'All' },
   { id: 'DECKS', label: 'Decks' },
   { id: 'FLASHCARDS', label: 'Flashcards' },
+  { id: 'NOTES', label: 'Notes' },
   { id: 'CATEGORIES', label: 'Categories' },
 ];
 
@@ -138,10 +145,12 @@ export function TrashView({
   onRestoreDeck,
   onRestoreCard,
   onRestoreCategory,
+  onRestoreNote,
   onRestoreSelection,
   onPermanentDeleteDeck,
   onPermanentDeleteCard,
   onPermanentDeleteCategory,
+  onPermanentDeleteNote,
   onPermanentDeleteSelection,
   onEmptyTrash,
 }: TrashViewProps) {
@@ -166,6 +175,7 @@ export function TrashView({
 
   const allDeckCount = useMemo(() => records.filter((r) => r.type === 'DECK').length, [records]);
   const allCardCount = useMemo(() => records.filter((r) => r.type === 'FLASHCARD').length, [records]);
+  const allNoteCount = useMemo(() => records.filter((r) => r.type === 'NOTE').length, [records]);
   const allCategoryCount = useMemo(() => records.filter((r) => r.type === 'CATEGORY').length, [records]);
 
   const visibleRecords = useMemo(
@@ -184,6 +194,10 @@ export function TrashView({
   );
   const cardRecords = useMemo(
     () => visibleRecords.filter((r): r is TrashCardRecord => r.type === 'FLASHCARD'),
+    [visibleRecords],
+  );
+  const noteRecords = useMemo(
+    () => visibleRecords.filter((r): r is TrashNoteRecord => r.type === 'NOTE'),
     [visibleRecords],
   );
   const categoryRecords = useMemo(
@@ -206,6 +220,13 @@ export function TrashView({
         .map((r) => r.card.id),
     [selectedRecords],
   );
+  const selectedNoteIds = useMemo(
+    () =>
+      selectedRecords
+        .filter((r): r is TrashNoteRecord => r.type === 'NOTE')
+        .map((r) => r.note.id),
+    [selectedRecords],
+  );
   const selectedCategoryIds = useMemo(
     () =>
       selectedRecords
@@ -220,6 +241,10 @@ export function TrashView({
   );
   const allCardIds = useMemo(
     () => records.filter((r): r is TrashCardRecord => r.type === 'FLASHCARD').map((r) => r.card.id),
+    [records],
+  );
+  const allNoteIds = useMemo(
+    () => records.filter((r): r is TrashNoteRecord => r.type === 'NOTE').map((r) => r.note.id),
     [records],
   );
   const allCategoryIds = useMemo(
@@ -259,6 +284,9 @@ export function TrashView({
     if (pendingSingleDelete.type === 'FLASHCARD') {
       return computeTrashImpactSummary(collection, { cardIds: [pendingSingleDelete.card.id] });
     }
+    if (pendingSingleDelete.type === 'NOTE') {
+      return computeTrashImpactSummary(collection, { noteIds: [pendingSingleDelete.note.id] });
+    }
     return computeTrashImpactSummary(collection, { categoryIds: [pendingSingleDelete.category.id] });
   }, [collection, pendingSingleDelete]);
 
@@ -269,9 +297,10 @@ export function TrashView({
             deckIds: selectedDeckIds,
             cardIds: selectedCardIds,
             categoryIds: selectedCategoryIds,
+            noteIds: selectedNoteIds,
           })
         : null,
-    [collection, showDeleteSelectedModal, selectedDeckIds, selectedCardIds, selectedCategoryIds],
+    [collection, showDeleteSelectedModal, selectedDeckIds, selectedCardIds, selectedCategoryIds, selectedNoteIds],
   );
 
   const allDeleteImpact = useMemo(
@@ -281,9 +310,10 @@ export function TrashView({
             deckIds: allDeckIds,
             cardIds: allCardIds,
             categoryIds: allCategoryIds,
+            noteIds: allNoteIds,
           })
         : null,
-    [collection, showDeleteAllModal, allDeckIds, allCardIds, allCategoryIds],
+    [collection, showDeleteAllModal, allDeckIds, allCardIds, allCategoryIds, allNoteIds],
   );
 
   const toggleKey = (key: string) => {
@@ -331,6 +361,7 @@ export function TrashView({
       deckIds: selectedDeckIds,
       cardIds: selectedCardIds,
       categoryIds: selectedCategoryIds,
+      noteIds: selectedNoteIds,
     });
     if (res.orphanCardsPending > 0) {
       setPendingConflict({
@@ -348,6 +379,8 @@ export function TrashView({
     if (pendingSingleDelete.type === 'DECK') onPermanentDeleteDeck(pendingSingleDelete.deck.id);
     else if (pendingSingleDelete.type === 'FLASHCARD')
       onPermanentDeleteCard(pendingSingleDelete.card.id);
+    else if (pendingSingleDelete.type === 'NOTE')
+      onPermanentDeleteNote?.(pendingSingleDelete.note.id);
     else onPermanentDeleteCategory(pendingSingleDelete.category.id);
     setPendingSingleDelete(null);
   };
@@ -632,6 +665,81 @@ export function TrashView({
     );
   };
 
+  const renderNoteRow = (rec: TrashNoteRecord) => {
+    const selected = activeSelectedKeys.has(rec.selectionKey);
+    const ts = formatTrashTimestampParts(rec.deletedAt);
+    return (
+      <article
+        key={rec.selectionKey}
+        className="rush-card rounded-2xl p-4 space-y-3"
+        style={{
+          borderColor: selected ? 'var(--rush-border-strong)' : undefined,
+        }}
+      >
+        <div className="flex items-start gap-3">
+          <button
+            type="button"
+            onClick={() => toggleKey(rec.selectionKey)}
+            aria-label={`Select note ${rec.note.title}`}
+            className="mt-0.5 shrink-0 hover:opacity-80"
+            style={{ color: selected ? 'var(--rush-primary)' : 'var(--rush-on-muted)' }}
+          >
+            {selected ? <CheckSquare className="w-5 h-5" /> : <Square className="w-5 h-5" />}
+          </button>
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[0.6875rem] font-bold tracking-wider uppercase rush-subsurface">
+                <FileText className="w-3 h-3" />
+                NOTE
+              </span>
+              <span className="text-xs font-medium" style={{ color: 'var(--rush-on-muted)' }}>
+                {rec.deckTitle}
+              </span>
+            </div>
+            <h3 className="text-sm sm:text-base font-bold break-words">
+              {rec.note.title || 'Untitled Note'}
+            </h3>
+            {rec.note.plainTextPreview && (
+              <p className="text-xs line-clamp-2 break-words" style={{ color: 'var(--rush-on-muted)' }}>
+                {rec.note.plainTextPreview}
+              </p>
+            )}
+            <div className="text-xs font-semibold tabular-nums flex flex-wrap gap-x-3 gap-y-1">
+              <span>Deleted: {ts.date}</span>
+              <span>Time: {ts.time}</span>
+            </div>
+          </div>
+        </div>
+
+        <div
+          className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t"
+          style={{ borderColor: 'var(--rush-border)' }}
+        >
+          <button
+            type="button"
+            onClick={() => onRestoreNote?.(rec.note.id)}
+            className="rush-gloss-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold hover:opacity-90"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Restore</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPendingSingleDelete(rec)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border hover:opacity-90"
+            style={{
+              borderColor: 'color-mix(in srgb, var(--rush-error) 50%, transparent)',
+              color: '#fca5a5',
+            }}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Delete</span>
+          </button>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <div className="max-w-4xl mx-auto px-4 md:px-6 py-5 pb-20 space-y-4">
       {/* Header summary + auto-cleanup retention */}
@@ -645,7 +753,7 @@ export function TrashView({
             <p className="text-xs sm:text-sm" style={{ color: 'var(--rush-on-muted)' }}>
               {records.length === 0
                 ? 'No deleted items in Trash.'
-                : `${allDeckCount} ${allDeckCount === 1 ? 'deck' : 'decks'} • ${allCardCount} ${allCardCount === 1 ? 'flashcard' : 'flashcards'}${allCategoryCount > 0 ? ` • ${allCategoryCount} ${allCategoryCount === 1 ? 'category' : 'categories'}` : ''}`}
+                : `${allDeckCount} ${allDeckCount === 1 ? 'deck' : 'decks'} • ${allCardCount} ${allCardCount === 1 ? 'flashcard' : 'flashcards'}${allNoteCount > 0 ? ` • ${allNoteCount} ${allNoteCount === 1 ? 'note' : 'notes'}` : ''}${allCategoryCount > 0 ? ` • ${allCategoryCount} ${allCategoryCount === 1 ? 'category' : 'categories'}` : ''}`}
             </p>
           </div>
 
@@ -775,7 +883,9 @@ export function TrashView({
                     ? allDeckCount
                     : opt.id === 'FLASHCARDS'
                       ? allCardCount
-                      : allCategoryCount;
+                      : opt.id === 'NOTES'
+                        ? allNoteCount
+                        : allCategoryCount;
               const active = filterMode === opt.id;
               return (
                 <button
@@ -899,6 +1009,21 @@ export function TrashView({
             </section>
           )}
 
+          {noteRecords.length > 0 && (
+            <section className="space-y-3" aria-label="Deleted Notes">
+              <div className="flex items-center gap-2 px-1">
+                <FileText className="w-4 h-4" style={{ color: 'var(--rush-primary)' }} />
+                <h2
+                  className="text-sm font-bold tracking-wide uppercase"
+                  style={{ color: 'var(--rush-on-muted)' }}
+                >
+                  Deleted Notes ({noteRecords.length})
+                </h2>
+              </div>
+              <div className="space-y-3">{noteRecords.map(renderNoteRow)}</div>
+            </section>
+          )}
+
           {categoryRecords.length > 0 && (
             <section className="space-y-3" aria-label="Deleted Categories">
               <div className="flex items-center gap-2 px-1">
@@ -921,7 +1046,9 @@ export function TrashView({
               ? renderDeckCard(rec)
               : rec.type === 'FLASHCARD'
                 ? renderCardRow(rec)
-                : renderCategoryRow(rec),
+                : rec.type === 'NOTE'
+                  ? renderNoteRow(rec)
+                  : renderCategoryRow(rec),
           )}
         </div>
       )}
@@ -1106,7 +1233,9 @@ export function TrashView({
                   ? `Permanently delete "${pendingSingleDelete.deck.title}" and all contents inside it? This action cannot be undone.`
                   : pendingSingleDelete.type === 'FLASHCARD'
                     ? `Permanently delete this flashcard from "${pendingSingleDelete.deckTitle}"? This action cannot be undone.`
-                    : `Permanently delete category "${pendingSingleDelete.category.name}"? This action cannot be undone.`}
+                    : pendingSingleDelete.type === 'NOTE'
+                      ? `Permanently delete note "${pendingSingleDelete.note.title || 'Untitled Note'}"? This action cannot be undone.`
+                      : `Permanently delete category "${pendingSingleDelete.category.name}"? This action cannot be undone.`}
               </p>
               {singleDeleteImpact && <ImpactBreakdown summary={singleDeleteImpact} />}
             </div>
@@ -1157,6 +1286,7 @@ export function TrashView({
                     deckIds: selectedDeckIds,
                     cardIds: selectedCardIds,
                     categoryIds: selectedCategoryIds,
+                    noteIds: selectedNoteIds,
                   });
                   setSelectedKeys(new Set());
                   setShowDeleteSelectedModal(false);
@@ -1259,6 +1389,7 @@ export function TrashView({
                       deckIds: selectedDeckIds,
                       cardIds: selectedCardIds,
                       categoryIds: selectedCategoryIds,
+                      noteIds: selectedNoteIds,
                       moveOrphanCardsToRecoveredDeck: true,
                     });
                     setSelectedKeys(new Set());

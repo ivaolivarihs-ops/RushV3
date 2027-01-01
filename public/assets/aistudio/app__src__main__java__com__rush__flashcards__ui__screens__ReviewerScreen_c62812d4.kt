@@ -395,13 +395,18 @@ fun ReviewerScreen(
             val restoredEval = action.previousJudgment?.let {
                 runCatching { CramEvaluation.valueOf(it) }.getOrNull()
             }
-            latestHistoryIdByPrompt.remove(pKey)
+            val restoredHistoryId = action.replacedHistoryEntryId?.takeIf { it.isNotBlank() }
+            if (restoredHistoryId != null) {
+                latestHistoryIdByPrompt[pKey] = restoredHistoryId
+            } else {
+                latestHistoryIdByPrompt.remove(pKey)
+            }
             promptStates[pKey] = RecallPromptState(
                 showAnswer = true,
                 selectedChoiceLabel = action.previousSelectedChoiceLabel,
                 recordedRating = null,
                 originalCardSnapshot = revertedCard,
-                historyEntryId = null,
+                historyEntryId = restoredHistoryId,
                 studentJudgment = restoredEval,
                 preJudgmentCardSnapshot = null
             )

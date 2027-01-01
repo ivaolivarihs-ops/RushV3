@@ -22,7 +22,7 @@ interface ReviewHistoryDao {
         FROM review_history rh
         INNER JOIN decks d ON d.id = rh.deckId
         INNER JOIN cards c ON c.id = rh.cardId
-        WHERE rh.deletedAt IS NULL
+        WHERE rh.deletedAt IS NULL AND d.deletedAt IS NULL AND d.isArchived = 0 AND c.deletedAt IS NULL
         ORDER BY rh.reviewedAt DESC
         LIMIT 200
     """)

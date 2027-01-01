@@ -119,6 +119,7 @@ import {
   purgeExpiredTrashItems,
   restoreCardFromTrash,
   restoreDeckFromTrash,
+  restoreNoteFromTrash,
   restoreTrashSelection,
   type TrashRetentionDays,
 } from './utils/trash';
@@ -776,32 +777,44 @@ export default function App() {
         return {
           ...prev,
           decks: prev.decks.map((d) =>
-            toDelete.has(d.id) && d.deletedAt == null ? { ...d, deletedAt: now } : d,
+            toDelete.has(d.id) && d.deletedAt == null ? { ...d, deletedAt: now, updatedAt: now } : d,
           ),
           cards: prev.cards.map((c) =>
-            toDelete.has(c.deckId) && c.deletedAt == null ? { ...c, deletedAt: now } : c,
+            toDelete.has(c.deckId) && c.deletedAt == null ? { ...c, deletedAt: now, updatedAt: now } : c,
           ),
           deckNotes: prev.deckNotes.map((n) =>
-            toDelete.has(n.deckId) && n.deletedAt == null ? { ...n, deletedAt: now } : n,
+            toDelete.has(n.deckId) && n.deletedAt == null ? { ...n, deletedAt: now, updatedAt: now } : n,
           ),
         };
       });
       notify(
         `Moved ${deckIds.length === 1 ? 'deck' : `${deckIds.length} decks`} to Trash`,
         () => {
+          const restoredAt = Math.max(Date.now(), now + 1);
           const dSet = new Set(deletedDeckIds);
           const cSet = new Set(deletedCardIds);
           const nSet = new Set(deletedNoteIds);
           commit((prev) => ({
             ...prev,
             decks: prev.decks.map((d) =>
-              dSet.has(d.id) && d.deletedAt === now ? { ...d, deletedAt: null } : d,
+              dSet.has(d.id) && d.deletedAt === now
+                ? { ...d, deletedAt: null, updatedAt: Math.max(d.updatedAt, restoredAt) }
+                : d,
             ),
             cards: prev.cards.map((c) =>
-              cSet.has(c.id) && c.deletedAt === now ? { ...c, deletedAt: null } : c,
+              cSet.has(c.id) && c.deletedAt === now
+                ? {
+                    ...c,
+                    deletedAt: null,
+                    updatedAt: Math.max(c.updatedAt, restoredAt),
+                    contentUpdatedAt: Math.max(c.contentUpdatedAt ?? 0, restoredAt),
+                  }
+                : c,
             ),
             deckNotes: prev.deckNotes.map((n) =>
-              nSet.has(n.id) && n.deletedAt === now ? { ...n, deletedAt: null } : n,
+              nSet.has(n.id) && n.deletedAt === now
+                ? { ...n, deletedAt: null, updatedAt: Math.max(n.updatedAt, restoredAt) }
+                : n,
             ),
           }));
           notify('Restored from Trash');
@@ -1473,6 +1486,7 @@ export default function App() {
           deck={deck}
           allDecks={collection.decks}
           allCards={collection.cards}
+          allCardImages={collection.cardImages}
           allNotes={collection.deckNotes}
           categories={collection.categories}
           categorizationMetadata={collection.categorizationMetadata}
@@ -1519,12 +1533,17 @@ export default function App() {
               ),
             }));
             notify('Moved flashcard to Trash', () => {
-              const restoredAt = Date.now();
+              const restoredAt = Math.max(Date.now(), deletedAt + 1);
               commit((prev) => ({
                 ...prev,
                 cards: prev.cards.map((c) =>
                   c.id === cardId && c.deletedAt === deletedAt
-                    ? { ...c, deletedAt: null, updatedAt: restoredAt }
+                    ? {
+                        ...c,
+                        deletedAt: null,
+                        updatedAt: Math.max(c.updatedAt, restoredAt),
+                        contentUpdatedAt: Math.max(c.contentUpdatedAt ?? 0, restoredAt),
+                      }
                     : c,
                 ),
               }));
@@ -1551,7 +1570,7 @@ export default function App() {
 
     if (route.name === 'notes') {
       const deck = collection.decks.find((d) => !d.deletedAt && d.id === route.deckId);
-      if (!deck) return null;
+      if (!deck) return renderHome();
       return (
         <DeckNotesView
           deck={deck}
@@ -1575,12 +1594,12 @@ export default function App() {
               ),
             }));
             notify('Note moved to Trash', () => {
-              const restoredAt = Date.now();
+              const restoredAt = Math.max(Date.now(), deletedAt + 1);
               commit((prev) => ({
                 ...prev,
                 deckNotes: prev.deckNotes.map((n) =>
                   n.id === noteId && n.deletedAt === deletedAt
-                    ? { ...n, deletedAt: null, updatedAt: restoredAt }
+                    ? { ...n, deletedAt: null, updatedAt: Math.max(n.updatedAt, restoredAt) }
                     : n,
                 ),
               }));
@@ -1593,7 +1612,7 @@ export default function App() {
     }
 
     if (route.name === 'review') {
-      if (!activeReviewScope) return null;
+      if (!activeReviewScope) return renderHome();
       const { deck, scopeIds, scopedCards } = activeReviewScope;
       const activeScheduling = sanitizeRecallSchedulingSettings(collection.settings.schedulingSettings);
       const dailyCounts = computeTodayScheduledStudyCounts(collection.reviewHistory, scopeIds);
@@ -1601,6 +1620,7 @@ export default function App() {
         <ReviewerView
           deck={deck}
           cards={scopedCards}
+          cardImages={collection.cardImages}
           mode={route.mode}
           filter={route.filter}
           schedulingSettings={activeScheduling}
@@ -1699,6 +1719,7 @@ export default function App() {
         collection.decks,
         collection.cards,
         collection.categories,
+        collection.deckNotes,
       );
       const retentionDays = normalizeTrashRetentionDays(collection.settings.trashRetentionDays);
       return (
@@ -1773,11 +1794,23 @@ export default function App() {
             }));
             notify('Category restored');
           }}
+          onRestoreNote={(noteId) => {
+            const res = restoreNoteFromTrash(collection, noteId);
+            if (res.restored) {
+              setCollection(res.collection);
+              saveCollectionToStorage(res.collection);
+              notify(`Restored note to "${res.deckTitle}"`);
+            }
+          }}
           onRestoreSelection={(selection) => {
             const res = restoreTrashSelection(collection, selection);
             setCollection(res.collection);
             saveCollectionToStorage(res.collection);
-            const total = res.restoredDecks + res.restoredCards + res.restoredCategories;
+            const total =
+              res.restoredDecks +
+              res.restoredCards +
+              res.restoredCategories +
+              (res.restoredNotes ?? 0);
             if (total > 0) {
               notify(`Restored ${total} ${total === 1 ? 'item' : 'items'}`);
             }
@@ -1821,6 +1854,20 @@ export default function App() {
             setCollection(res.collection);
             saveCollectionToStorage(res.collection);
             notify('Category permanently deleted');
+          }}
+          onPermanentDeleteNote={(noteId) => {
+            const res = permanentlyDeleteTrashSelection(collection, {
+              deckIds: [],
+              cardIds: [],
+              categoryIds: [],
+              noteIds: [noteId],
+            });
+            if (res.removedAttachmentKeys.length > 0) {
+              void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
+            }
+            setCollection(res.collection);
+            saveCollectionToStorage(res.collection);
+            notify('Note permanently deleted');
           }}
           onPermanentDeleteSelection={(selection) => {
             const res = permanentlyDeleteTrashSelection(collection, selection);

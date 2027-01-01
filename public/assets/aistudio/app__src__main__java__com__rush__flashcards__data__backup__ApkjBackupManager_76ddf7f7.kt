@@ -755,18 +755,19 @@ class ApkjBackupManager(
 
     private fun sanitizeNoteDocument(doc: NoteRichDocument): NoteRichDocument {
         val updated = doc.blocks.map { block ->
-            if (block.type == NoteBlockType.DOCUMENT && block.text.trim().let {
+            var current = block
+            if (current.type == NoteBlockType.DOCUMENT && current.text.trim().let {
                     it.startsWith("{") && it.contains("\"blocks\"")
                 }
             ) {
-                val embedded = runCatching { NoteRichCodec.decode(block.text) }.getOrNull()
+                val embedded = runCatching { NoteRichCodec.decode(current.text) }.getOrNull()
                 if (embedded != null) {
-                    return@map block.copy(text = NoteRichCodec.encode(sanitizeNoteDocument(embedded)))
+                    current = current.copy(text = NoteRichCodec.encode(sanitizeNoteDocument(embedded)))
                 }
             }
-            val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@map block
+            val rawName = current.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@map current
             val bare = sanitizePortableName(rawName)
-            block.copy(attachmentFileName = bare)
+            current.copy(attachmentFileName = bare)
         }
         return doc.copy(blocks = updated.ifEmpty { NoteRichCodec.emptyDocument().blocks })
     }
@@ -774,8 +775,9 @@ class ApkjBackupManager(
     private fun sanitizePortableName(raw: String): String? {
         val normalized = raw.trim().replace('\\', '/')
         if (normalized.isBlank()) return null
+        if (normalized.split('/').any { it == ".." }) return null
         val bare = normalized.substringAfterLast('/').trim()
-        if (bare.isBlank() || bare == "." || bare == ".." || bare.contains("..")) return null
+        if (bare.isBlank() || bare == "." || bare == "..") return null
         return bare
     }
 

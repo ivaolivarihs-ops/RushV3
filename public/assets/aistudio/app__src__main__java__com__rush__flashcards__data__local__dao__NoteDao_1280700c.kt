@@ -40,11 +40,11 @@ interface NoteDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(notes: List<DeckNoteEntity>)
 
-    @Query("UPDATE deck_notes SET deletedAt = :deletedAt WHERE id = :noteId")
-    suspend fun setDeletedAt(noteId: String, deletedAt: Long?)
+    @Query("UPDATE deck_notes SET deletedAt = :deletedAt, updatedAt = MAX(updatedAt, :updatedAt) WHERE id = :noteId")
+    suspend fun setDeletedAt(noteId: String, deletedAt: Long?, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE deck_notes SET deletedAt = :deletedAt WHERE deckId = :deckId")
-    suspend fun setDeletedAtForDeck(deckId: String, deletedAt: Long?)
+    @Query("UPDATE deck_notes SET deletedAt = :deletedAt, updatedAt = MAX(updatedAt, :updatedAt) WHERE deckId = :deckId")
+    suspend fun setDeletedAtForDeck(deckId: String, deletedAt: Long?, updatedAt: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM deck_notes WHERE id = :noteId")
     suspend fun deleteById(noteId: String)
@@ -55,11 +55,11 @@ interface NoteDao {
     @Query("DELETE FROM deck_notes")
     suspend fun deleteAll()
 
-    @Query("UPDATE deck_notes SET deletedAt = :deletedAt WHERE deckId = :deckId AND deletedAt IS NULL")
+    @Query("UPDATE deck_notes SET deletedAt = :deletedAt, updatedAt = MAX(updatedAt, :deletedAt) WHERE deckId = :deckId AND deletedAt IS NULL")
     suspend fun setDeletedAtForDeckIfActive(deckId: String, deletedAt: Long)
 
-    @Query("UPDATE deck_notes SET deletedAt = :newDeletedAt WHERE deckId IN (:deckIds) AND deletedAt = :expectedDeletedAt")
-    suspend fun setDeletedAtForDecksMatchingBatch(deckIds: List<String>, expectedDeletedAt: Long, newDeletedAt: Long?)
+    @Query("UPDATE deck_notes SET deletedAt = :newDeletedAt, updatedAt = MAX(updatedAt, :updatedAt) WHERE deckId IN (:deckIds) AND deletedAt = :expectedDeletedAt")
+    suspend fun setDeletedAtForDecksMatchingBatch(deckIds: List<String>, expectedDeletedAt: Long, newDeletedAt: Long?, updatedAt: Long = System.currentTimeMillis())
 
     @Query("SELECT * FROM deck_notes WHERE deckId IN (:deckIds) ORDER BY sortOrder ASC, updatedAt DESC")
     suspend fun getAllByDeckIdsIncludingDeletedOnce(deckIds: List<String>): List<DeckNoteEntity>

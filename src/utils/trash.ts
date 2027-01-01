@@ -3,12 +3,13 @@ import type {
   CategoryEntity,
   DeckCategorizationRecord,
   DeckEntity,
+  DeckNoteEntity,
   RushCollection,
 } from '../types/rush';
 import { decodeNoteDocument, extractAttachmentFileNames } from './noteCodec';
 import { createUuid } from './sha256';
 
-export type TrashItemType = 'DECK' | 'FLASHCARD' | 'CATEGORY';
+export type TrashItemType = 'DECK' | 'FLASHCARD' | 'CATEGORY' | 'NOTE';
 
 export interface TrashTimestampParts {
   date: string;
@@ -42,7 +43,21 @@ export interface TrashCategoryRecord {
   deletedAt: number;
 }
 
-export type TrashRecord = TrashDeckRecord | TrashCardRecord | TrashCategoryRecord;
+export interface TrashNoteRecord {
+  type: 'NOTE';
+  selectionKey: string;
+  note: DeckNoteEntity;
+  deckTitle: string;
+  parentDeckExists: boolean;
+  parentDeckIsDeleted: boolean;
+  deletedAt: number;
+}
+
+export type TrashRecord =
+  | TrashDeckRecord
+  | TrashCardRecord
+  | TrashCategoryRecord
+  | TrashNoteRecord;
 
 export type RestoreCardOutcome =
   | { kind: 'RESTORED_TO_ORIGINAL'; deckTitle: string; collection: RushCollection }
@@ -58,6 +73,7 @@ export interface BulkRestoreOutcome {
   restoredDecks: number;
   restoredCards: number;
   restoredCategories: number;
+  restoredNotes?: number;
   orphanCardsPending: number;
 }
 
@@ -66,6 +82,7 @@ export interface PermanentDeleteOutcome {
   deletedDecks: number;
   deletedCards: number;
   deletedCategories: number;
+  deletedNotes?: number;
   removedAttachmentKeys: string[];
 }
 
@@ -139,6 +156,7 @@ export function buildUnifiedTrashRecords(
   allDecksIncludingDeleted: readonly DeckEntity[],
   allCardsIncludingDeleted: readonly CardEntity[],
   allCategoriesIncludingDeleted: readonly CategoryEntity[],
+  allNotesIncludingDeleted: readonly DeckNoteEntity[] = [],
 ): TrashRecord[] {
   const deckById = new Map(allDecksIncludingDeleted.map((d) => [d.id, d]));
   const childrenByParent = new Map<string | null, DeckEntity[]>();
@@ -223,9 +241,28 @@ export function buildUnifiedTrashRecords(
     });
   }
 
+  for (const note of allNotesIncludingDeleted) {
+    if (note.deletedAt == null) continue;
+    const parentDeck = deckById.get(note.deckId);
+    // Exclude notes deleted as part of their parent deck's deletion batch
+    if (parentDeck && parentDeck.deletedAt != null && parentDeck.deletedAt === note.deletedAt) {
+      continue;
+    }
+    records.push({
+      type: 'NOTE',
+      selectionKey: `note:${note.id}`,
+      note,
+      deckTitle: parentDeck?.title?.trim() ? parentDeck.title : 'Deleted Deck',
+      parentDeckExists: Boolean(parentDeck),
+      parentDeckIsDeleted: parentDeck?.deletedAt != null,
+      deletedAt: note.deletedAt,
+    });
+  }
+
   const labelOf = (rec: TrashRecord): string => {
     if (rec.type === 'DECK') return rec.deck.title.toLowerCase();
     if (rec.type === 'FLASHCARD') return rec.card.front.toLowerCase();
+    if (rec.type === 'NOTE') return rec.note.title.toLowerCase();
     return rec.category.name.toLowerCase();
   };
 
@@ -274,13 +311,19 @@ function restoreDeckBatch(
     cards: collection.cards.map((c) => {
       if (batchSet.has(c.deckId) && c.deletedAt === batchAt) {
         restoredCards++;
-        return { ...c, deletedAt: null, updatedAt: nowMs };
+        const nextTs = Math.max(c.updatedAt, nowMs);
+        return {
+          ...c,
+          deletedAt: null,
+          updatedAt: nextTs,
+          contentUpdatedAt: Math.max(c.contentUpdatedAt ?? 0, nextTs),
+        };
       }
       return c;
     }),
     deckNotes: collection.deckNotes.map((n) => {
       if (batchSet.has(n.deckId) && n.deletedAt === batchAt) {
-        return { ...n, deletedAt: null, updatedAt: nowMs };
+        return { ...n, deletedAt: null, updatedAt: Math.max(n.updatedAt, nowMs) };
       }
       return n;
     }),
@@ -360,7 +403,15 @@ export function restoreCardFromTrash(
     const next: RushCollection = {
       ...withDeck,
       cards: withDeck.cards.map((c) =>
-        c.id === cardId ? { ...c, deckId: target.id, deletedAt: null, updatedAt: nowMs } : c,
+        c.id === cardId
+          ? {
+              ...c,
+              deckId: target.id,
+              deletedAt: null,
+              updatedAt: Math.max(c.updatedAt, nowMs),
+              contentUpdatedAt: Math.max(c.contentUpdatedAt ?? 0, nowMs),
+            }
+          : c,
       ),
     };
     return { kind: 'RESTORED_TO_RECOVERED_DECK', deckTitle: target.title, collection: next };
@@ -376,7 +427,14 @@ export function restoreCardFromTrash(
         : {
             ...deckRes.collection,
             cards: deckRes.collection.cards.map((c) =>
-              c.id === cardId ? { ...c, deletedAt: null, updatedAt: nowMs } : c,
+              c.id === cardId
+                ? {
+                    ...c,
+                    deletedAt: null,
+                    updatedAt: Math.max(c.updatedAt, nowMs),
+                    contentUpdatedAt: Math.max(c.contentUpdatedAt ?? 0, nowMs),
+                  }
+                : c,
             ),
           };
       return {
@@ -392,7 +450,15 @@ export function restoreCardFromTrash(
       const next: RushCollection = {
         ...withDeck,
         cards: withDeck.cards.map((c) =>
-          c.id === cardId ? { ...c, deckId: target.id, deletedAt: null, updatedAt: nowMs } : c,
+          c.id === cardId
+            ? {
+                ...c,
+                deckId: target.id,
+                deletedAt: null,
+                updatedAt: Math.max(c.updatedAt, nowMs),
+                contentUpdatedAt: Math.max(c.contentUpdatedAt ?? 0, nowMs),
+              }
+            : c,
         ),
       };
       return { kind: 'RESTORED_TO_RECOVERED_DECK', deckTitle: target.title, collection: next };
@@ -407,10 +473,50 @@ export function restoreCardFromTrash(
   const next: RushCollection = {
     ...collection,
     cards: collection.cards.map((c) =>
-      c.id === cardId ? { ...c, deletedAt: null, updatedAt: nowMs } : c,
+      c.id === cardId
+        ? {
+            ...c,
+            deletedAt: null,
+            updatedAt: Math.max(c.updatedAt, nowMs),
+            contentUpdatedAt: Math.max(c.contentUpdatedAt ?? 0, nowMs),
+          }
+        : c,
     ),
   };
   return { kind: 'RESTORED_TO_ORIGINAL', deckTitle: parent.title, collection: next };
+}
+
+export function restoreNoteFromTrash(
+  collection: RushCollection,
+  noteId: string,
+  nowMs = Date.now(),
+): { collection: RushCollection; restored: boolean; deckTitle: string } {
+  const note = collection.deckNotes.find((n) => n.id === noteId);
+  if (!note || note.deletedAt == null) {
+    return { collection, restored: false, deckTitle: '' };
+  }
+  let working = collection;
+  let targetDeck = working.decks.find((d) => d.id === note.deckId);
+  if (targetDeck && targetDeck.deletedAt != null) {
+    const deckRes = restoreDeckBatch(working, targetDeck.id, nowMs);
+    working = deckRes.collection;
+    targetDeck = working.decks.find((d) => d.id === note.deckId);
+  }
+  if (!targetDeck || targetDeck.deletedAt != null) {
+    const rec = getOrCreateRecoveredDeck(working, nowMs);
+    working = rec.collection;
+    targetDeck = rec.deck;
+  }
+  const finalDeckId = targetDeck.id;
+  const next: RushCollection = {
+    ...working,
+    deckNotes: working.deckNotes.map((n) =>
+      n.id === noteId
+        ? { ...n, deckId: finalDeckId, deletedAt: null, updatedAt: Math.max(n.updatedAt, nowMs) }
+        : n,
+    ),
+  };
+  return { collection: next, restored: true, deckTitle: targetDeck.title };
 }
 
 export function restoreTrashSelection(
@@ -419,6 +525,7 @@ export function restoreTrashSelection(
     deckIds: readonly string[];
     cardIds: readonly string[];
     categoryIds: readonly string[];
+    noteIds?: readonly string[];
     moveOrphanCardsToRecoveredDeck?: boolean;
     nowMs?: number;
   },
@@ -470,7 +577,14 @@ export function restoreTrashSelection(
       working = {
         ...working,
         cards: working.cards.map((c) =>
-          c.id === cardId ? { ...c, deletedAt: null, updatedAt: nowMs } : c,
+          c.id === cardId
+            ? {
+                ...c,
+                deletedAt: null,
+                updatedAt: Math.max(c.updatedAt, nowMs),
+                contentUpdatedAt: Math.max(c.contentUpdatedAt ?? 0, nowMs),
+              }
+            : c,
         ),
       };
       restoredCards++;
@@ -479,7 +593,15 @@ export function restoreTrashSelection(
       working = {
         ...withDeck,
         cards: withDeck.cards.map((c) =>
-          c.id === cardId ? { ...c, deckId: target.id, deletedAt: null, updatedAt: nowMs } : c,
+          c.id === cardId
+            ? {
+                ...c,
+                deckId: target.id,
+                deletedAt: null,
+                updatedAt: Math.max(c.updatedAt, nowMs),
+                contentUpdatedAt: Math.max(c.contentUpdatedAt ?? 0, nowMs),
+              }
+            : c,
         ),
       };
       deckById.set(target.id, target);
@@ -489,11 +611,21 @@ export function restoreTrashSelection(
     }
   }
 
+  let restoredNotes = 0;
+  for (const noteId of selection.noteIds ?? []) {
+    const res = restoreNoteFromTrash(working, noteId, nowMs);
+    if (res.restored) {
+      working = res.collection;
+      restoredNotes++;
+    }
+  }
+
   return {
     collection: working,
     restoredDecks,
     restoredCards,
     restoredCategories,
+    restoredNotes,
     orphanCardsPending,
   };
 }
@@ -504,6 +636,7 @@ export function permanentlyDeleteTrashSelection(
     deckIds: readonly string[];
     cardIds: readonly string[];
     categoryIds: readonly string[];
+    noteIds?: readonly string[];
     deleteSoftDeletedNotes?: boolean;
     nowMs?: number;
   },
@@ -559,13 +692,18 @@ export function permanentlyDeleteTrashSelection(
   const survivingCardImages = collection.cardImages.filter((img) => !deletedCardIds.has(img.cardId));
   const removedCardImages = collection.cardImages.filter((img) => deletedCardIds.has(img.cardId));
 
+  const noteDeleteSet = new Set<string>(selection.noteIds ?? []);
   const survivingDeckNotes = collection.deckNotes.filter((n) => {
     if (deckDeleteSet.has(n.deckId)) return false;
+    if (noteDeleteSet.has(n.id) && n.deletedAt != null) return false;
     if (selection.deleteSoftDeletedNotes && n.deletedAt != null) return false;
     return true;
   });
   const removedDeckNotes = collection.deckNotes.filter(
-    (n) => deckDeleteSet.has(n.deckId) || (Boolean(selection.deleteSoftDeletedNotes) && n.deletedAt != null),
+    (n) =>
+      deckDeleteSet.has(n.deckId) ||
+      (noteDeleteSet.has(n.id) && n.deletedAt != null) ||
+      (Boolean(selection.deleteSoftDeletedNotes) && n.deletedAt != null),
   );
 
   // Cascade-prune Cram sessions & question states belonging to deleted decks or deleted cards
@@ -660,6 +798,7 @@ export function permanentlyDeleteTrashSelection(
     deletedDecks: deckDeleteSet.size,
     deletedCards: deletedCardIds.size,
     deletedCategories: deletedCategoryIds.size,
+    deletedNotes: removedDeckNotes.length,
     removedAttachmentKeys: Array.from(removedAttachmentKeySet),
   };
 }
@@ -669,12 +808,13 @@ export function emptyTrash(collection: RushCollection, nowMs = Date.now()): Perm
     deckIds: collection.decks.filter((d) => d.deletedAt != null).map((d) => d.id),
     cardIds: collection.cards.filter((c) => c.deletedAt != null).map((c) => c.id),
     categoryIds: collection.categories.filter((c) => c.deletedAt != null).map((c) => c.id),
+    noteIds: collection.deckNotes.filter((n) => n.deletedAt != null).map((n) => n.id),
     deleteSoftDeletedNotes: true,
     nowMs,
   });
 }
 
-export type TrashFilterMode = 'ALL' | 'DECKS' | 'FLASHCARDS' | 'CATEGORIES';
+export type TrashFilterMode = 'ALL' | 'DECKS' | 'FLASHCARDS' | 'CATEGORIES' | 'NOTES';
 export type TrashSortOrder = 'NEWEST_FIRST' | 'OLDEST_FIRST' | 'NAME_ASC' | 'CARD_COUNT_DESC';
 export type TrashRetentionDays = 0 | 30 | 60 | 90;
 
@@ -715,6 +855,7 @@ export function purgeExpiredTrashItems(
     collection.decks,
     collection.cards,
     collection.categories,
+    collection.deckNotes,
   );
   const expired = findExpiredTrashRecords(records, normalized, nowMs);
   if (expired.length === 0) {
@@ -723,6 +864,7 @@ export function purgeExpiredTrashItems(
       deletedDecks: 0,
       deletedCards: 0,
       deletedCategories: 0,
+      deletedNotes: 0,
       removedAttachmentKeys: [],
     };
   }
@@ -734,6 +876,9 @@ export function purgeExpiredTrashItems(
     categoryIds: expired
       .filter((r): r is TrashCategoryRecord => r.type === 'CATEGORY')
       .map((r) => r.category.id),
+    noteIds: expired
+      .filter((r): r is TrashNoteRecord => r.type === 'NOTE')
+      .map((r) => r.note.id),
     nowMs,
   });
 }
@@ -754,6 +899,7 @@ export function filterAndSortTrashRecords(
     if (filterMode === 'DECKS' && rec.type !== 'DECK') return false;
     if (filterMode === 'FLASHCARDS' && rec.type !== 'FLASHCARD') return false;
     if (filterMode === 'CATEGORIES' && rec.type !== 'CATEGORY') return false;
+    if (filterMode === 'NOTES' && rec.type !== 'NOTE') return false;
     if (!needle) return true;
     if (rec.type === 'DECK') {
       return (
@@ -769,6 +915,13 @@ export function filterAndSortTrashRecords(
         rec.card.notes.toLowerCase().includes(needle)
       );
     }
+    if (rec.type === 'NOTE') {
+      return (
+        rec.deckTitle.toLowerCase().includes(needle) ||
+        rec.note.title.toLowerCase().includes(needle) ||
+        rec.note.plainTextPreview.toLowerCase().includes(needle)
+      );
+    }
     return (
       rec.category.name.toLowerCase().includes(needle) ||
       rec.category.description.toLowerCase().includes(needle)
@@ -778,6 +931,7 @@ export function filterAndSortTrashRecords(
   const nameOf = (rec: TrashRecord): string => {
     if (rec.type === 'DECK') return rec.deck.title.toLowerCase();
     if (rec.type === 'FLASHCARD') return `${rec.deckTitle.toLowerCase()} ${rec.card.front.toLowerCase()}`;
+    if (rec.type === 'NOTE') return `${rec.deckTitle.toLowerCase()} ${rec.note.title.toLowerCase()}`;
     return rec.category.name.toLowerCase();
   };
   const cardCountOf = (rec: TrashRecord): number => {
@@ -901,11 +1055,13 @@ export function computeTrashImpactSummary(
     deckIds?: readonly string[];
     cardIds?: readonly string[];
     categoryIds?: readonly string[];
+    noteIds?: readonly string[];
   },
 ): TrashImpactSummary {
   const deckIds = Array.from(new Set(selection.deckIds ?? []));
   const cardIds = Array.from(new Set(selection.cardIds ?? []));
   const categoryIds = Array.from(new Set(selection.categoryIds ?? []));
+  const noteIds = new Set(selection.noteIds ?? []);
   const deckById = new Map(collection.decks.map((d) => [d.id, d]));
 
   const allDeckIdsToDelete = new Set<string>();
@@ -928,7 +1084,7 @@ export function computeTrashImpactSummary(
     }
   }
   const noteCount = collection.deckNotes.filter(
-    (n) => n.deletedAt != null && allDeckIdsToDelete.has(n.deckId),
+    (n) => n.deletedAt != null && (allDeckIdsToDelete.has(n.deckId) || noteIds.has(n.id)),
   ).length;
   const imageCount = collection.cardImages.filter((img) => affectedCardIds.has(img.cardId)).length;
   const reviewHistoryCount = collection.reviewHistory.filter((r) =>

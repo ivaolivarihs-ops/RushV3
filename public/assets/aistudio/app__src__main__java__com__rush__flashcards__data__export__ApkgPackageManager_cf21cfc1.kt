@@ -242,6 +242,7 @@ class ApkgPackageManager(
         val mediaNameSeen = mutableSetOf<String>()
         var totalCards = 0
         var totalRevLogs = 0
+        val usedRevIds = HashSet<Long>()
 
         try {
             val db = SQLiteDatabase.openOrCreateDatabase(tempDbFile, null)
@@ -378,8 +379,11 @@ class ApkgPackageManager(
 
                                 if (includeProgress && ordOffset == 0) {
                                     val cardHist = historyByCard[card.id].orEmpty().sortedBy { it.reviewedAt }
-                                    cardHist.forEachIndexed { hIdx, h ->
-                                        val revId = h.reviewedAt + hIdx
+                                    cardHist.forEach { h ->
+                                        var revId = h.reviewedAt
+                                        while (!usedRevIds.add(revId)) {
+                                            revId++
+                                        }
                                         val ease = when (h.rating) {
                                             ReviewRating.AGAIN -> 1
                                             ReviewRating.HARD -> 2
@@ -644,6 +648,7 @@ class ApkgPackageManager(
             val deckNames = mutableMapOf<Long, String>()
             val cardsByDeckPath = linkedMapOf<String, MutableList<ImportedApkgCard>>()
             val seenCardPerDeck = mutableSetOf<Pair<String, Long>>()
+            val seenClozeNotePerDeck = mutableSetOf<Pair<String, Long>>()
 
             val db = SQLiteDatabase.openDatabase(chosenDb.path, null, SQLiteDatabase.OPEN_READONLY)
             try {
@@ -767,6 +772,7 @@ class ApkgPackageManager(
                         val field0 = parts.getOrNull(0).orEmpty()
                         val field1 = parts.getOrNull(1).orEmpty()
                         val isClozeModel = (mid in clozeModelIds) || ClozeParser.hasClozeSyntax(htmlToRushText(field0))
+                        if (isClozeModel && !seenClozeNotePerDeck.add(deckPath to nid)) continue
                         val isReversedSibling = !isClozeModel && cOrd == 1 && field1.isNotBlank()
                         val rawFront = if (isReversedSibling) field1 else field0
                         val rawBack = if (isReversedSibling) field0 else field1
@@ -1040,15 +1046,15 @@ class ApkgPackageManager(
                     if (!isSupportedImageAttachment(safeName, resolvedMimeType)) return@forEach
                     val existingDest = noteAttachmentStorage.getFile(safeName)
                     if (existingDest.exists() && existingDest.length() > 0L) {
-                        // Already present on disk; verify checksum if available
+                        // Already present on disk; verify checksum via streaming hash if available
                         val existingValid = expectedSha == null ||
-                            runCatching { sha256Hex(existingDest.readBytes()).equals(expectedSha, ignoreCase = true) }
+                            runCatching { sha256Hex(existingDest).equals(expectedSha, ignoreCase = true) }
                                 .getOrDefault(false)
                         if (existingValid) return@forEach
                     }
                     val saved = runCatching {
-                        noteAttachmentStorage.saveValidatedAttachmentBytes(
-                            bytes = stagedFile.readBytes(),
+                        noteAttachmentStorage.saveValidatedAttachmentFile(
+                            sourceFile = stagedFile,
                             preferredFileName = safeName,
                             displayName = resolvedDisplayName,
                             mimeType = resolvedMimeType,
@@ -1652,7 +1658,7 @@ class ApkgPackageManager(
 
         val activeCatsById = categoryDefinitions.filter { it.deletedAt == null }.associateBy { it.id }
         val referencedCatIds = (
-            decks.mapNotNull { it.categoryId } +
+            decks.flatMap { listOfNotNull(it.categoryId, it.programCategoryId, it.courseCategoryId, it.topicCategoryId) } +
                 decks.flatMap { d -> cardsByDeck[d.id].orEmpty().mapNotNull { it.categoryId } }
             ).toMutableSet()
         // Include parent categories so category hierarchy stays intact
@@ -1814,19 +1820,20 @@ class ApkgPackageManager(
         remappedAttachments: Map<String, String>
     ): NoteRichDocument {
         val updatedBlocks = doc.blocks.map { block ->
-            if (block.type == NoteBlockType.DOCUMENT && block.text.trim().let {
+            var current = block
+            if (current.type == NoteBlockType.DOCUMENT && current.text.trim().let {
                     it.startsWith("{") && it.contains("\"blocks\"")
                 }
             ) {
-                val embedded = runCatching { NoteRichCodec.decode(block.text) }.getOrNull()
+                val embedded = runCatching { NoteRichCodec.decode(current.text) }.getOrNull()
                 if (embedded != null) {
-                    return@map block.copy(text = NoteRichCodec.encode(remapImportedNoteDocument(embedded, remappedAttachments)))
+                    current = current.copy(text = NoteRichCodec.encode(remapImportedNoteDocument(embedded, remappedAttachments)))
                 }
             }
-            val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@map block
-            val bareName = sanitizePortableAttachmentName(rawName) ?: return@map block.copy(attachmentFileName = null)
+            val rawName = current.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@map current
+            val bareName = sanitizePortableAttachmentName(rawName) ?: return@map current.copy(attachmentFileName = null)
             val resolvedName = remappedAttachments[bareName] ?: bareName
-            block.copy(attachmentFileName = resolvedName)
+            current.copy(attachmentFileName = resolvedName)
         }
         return doc.copy(blocks = updatedBlocks.ifEmpty { NoteRichCodec.emptyDocument().blocks })
     }
@@ -1857,14 +1864,28 @@ class ApkgPackageManager(
     private fun sanitizePortableAttachmentName(raw: String): String? {
         val normalized = raw.trim().replace('\\', '/')
         if (normalized.isBlank()) return null
+        if (normalized.split('/').any { it == ".." }) return null
         val bare = normalized.substringAfterLast('/').trim()
-        if (bare.isBlank() || bare == "." || bare == ".." || bare.contains("..")) return null
+        if (bare.isBlank() || bare == "." || bare == "..") return null
         return bare
     }
 
     private fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun sha256Hex(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(65_536)
+        file.inputStream().use { fis ->
+            while (true) {
+                val read = fis.read(buf)
+                if (read <= 0) break
+                md.update(buf, 0, read)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 }
 

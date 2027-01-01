@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { ArrowLeft, CheckCircle2, Clock, RotateCcw } from 'lucide-react';
 import type {
   CardEntity,
+  CardImageEntity,
   CramDifficulty,
   DeckEntity,
   ReviewRating,
@@ -27,6 +28,7 @@ import {
 } from '../utils/mcqAdaptive';
 import { parseClozeSegments, resolveEffectiveCardType, resolveMcqMetadata } from '../utils/noteCodec';
 import { AdaptiveFitText } from './AdaptiveFitText';
+import { CardImageStrip } from './CardImageStrip';
 
 function formatCountdown(totalSec: number): string {
   const s = Math.max(0, Math.floor(totalSec));
@@ -89,6 +91,7 @@ export interface RevertRestoreToken {
 interface ReviewerViewProps {
   deck: DeckEntity;
   cards: CardEntity[];
+  cardImages?: readonly CardImageEntity[];
   mode: 'RECALL' | 'CRAM';
   filter: StudyCardFilter;
   onRateCard: (cardId: string, rating: ReviewRating, ctx?: ReviewSubmissionContext) => void;
@@ -110,6 +113,7 @@ interface ReviewerViewProps {
 export function ReviewerView({
   deck,
   cards,
+  cardImages = [],
   mode,
   filter,
   onRateCard,
@@ -172,6 +176,7 @@ export function ReviewerView({
   >({});
   const [completed, setCompleted] = useState(0);
   const lastAppliedRevertTokenRef = useRef<string | null>(null);
+  const cramPassBaselineCardRef = useRef<Map<string, CardEntity>>(new Map());
   const queueRef = useRef<CardEntity[]>(queue);
   queueRef.current = queue;
 
@@ -186,6 +191,7 @@ export function ReviewerView({
     setRevealed(false);
     setSelectedChoices([]);
     setCramEvaluationsByCardId({});
+    cramPassBaselineCardRef.current.clear();
     setCompleted(0);
     setResumeVersion((v) => v + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -241,6 +247,9 @@ export function ReviewerView({
         ...prev,
         [revertRestoreToken.cardId]: revertRestoreToken.judgment,
       }));
+      if (revertRestoreToken.judgment === null) {
+        cramPassBaselineCardRef.current.delete(revertRestoreToken.cardId);
+      }
       setIndex(restored.index);
       setSelectedChoices([...revertRestoreToken.selectedChoices]);
       setRevealed(true);
@@ -391,8 +400,15 @@ export function ReviewerView({
     if (prevJudgment === judgment) return;
     // Capture the immediate pre-action card snapshot so Revert restores one step at a time per card.
     const immediateSnapshot = { ...activeCard };
+    if (prevJudgment === null) {
+      cramPassBaselineCardRef.current.set(activeCard.id, immediateSnapshot);
+    }
+    const evidenceBaseCard =
+      prevJudgment !== null
+        ? (cramPassBaselineCardRef.current.get(activeCard.id) ?? immediateSnapshot)
+        : immediateSnapshot;
     const nextMetadataJson = recordStudentJudgmentInMetadata(
-      immediateSnapshot,
+      evidenceBaseCard,
       mcqMeta.question,
       mcqMeta.choices,
       selectedChoices,
@@ -558,6 +574,7 @@ export function ReviewerView({
                     setIndex(0);
                     setCompleted(0);
                     setCramEvaluationsByCardId({});
+                    cramPassBaselineCardRef.current.clear();
                     resetCardInteractionState();
                   }}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium"
@@ -586,6 +603,8 @@ export function ReviewerView({
   const mcq = effType === 'MULTIPLE_CHOICE' ? resolveMcqMetadata(card) : null;
   const clozeSegs = effType === 'CLOZE' ? parseClozeSegments(card.front) : null;
   const answerText = mcq ? mcq.rationale || card.back : card.back;
+  const activeFrontImages = cardImages.filter((img) => img.cardId === card.id && img.side === 'FRONT');
+  const activeBackImages = cardImages.filter((img) => img.cardId === card.id && img.side === 'BACK');
   const indicatorState = resolveAnswerIndicatorState(revealed, activeCardJudgment);
   const indicatorBg =
     indicatorState === 'UNREVEALED' || indicatorState === 'RIGHT'
@@ -641,6 +660,9 @@ export function ReviewerView({
                 </div>
               )}
               <h2 className="text-lg sm:text-xl font-semibold leading-snug">{mcq.question}</h2>
+              {activeFrontImages.length > 0 && (
+                <CardImageStrip images={activeFrontImages} testId="reviewer-front-images" />
+              )}
             </div>
 
             {/* MCQ Recall: white edge only. MCQ Cram: white edge before rating, GREEN when marked Right, RED when marked Wrong (no checkmarks). */}
@@ -733,6 +755,10 @@ export function ReviewerView({
                   <div className="text-sm italic" style={{ color: 'var(--rush-on-muted)' }}>
                     No answer text saved on this card.
                   </div>
+                )}
+
+                {activeBackImages.length > 0 && (
+                  <CardImageStrip images={activeBackImages} testId="reviewer-back-images" />
                 )}
 
                 {card.notes && (
@@ -830,9 +856,16 @@ export function ReviewerView({
               )}
             </div>
 
+            {activeFrontImages.length > 0 && (
+              <CardImageStrip images={activeFrontImages} testId="reviewer-front-images" />
+            )}
+
             {revealed && (
               <div className="pt-5 border-t space-y-3" style={{ borderColor: 'var(--rush-border)' }}>
                 <div className="text-base leading-relaxed whitespace-pre-wrap">{card.back}</div>
+                {activeBackImages.length > 0 && (
+                  <CardImageStrip images={activeBackImages} testId="reviewer-back-images" />
+                )}
                 {card.notes && (
                   <p className="text-xs leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--rush-on-muted)' }}>
                     {card.notes}

@@ -688,7 +688,7 @@ export function hasClozeSyntax(text: string): boolean {
 }
 
 export function parseClozeSegments(text: string): ClozeSegment[] {
-  const regex = /\{\{c(\d+)::([^:}]+?)(?:::([^}]+?))?\}\}/gi;
+  const regex = /\{\{c(\d+)::((?:(?!::|\}\})[\s\S])+?)(?:::([^}]+?))?\}\}/gi;
   const result: ClozeSegment[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;

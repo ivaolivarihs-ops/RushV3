@@ -49,8 +49,21 @@ class NoteAttachmentStorage(private val context: Context) {
     }
 
     fun saveImageFromUri(uri: Uri, displayNameHint: String? = null): StoredNoteAttachment {
-        val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalArgumentException("Unable to read selected image")
+        val maxImageBytes = 20 * 1024 * 1024
+        val rawBytes = context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                if (read == 0) continue
+                total += read
+                require(total <= maxImageBytes) { "Image must be 20 MB or smaller." }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } ?: throw IllegalArgumentException("Unable to read selected image")
         val resolvedName = displayNameHint ?: queryDisplayName(uri) ?: "note_image.webp"
         return saveImageBytes(rawBytes, resolvedName)
     }
@@ -344,7 +357,7 @@ class NoteAttachmentStorage(private val context: Context) {
         mimeType: String
     ): StoredNoteAttachment {
         val sha = sha256Hex(bytes)
-        val safePreferred = File(preferredFileName).name
+        val safePreferred = File(preferredFileName.trim().replace('\\', '/')).name
         val ext = safePreferred.substringAfterLast('.', inferExtension(displayName, mimeType))
             .lowercase()
             .ifBlank { "bin" }
@@ -373,7 +386,7 @@ class NoteAttachmentStorage(private val context: Context) {
     fun cleanupUnreferenced(referencedFileNames: Set<String>) {
         runCatching {
             attachmentDir.listFiles()?.forEach { file ->
-                if (file.isFile && file.name !in referencedFileNames) {
+                if (file.isFile && !file.name.startsWith(".tmp_doc_") && file.name !in referencedFileNames) {
                     file.delete()
                 }
             }

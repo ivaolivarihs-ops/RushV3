@@ -353,11 +353,11 @@ interface DeckDao {
     @Query("UPDATE decks SET lastStudiedAt = :timestamp, updatedAt = :timestamp WHERE id = :id")
     suspend fun updateLastStudied(id: String, timestamp: Long? = System.currentTimeMillis())
 
-    @Query("UPDATE decks SET deletedAt = :deletedAt WHERE id = :id")
-    suspend fun setDeletedAt(id: String, deletedAt: Long?)
+    @Query("UPDATE decks SET deletedAt = :deletedAt, updatedAt = MAX(updatedAt, :updatedAt) WHERE id = :id")
+    suspend fun setDeletedAt(id: String, deletedAt: Long?, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE decks SET deletedAt = :deletedAt WHERE parentDeckId = :parentDeckId")
-    suspend fun setDeletedAtForParent(parentDeckId: String, deletedAt: Long?)
+    @Query("UPDATE decks SET deletedAt = :deletedAt, updatedAt = MAX(updatedAt, :updatedAt) WHERE parentDeckId = :parentDeckId")
+    suspend fun setDeletedAtForParent(parentDeckId: String, deletedAt: Long?, updatedAt: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM decks WHERE id = :id")
     suspend fun deleteById(id: String)
@@ -386,11 +386,11 @@ interface DeckDao {
     @Query("SELECT * FROM decks WHERE parentDeckId = :parentDeckId")
     suspend fun getSubdecksIncludingDeletedOnce(parentDeckId: String): List<DeckEntity>
 
-    @Query("UPDATE decks SET deletedAt = :deletedAt WHERE id = :id AND deletedAt IS NULL")
+    @Query("UPDATE decks SET deletedAt = :deletedAt, updatedAt = MAX(updatedAt, :deletedAt) WHERE id = :id AND deletedAt IS NULL")
     suspend fun setDeletedAtIfActive(id: String, deletedAt: Long)
 
-    @Query("UPDATE decks SET deletedAt = :newDeletedAt WHERE id IN (:deckIds) AND deletedAt = :expectedDeletedAt")
-    suspend fun setDeletedAtForMatchingBatch(deckIds: List<String>, expectedDeletedAt: Long, newDeletedAt: Long?)
+    @Query("UPDATE decks SET deletedAt = :newDeletedAt, updatedAt = MAX(updatedAt, :updatedAt) WHERE id IN (:deckIds) AND deletedAt = :expectedDeletedAt")
+    suspend fun setDeletedAtForMatchingBatch(deckIds: List<String>, expectedDeletedAt: Long, newDeletedAt: Long?, updatedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE decks SET parentDeckId = NULL, updatedAt = :updatedAt WHERE parentDeckId IN (:parentIds)")
     suspend fun clearParentDeckForChildren(parentIds: List<String>, updatedAt: Long = System.currentTimeMillis())

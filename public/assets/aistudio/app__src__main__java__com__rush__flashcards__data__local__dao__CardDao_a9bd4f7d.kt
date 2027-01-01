@@ -112,7 +112,7 @@ interface CardDao {
     @Query("UPDATE cards SET deckId = :newDeckId, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE id IN (:cardIds)")
     suspend fun moveCardsToDeck(cardIds: List<String>, newDeckId: String, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE cards SET deletedAt = :deletedAt WHERE id IN (:cardIds)")
+    @Query("UPDATE cards SET deletedAt = :deletedAt, updatedAt = MAX(updatedAt, :deletedAt) WHERE id IN (:cardIds)")
     suspend fun softDeleteCards(cardIds: List<String>, deletedAt: Long = System.currentTimeMillis())
 
     @Query("SELECT id, deckId, status, cramDifficulty, dueAt, cardType FROM cards WHERE deletedAt IS NULL")
@@ -257,7 +257,7 @@ interface CardDao {
     @Query("""
         SELECT c.*, d.title AS deckTitle
         FROM cards c
-        INNER JOIN decks d ON d.id = c.deckId AND d.deletedAt IS NULL
+        INNER JOIN decks d ON d.id = c.deckId AND d.deletedAt IS NULL AND d.isArchived = 0
         WHERE c.deletedAt IS NULL AND c.isFavorite = 1
           AND (:query = '' OR c.front LIKE '%' || :query || '%' OR c.back LIKE '%' || :query || '%' OR d.title LIKE '%' || :query || '%')
         ORDER BY c.updatedAt DESC
@@ -267,7 +267,7 @@ interface CardDao {
     @Query("""
         SELECT c.*, d.title AS deckTitle
         FROM cards c
-        INNER JOIN decks d ON d.id = c.deckId AND d.deletedAt IS NULL
+        INNER JOIN decks d ON d.id = c.deckId AND d.deletedAt IS NULL AND d.isArchived = 0
         WHERE c.deletedAt IS NULL
           AND (c.front LIKE '%' || :query || '%'
            OR c.back LIKE '%' || :query || '%'
@@ -312,11 +312,11 @@ interface CardDao {
     @Query("UPDATE cards SET categoryId = NULL, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE categoryId = :categoryId")
     suspend fun clearCategoryFromCards(categoryId: String, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE cards SET deletedAt = :deletedAt WHERE id = :id")
-    suspend fun setDeletedAt(id: String, deletedAt: Long?)
+    @Query("UPDATE cards SET deletedAt = :deletedAt, updatedAt = MAX(updatedAt, :updatedAt), contentUpdatedAt = CASE WHEN :deletedAt IS NULL THEN MAX(contentUpdatedAt, :updatedAt) ELSE contentUpdatedAt END WHERE id = :id")
+    suspend fun setDeletedAt(id: String, deletedAt: Long?, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE cards SET deletedAt = :deletedAt WHERE deckId = :deckId")
-    suspend fun setDeletedAtForDeck(deckId: String, deletedAt: Long?)
+    @Query("UPDATE cards SET deletedAt = :deletedAt, updatedAt = MAX(updatedAt, :updatedAt), contentUpdatedAt = CASE WHEN :deletedAt IS NULL THEN MAX(contentUpdatedAt, :updatedAt) ELSE contentUpdatedAt END WHERE deckId = :deckId")
+    suspend fun setDeletedAtForDeck(deckId: String, deletedAt: Long?, updatedAt: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM cards WHERE id = :id")
     suspend fun deleteById(id: String)
@@ -330,14 +330,14 @@ interface CardDao {
     @Query("DELETE FROM cards")
     suspend fun deleteAll()
 
-    @Query("UPDATE cards SET deletedAt = :deletedAt WHERE deckId = :deckId AND deletedAt IS NULL")
+    @Query("UPDATE cards SET deletedAt = :deletedAt, updatedAt = MAX(updatedAt, :deletedAt) WHERE deckId = :deckId AND deletedAt IS NULL")
     suspend fun setDeletedAtForDeckIfActive(deckId: String, deletedAt: Long)
 
-    @Query("UPDATE cards SET deletedAt = :newDeletedAt WHERE deckId IN (:deckIds) AND deletedAt = :expectedDeletedAt")
-    suspend fun setDeletedAtForDecksMatchingBatch(deckIds: List<String>, expectedDeletedAt: Long, newDeletedAt: Long?)
+    @Query("UPDATE cards SET deletedAt = :newDeletedAt, updatedAt = MAX(updatedAt, :updatedAt), contentUpdatedAt = CASE WHEN :newDeletedAt IS NULL THEN MAX(contentUpdatedAt, :updatedAt) ELSE contentUpdatedAt END WHERE deckId IN (:deckIds) AND deletedAt = :expectedDeletedAt")
+    suspend fun setDeletedAtForDecksMatchingBatch(deckIds: List<String>, expectedDeletedAt: Long, newDeletedAt: Long?, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE cards SET deletedAt = NULL WHERE id IN (:cardIds) AND deletedAt IS NOT NULL")
-    suspend fun restoreCardsByIds(cardIds: List<String>): Int
+    @Query("UPDATE cards SET deletedAt = NULL, updatedAt = MAX(updatedAt, :updatedAt), contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE id IN (:cardIds) AND deletedAt IS NOT NULL")
+    suspend fun restoreCardsByIds(cardIds: List<String>, updatedAt: Long = System.currentTimeMillis()): Int
 
     @Query("UPDATE cards SET deckId = :newDeckId, deletedAt = NULL, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE id = :cardId AND deletedAt IS NOT NULL")
     suspend fun setDeckAndRestore(cardId: String, newDeckId: String, updatedAt: Long = System.currentTimeMillis()): Int

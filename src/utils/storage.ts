@@ -24,6 +24,7 @@ import type { BinaryAttachmentRecord } from './rushfileEngine';
 
 const COLLECTION_KEY = 'rush_web_collection_v1';
 const COLLECTION_STORAGE_MODE_KEY = 'rush_web_storage_mode_v2';
+const COLLECTION_FALLBACK_SAVED_AT_KEY = 'rush_web_collection_fallback_saved_at_v1';
 const MAX_LOCALSTORAGE_SNAPSHOT_CHARS = 1_500_000;
 const ATTACHMENTS_DB_NAME = 'rush_attachments_db';
 const ATTACHMENTS_DB_VERSION = 1;
@@ -46,7 +47,7 @@ const STORE_DIAGNOSTIC_QUESTION_RESULTS = 'diagnostic_question_results';
 const STORE_ACTIVITY_LOGS = 'activity_logs';
 
 export const NORMALIZED_STORE_BATCH_SIZE = 500;
-const MAX_URL_CACHE = 24;
+const MAX_URL_CACHE = 256;
 
 let attachmentsDbPromise: Promise<IDBDatabase> | null = null;
 let collectionDbPromise: Promise<IDBDatabase> | null = null;
@@ -68,7 +69,7 @@ export function chunkRecordsForPersistence<T>(
 
 function openAttachmentsDb(): Promise<IDBDatabase> {
   if (attachmentsDbPromise) return attachmentsDbPromise;
-  attachmentsDbPromise = new Promise((resolve, reject) => {
+  attachmentsDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('IndexedDB unavailable'));
       return;
@@ -80,15 +81,24 @@ function openAttachmentsDb(): Promise<IDBDatabase> {
         db.createObjectStore(ATTACHMENTS_STORE_NAME, { keyPath: 'fileName' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        attachmentsDbPromise = null;
+      };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error ?? new Error('Failed to open attachments IndexedDB'));
+  }).catch((err) => {
+    attachmentsDbPromise = null;
+    throw err;
   });
   return attachmentsDbPromise;
 }
 
 function openCollectionDb(): Promise<IDBDatabase> {
   if (collectionDbPromise) return collectionDbPromise;
-  collectionDbPromise = new Promise((resolve, reject) => {
+  collectionDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('IndexedDB unavailable'));
       return;
@@ -150,8 +160,17 @@ function openCollectionDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_ACTIVITY_LOGS, { keyPath: 'id' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        collectionDbPromise = null;
+      };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error ?? new Error('Failed to open collection IndexedDB'));
+  }).catch((err) => {
+    collectionDbPromise = null;
+    throw err;
   });
   return collectionDbPromise;
 }
@@ -328,6 +347,12 @@ export async function attachmentExists(fileName: string): Promise<boolean> {
 }
 
 export async function saveAttachment(record: BinaryAttachmentRecord): Promise<void> {
+  // Invalidate any cached object URL for this fileName so subsequent reads reflect the updated bytes.
+  const staleUrl = objectUrlCache.get(record.fileName);
+  if (staleUrl) {
+    URL.revokeObjectURL(staleUrl);
+    objectUrlCache.delete(record.fileName);
+  }
   // Always keep a bounded copy in memory only if IndexedDB is unavailable; surface QuotaExceededError explicitly.
   try {
     const db = await openAttachmentsDb();
@@ -343,6 +368,7 @@ export async function saveAttachment(record: BinaryAttachmentRecord): Promise<vo
       tx.onabort = () => reject(tx.error ?? new Error('Attachment write aborted'));
       tx.onerror = () => reject(tx.error ?? new Error('Attachment write failed'));
     });
+    memoryFallback.delete(record.fileName);
   } catch (err) {
     if (isQuotaExceededError(err)) {
       emitStoragePersistenceError(err, `saving attachment "${record.displayName || record.fileName}"`);
@@ -506,13 +532,28 @@ export async function loadCollectionFromIndexedDb(): Promise<RushCollection | nu
     const db = await openCollectionDb();
     const metaRows = await readAllFromStore<{ key: string; value: unknown }>(db, STORE_META);
     const metaMap = new Map(metaRows.map((row) => [row.key, row.value]));
-    if (!metaMap.has('settings')) {
-      const legacy = loadCollectionFromStorage();
-      if (legacy) {
-        await saveCollectionToIndexedDb(legacy);
-        return legacy;
+    const idbLastSavedAt =
+      typeof metaMap.get('lastSavedAt') === 'number' ? (metaMap.get('lastSavedAt') as number) : 0;
+    let fallbackSavedAt = 0;
+    try {
+      const rawFallbackTs =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem(COLLECTION_FALLBACK_SAVED_AT_KEY)
+          : null;
+      fallbackSavedAt = rawFallbackTs ? Number(rawFallbackTs) || 0 : 0;
+    } catch {
+      fallbackSavedAt = 0;
+    }
+
+    if (!metaMap.has('settings') || (fallbackSavedAt > 0 && fallbackSavedAt > idbLastSavedAt)) {
+      const fallbackCollection = loadCollectionFromStorage();
+      if (fallbackCollection) {
+        void saveCollectionToIndexedDb(fallbackCollection).catch(() => {});
+        return fallbackCollection;
       }
-      return null;
+      if (!metaMap.has('settings')) {
+        return null;
+      }
     }
 
     const [
@@ -621,18 +662,20 @@ export async function saveCollectionToIndexedDb(collection: RushCollection): Pro
     );
     await syncStoreIncremental(db, STORE_ACTIVITY_LOGS, collection.activityLogs ?? [], (l) => l.id);
 
+    const committedAt = Date.now();
     // Commit metadata row last so partial writes never advertise an inconsistent header.
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_META, 'readwrite');
       const store = tx.objectStore(STORE_META);
       store.put({ key: 'settings', value: collection.settings });
       store.put({ key: 'fsrsParameterSets', value: collection.fsrsParameterSets ?? [] });
+      store.put({ key: 'lastSavedAt', value: committedAt });
       store.put({
         key: 'categorizationHeader',
         value: {
           schemaVersion:
             collection.categorizationMetadata?.schemaVersion ?? HIERARCHY_METADATA_SCHEMA_VERSION,
-          generatedAt: collection.categorizationMetadata?.generatedAt ?? Date.now(),
+          generatedAt: collection.categorizationMetadata?.generatedAt ?? committedAt,
           recordCount: catRecords.length,
         },
       });
@@ -644,13 +687,20 @@ export async function saveCollectionToIndexedDb(collection: RushCollection): Pro
     clearLastStoragePersistenceError();
     try {
       localStorage.setItem(COLLECTION_STORAGE_MODE_KEY, 'indexeddb_v2');
+      localStorage.removeItem(COLLECTION_FALLBACK_SAVED_AT_KEY);
     } catch {
       // Ignore storage flag errors
     }
   } catch (err) {
     emitStoragePersistenceError(err, 'saving your collection to IndexedDB');
     if (!isQuotaExceededError(err)) {
-      writeBoundedLocalStorageMirror(collection);
+      if (writeBoundedLocalStorageMirror(collection)) {
+        try {
+          localStorage.setItem(COLLECTION_FALLBACK_SAVED_AT_KEY, String(Date.now()));
+        } catch {
+          // Ignore storage flag errors
+        }
+      }
     }
     throw err;
   }
@@ -748,8 +798,8 @@ export function createSerializedSaveQueue<T>(
   };
 }
 
-function writeBoundedLocalStorageMirror(collection: RushCollection): void {
-  if (typeof localStorage === 'undefined') return;
+function writeBoundedLocalStorageMirror(collection: RushCollection): boolean {
+  if (typeof localStorage === 'undefined') return false;
   // Keep lightweight localStorage mirror ONLY for small collections; large libraries live solely in IndexedDB
   if (collection.cards.length > 2500 || collection.decks.length > 400) {
     try {
@@ -757,17 +807,20 @@ function writeBoundedLocalStorageMirror(collection: RushCollection): void {
     } catch {
       // ignore
     }
-    return;
+    return false;
   }
   try {
     const serialized = JSON.stringify(collection);
     if (serialized.length <= MAX_LOCALSTORAGE_SNAPSHOT_CHARS) {
       localStorage.setItem(COLLECTION_KEY, serialized);
+      return true;
     } else {
       localStorage.removeItem(COLLECTION_KEY);
+      return false;
     }
   } catch {
     // Quota protection: IndexedDB holds the full normalized collection safely
+    return false;
   }
 }
 

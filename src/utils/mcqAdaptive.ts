@@ -627,7 +627,7 @@ export function mergeMcqStudentEvidencePreservingContent(
     choices: reconciled.choices,
     studentEvidence: reconciled.studentEvidence,
   };
-  mergedMcq.answerProvenance = resolveAnswerProvenance(mergedMcq, isMultiSelect);
+  mergedMcq.answerStatus = resolveAnswerProvenance(mergedMcq, isMultiSelect);
 
   return JSON.stringify({
     ...winnerEnv,
@@ -745,7 +745,25 @@ export function applyCardRevertToQueue(
 ): { queue: CardEntity[]; index: number } {
   const safeTarget = Math.max(0, targetIndex);
   const next = [...queue];
-  const existingAt = next.findIndex((c) => c.id === restoredCard.id);
+  let existingAt = -1;
+  if (safeTarget < next.length && next[safeTarget].id === restoredCard.id) {
+    existingAt = safeTarget;
+  } else {
+    for (let i = Math.min(safeTarget, next.length - 1); i >= 0; i--) {
+      if (next[i].id === restoredCard.id) {
+        existingAt = i;
+        break;
+      }
+    }
+    if (existingAt === -1) {
+      for (let i = Math.max(0, safeTarget + 1); i < next.length; i++) {
+        if (next[i].id === restoredCard.id) {
+          existingAt = i;
+          break;
+        }
+      }
+    }
+  }
 
   let restoredIdx: number;
   if (existingAt === -1) {

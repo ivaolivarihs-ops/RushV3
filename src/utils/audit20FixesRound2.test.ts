@@ -302,7 +302,7 @@ test('Finding #4: MCQ studentEvidence merges independently of contentUpdatedAt w
   assert.equal(resultCard.back, deviceACard.back);
   const mergedMeta = parseCardTypeMetadataSafe(resultCard.typeMetadataJson);
   assert.equal(mergedMeta.mcq?.studentEvidence?.totalRightJudgments, 1);
-  assert.equal(mergedMeta.mcq?.answerProvenance, 'STUDENT_EVIDENCE');
+  assert.equal(mergedMeta.mcq?.answerStatus, 'STUDENT_EVIDENCE');
 
   // If winning content edited choice A's text, evidence for choice A must be invalidated
   const editedChoiceAMeta = {

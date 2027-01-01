@@ -23,6 +23,7 @@ import {
 import {
   HIERARCHY_LEVEL_LABELS,
   type CardEntity,
+  type CardImageEntity,
   type CardType,
   type CategoryEntity,
   type CategoryLevel,
@@ -53,6 +54,7 @@ import {
 } from '../utils/mcqAdaptive';
 import { createUuid } from '../utils/sha256';
 import { AdaptiveFitText } from './AdaptiveFitText';
+import { CardImageStrip } from './CardImageStrip';
 import { DeckGridTile } from './DeckGridTile';
 import {
   CategorizeDeckModal,
@@ -66,6 +68,7 @@ interface DeckDetailViewProps {
   deck: DeckEntity;
   allDecks: readonly DeckEntity[];
   allCards: readonly CardEntity[];
+  allCardImages?: readonly CardImageEntity[];
   allNotes: readonly DeckNoteEntity[];
   categories: readonly CategoryEntity[];
   categorizationMetadata?: HierarchicalCategorizationMetadata;
@@ -107,6 +110,7 @@ export function DeckDetailView({
   deck,
   allDecks,
   allCards,
+  allCardImages = [],
   allNotes,
   categories,
   categorizationMetadata,
@@ -711,6 +715,7 @@ export function DeckDetailView({
         <div className="space-y-2.5">
           {directCards.map((card) => {
             const effType = resolveEffectiveCardType(card);
+            const cardImgs = allCardImages.filter((img) => img.cardId === card.id);
             return (
               <div key={card.id} className="rounded-2xl p-4 rush-card flex items-start gap-3">
                 <div className="min-w-0 flex-1 space-y-1">
@@ -726,6 +731,7 @@ export function DeckDetailView({
                   <div className="text-xs leading-snug" style={{ color: 'var(--rush-on-muted)' }}>
                     {card.back}
                   </div>
+                  {cardImgs.length > 0 && <CardImageStrip images={cardImgs} compact />}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
@@ -961,14 +967,16 @@ export function CardEditorModal({
       )
       .filter((x): x is (typeof MCQ_LABELS)[number] => x !== null);
 
+    const nextCorrect =
+      verifiedLabels.length > 0
+        ? verifiedLabels.join(',')
+        : (existingMcq?.correctLabel ?? existingMcq?.correctAnswer ?? '');
     const nextMcq = {
       ...(existingMcq ?? {}),
       question: front.trim(),
       choices: reconciled.choices,
-      correctLabel:
-        verifiedLabels.length > 0
-          ? verifiedLabels.join(',')
-          : (existingMcq?.correctLabel ?? ''),
+      correctLabel: nextCorrect,
+      correctAnswer: nextCorrect,
       importedCorrectAnswer: existingMcq?.importedCorrectAnswer ?? null,
       importedCorrectLabels: existingMcq?.importedCorrectLabels ?? [],
       manuallyVerifiedLabels: verifiedLabels,

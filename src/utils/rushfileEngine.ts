@@ -1396,7 +1396,7 @@ export async function inspectApkgArchive(
     if (zip.file('collection.anki2') || zip.file('collection.anki21b') || zip.file('collection.anki21')) {
       throw new RushFileError(
         'UNSUPPORTED_FORMAT',
-        'SQLite-based Anki .apkg files require the native Android RUSH app. This web preview imports RUSH-exported .apkg and .rushfile archives.',
+        'Standard SQLite Anki .apkg files require the native Android RUSH app. On Web, use .rush backups for full Android ↔ Web transfer or import Web-exported RUSH .apkg packages.',
       );
     }
     throw new RushFileError('MISSING_PAYLOAD', 'No Anki collection data found inside this .apkg archive.');
@@ -2246,7 +2246,12 @@ export async function applyImportPayloadToCollection(params: {
       continue;
     }
 
+    const targetDeckDeletedAt = allDecksById.get(targetDeckId)?.deletedAt ?? null;
     if (incomingCard.deletedAt != null && strategy !== 'MERGE') {
+      continue;
+    }
+    if (targetDeckDeletedAt != null && strategy !== 'MERGE') {
+      summary.cardsSkipped++;
       continue;
     }
 
@@ -2259,7 +2264,10 @@ export async function applyImportPayloadToCollection(params: {
         includeCategorization && incomingCard.categoryId
           ? categoryIdMap.get(incomingCard.categoryId) ?? null
           : null,
-      deletedAt: strategy === 'MERGE' ? (incomingCard.deletedAt ?? null) : null,
+      deletedAt:
+        strategy === 'MERGE'
+          ? (incomingCard.deletedAt ?? targetDeckDeletedAt ?? null)
+          : null,
     };
     const nextIdx = cards.length;
     cardIndexById.set(newCardId, nextIdx);
@@ -2352,9 +2360,16 @@ export async function applyImportPayloadToCollection(params: {
       summary.notesSkipped++;
       continue;
     }
+    const targetDeckDeletedAt = allDecksById.get(targetDeckId)?.deletedAt ?? null;
     if (incomingNote.deletedAt != null && strategy !== 'MERGE') {
       continue;
     }
+    if (targetDeckDeletedAt != null && strategy !== 'MERGE') {
+      summary.notesSkipped++;
+      continue;
+    }
+    const effectiveNoteDeletedAt =
+      strategy === 'MERGE' ? (incomingNote.deletedAt ?? targetDeckDeletedAt ?? null) : null;
     const newNoteId = existingNoteIdx !== undefined ? createUuid() : incomingNote.id;
     noteIndexById.set(newNoteId, deckNotes.length);
     deckNotes.push({
@@ -2362,9 +2377,9 @@ export async function applyImportPayloadToCollection(params: {
       id: newNoteId,
       deckId: targetDeckId,
       contentHash: hash,
-      deletedAt: strategy === 'MERGE' ? (incomingNote.deletedAt ?? null) : null,
+      deletedAt: effectiveNoteDeletedAt,
     });
-    if (!incomingNote.deletedAt) {
+    if (!effectiveNoteDeletedAt) {
       deckHashes.add(hash);
       existingNoteHashesByDeck.set(targetDeckId, deckHashes);
     }

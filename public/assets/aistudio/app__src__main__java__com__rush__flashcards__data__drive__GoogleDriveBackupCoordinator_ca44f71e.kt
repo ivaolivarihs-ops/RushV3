@@ -672,6 +672,7 @@ class GoogleDriveBackupCoordinator(
                 _events.value = "Internet connection required to sync changes from Google Drive."
                 return@launch
             }
+            var shouldUploadLocalPending = false
             syncMutex.withLock {
                 val mergeDir = File(cacheDir, "gdrive_pending_sync").apply { mkdirs() }
                 var decksAdded = 0
@@ -807,6 +808,7 @@ class GoogleDriveBackupCoordinator(
                             }
                         )
                     }
+                    shouldUploadLocalPending = errText == null && remainingInfo == null && _status.value.hasPendingChanges
                     val notesSuffix = if (notesRestored > 0) ", $notesRestored note(s)" else ""
                     _events.value = if (failedFiles.isNotEmpty()) {
                         "Synced $mergedCount/${pendingFiles.size} file(s). Failed: ${failedFiles.first()}"
@@ -827,6 +829,9 @@ class GoogleDriveBackupCoordinator(
                 } finally {
                     mergeDir.deleteRecursively()
                 }
+            }
+            if (shouldUploadLocalPending) {
+                syncNow(isAuto = true)
             }
         }
     }

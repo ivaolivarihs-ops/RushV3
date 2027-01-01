@@ -24,7 +24,7 @@ import {
   getDocumentKind,
 } from '../utils/noteCodec';
 import { createUuid, sha256Hex } from '../utils/sha256';
-import { deleteAttachment, readAttachment, saveAttachment, triggerFileDownload } from '../utils/storage';
+import { readAttachment, saveAttachment, triggerFileDownload } from '../utils/storage';
 import { DocumentViewerModal } from './DocumentViewerModal';
 import { DraggableFastScrollbar } from './DraggableFastScrollbar';
 import { NoteEditorView } from './NoteEditorView';
@@ -223,18 +223,14 @@ export function DeckNotesView({
     onNotify('Note renamed');
   };
 
-  const handleConfirmDelete = async () => {
+  const handleConfirmDelete = () => {
     if (!deletingNote) return;
-    const doc = decodeNoteDocument(deletingNote.contentJson);
-    const docBlock = doc.blocks.find((b) => b.type === 'DOCUMENT' && b.attachmentFileName);
-    if (docBlock?.attachmentFileName) {
-      await deleteAttachment(docBlock.attachmentFileName);
-    }
+    // Soft-delete preserves binary attachments for Undo/Trash restore and shared content-addressed notes.
+    // Unreferenced attachments are safely garbage-collected when permanently deleted from Trash.
     onDeleteNote(deletingNote.id);
     if (selectedEditorNoteId === deletingNote.id) setSelectedEditorNoteId(null);
     if (directDocState?.note.id === deletingNote.id) setDirectDocState(null);
     setDeletingNote(null);
-    onNotify('Note removed');
   };
 
   const handleDownloadOriginal = async (block: NoteBlock) => {
