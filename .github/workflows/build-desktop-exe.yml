@@ -1,0 +1,133 @@
+name: Build RUSH Desktop EXE
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rush-desktop-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install web dependencies
+        shell: bash
+        run: |
+          if [ -f "package-lock.json" ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Type-check web app
+        shell: bash
+        run: npm run lint
+
+      - name: Run web unit tests
+        shell: bash
+        run: npx --yes tsx --test src/utils/*.test.ts
+
+      - name: Build production web app for desktop
+        shell: bash
+        env:
+          VITE_BASE_PATH: './'
+        run: npm run build
+
+      - name: Stage clean web bundle into desktop app
+        shell: bash
+        run: |
+          rm -rf desktop/web-dist desktop/release desktop/build
+          mkdir -p desktop/web-dist desktop/build
+          cp -r dist/* desktop/web-dist/
+
+          # Strip Android-only files and repo zips while keeping web icons.
+          rm -f desktop/web-dist/rush-*.zip
+          if [ -d "desktop/web-dist/assets/aistudio" ]; then
+            find desktop/web-dist/assets/aistudio -type f ! -name 'assets__rush_apkg_icon_900a6c9e.webp' -delete
+            find desktop/web-dist/assets/aistudio -type d -empty -delete
+          fi
+
+      - name: Install Electron packaging dependencies
+        working-directory: desktop
+        shell: bash
+        run: npm install --no-audit --no-fund
+
+      - name: Generate desktop app icon from RUSH SVG
+        working-directory: desktop
+        shell: bash
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const svgPath = path.resolve('..', 'public', 'assets', 'rush-icons', 'dark_glassy_gloss.svg');
+            const outPng = path.resolve('build', 'icon.png');
+            if (!fs.existsSync(svgPath)) process.exit(0);
+            const sharp = require('sharp');
+            sharp(svgPath)
+              .resize(512, 512)
+              .png()
+              .toFile(outPng)
+              .then(() => console.log('Generated desktop/build/icon.png'))
+              .catch((err) => {
+                console.warn('Skipping custom icon generation:', err.message);
+                process.exit(0);
+              });
+          "
+
+      - name: Build Windows Desktop EXE (Portable + Installer)
+        working-directory: desktop
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          if [ -f "build/icon.png" ]; then
+            npx electron-builder --win --x64 --publish never -c.win.icon=build/icon.png
+          else
+            npx electron-builder --win --x64 --publish never
+          fi
+
+      - name: Write build summary
+        shell: bash
+        run: |
+          {
+            echo "### RUSH Windows Desktop EXE Built Successfully"
+            echo "- **Artifact:** \`rush-desktop-windows-exe\`"
+            for f in desktop/release/*.exe; do
+              if [ -f "$f" ]; then
+                NAME=$(basename "$f")
+                SIZE=$(du -h "$f" | cut -f1)
+                SHA=$(sha256sum "$f" | cut -d' ' -f1)
+                echo "- **$NAME** ($SIZE) — SHA-256: \`$SHA\`"
+              fi
+            done
+            echo ""
+            echo "Download \`RUSH-Desktop-Portable.exe\` to run immediately without installation, or \`RUSH-Desktop-Setup.exe\` to install with a Desktop shortcut."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Windows Desktop EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rush-desktop-windows-exe
+          path: |
+            desktop/release/RUSH-Desktop-Portable.exe
+            desktop/release/RUSH-Desktop-Setup.exe
+          if-no-files-found: error
+          retention-days: 30
