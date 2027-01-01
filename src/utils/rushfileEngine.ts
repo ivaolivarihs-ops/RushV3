@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import {
+  DEFAULT_PARAMETER_SET_ID,
   HIERARCHY_METADATA_SCHEMA_VERSION,
   createDefaultFsrsParameterSet,
   normalizeCategoryLevel,
@@ -40,6 +41,7 @@ import {
   extractAttachmentFileNames,
   stripMcqStudentEvidence,
 } from './noteCodec';
+import { mergeMcqStudentEvidencePreservingContent } from './mcqAdaptive';
 import { sanitizeRecallSchedulingSettings } from './recallScheduler';
 import { createUuid, sha256Hex } from './sha256';
 
@@ -369,17 +371,20 @@ function selectScopedData(
   deckIds: Set<string> | null,
   includeProgress: boolean,
 ): RushFilePayload {
-  const activeDecks = collection.decks.filter((d) => !d.deletedAt);
-  const rawScopedDecks = deckIds ? activeDecks.filter((d) => deckIds.has(d.id)) : activeDecks;
+  const isFullBackup = deckIds === null;
+  const candidateDecks = isFullBackup
+    ? collection.decks
+    : collection.decks.filter((d) => !d.deletedAt);
+  const rawScopedDecks = deckIds ? candidateDecks.filter((d) => deckIds.has(d.id)) : candidateDecks;
   const scopedDeckIds = new Set(rawScopedDecks.map((d) => d.id));
 
-  const activeCategories = collection.categories
-    .filter((cat) => !cat.deletedAt)
-    .map((cat) => ({
-      ...cat,
-      level: normalizeCategoryLevel(cat.level),
-    }));
-  const categoryMap = new Map(activeCategories.map((c) => [c.id, c]));
+  const candidateCategories = (
+    isFullBackup ? collection.categories : collection.categories.filter((cat) => !cat.deletedAt)
+  ).map((cat) => ({
+    ...cat,
+    level: normalizeCategoryLevel(cat.level),
+  }));
+  const categoryMap = new Map(candidateCategories.map((c) => [c.id, c]));
 
   // Preserve & normalize Program/Course/Topic categorization on every exported deck
   const scopedDecks = rawScopedDecks.map((d) => {
@@ -395,7 +400,7 @@ function selectScopedData(
   });
 
   const cards = collection.cards
-    .filter((c) => !c.deletedAt && scopedDeckIds.has(c.deckId))
+    .filter((c) => (isFullBackup || !c.deletedAt) && scopedDeckIds.has(c.deckId))
     .map((c) => {
       const canonicalMeta = canonicalizeMcqTypeMetadataJson(c.typeMetadataJson, c.front);
       if (includeProgress) {
@@ -451,10 +456,12 @@ function selectScopedData(
     }
   }
   const categories = deckIds
-    ? activeCategories.filter((c) => includedCategoryIds.has(c.id))
-    : activeCategories;
+    ? candidateCategories.filter((c) => includedCategoryIds.has(c.id))
+    : candidateCategories;
 
-  const deckNotes = collection.deckNotes.filter((n) => !n.deletedAt && scopedDeckIds.has(n.deckId));
+  const deckNotes = collection.deckNotes.filter(
+    (n) => (isFullBackup || !n.deletedAt) && scopedDeckIds.has(n.deckId),
+  );
   // Preserve both active review records AND soft-deleted tombstones (`deletedAt != null`) when includeProgress=true
   // so undo/revert deletions synchronize reliably across devices and repeated exports.
   const reviewHistory = includeProgress
@@ -680,10 +687,13 @@ export async function buildRushFileArchive(params: {
   const payloadSha256 = await sha256Hex(payloadJson);
   zip.file(RUSHFILE_PAYLOAD_ENTRY, payloadJson, { compression: 'DEFLATE' });
 
+  const activeExportedDecks = payload.decks.filter((d) => !d.deletedAt);
+  const activeExportedCards = payload.cards.filter((c) => !c.deletedAt);
+  const activeExportedNotes = payload.deckNotes.filter((n) => !n.deletedAt);
   const cardTypeBreakdown = {
-    basic: payload.cards.filter((c) => c.cardType === 'BASIC').length,
-    cloze: payload.cards.filter((c) => c.cardType === 'CLOZE').length,
-    multipleChoice: payload.cards.filter((c) => c.cardType === 'MULTIPLE_CHOICE').length,
+    basic: activeExportedCards.filter((c) => c.cardType === 'BASIC').length,
+    cloze: activeExportedCards.filter((c) => c.cardType === 'CLOZE').length,
+    multipleChoice: activeExportedCards.filter((c) => c.cardType === 'MULTIPLE_CHOICE').length,
   };
 
   const activeExportedCategories = payload.categories.filter((c) => !c.deletedAt);
@@ -696,19 +706,17 @@ export async function buildRushFileArchive(params: {
     exportedAt,
     scope: deckIds ? 'SELECTED_DECKS' : 'FULL',
     includeProgress,
-    deckCount: payload.decks.length,
-    cardCount: payload.cards.length,
+    deckCount: activeExportedDecks.length,
+    cardCount: activeExportedCards.length,
     cardTypeBreakdown,
     categoryCount: activeExportedCategories.length,
-    categorizedDeckCount: payload.decks.filter(
-      (d) =>
-        !d.deletedAt &&
-        Boolean(d.categoryId || d.programCategoryId || d.courseCategoryId || d.topicCategoryId),
+    categorizedDeckCount: activeExportedDecks.filter(
+      (d) => Boolean(d.categoryId || d.programCategoryId || d.courseCategoryId || d.topicCategoryId),
     ).length,
     programCount: activeExportedCategories.filter((c) => normalizeCategoryLevel(c.level) === 'PROGRAM').length,
     courseCount: activeExportedCategories.filter((c) => normalizeCategoryLevel(c.level) === 'COURSE').length,
     topicCount: activeExportedCategories.filter((c) => normalizeCategoryLevel(c.level) === 'TOPIC').length,
-    noteCount: payload.deckNotes.length,
+    noteCount: activeExportedNotes.length,
     attachmentCount: attachmentManifests.length,
     reviewHistoryCount: payload.reviewHistory.length,
     historyCount: payload.reviewHistory.length,
@@ -1812,12 +1820,50 @@ export async function applyImportPayloadToCollection(params: {
       categoryIdMap.set(cat.id, nextCat.id);
       summary.categoriesAdded++;
     }
+
+    // Propagate category tombstones & preserve trashed categories on MERGE
+    if (strategy === 'MERGE') {
+      for (const cat of payload.categories) {
+        if (!cat.deletedAt) continue;
+        const existingById = byId.get(cat.id);
+        if (existingById) {
+          categoryIdMap.set(cat.id, existingById.id);
+          const localTs = Math.max(existingById.updatedAt ?? 0, existingById.deletedAt ?? 0);
+          const incTs = Math.max(cat.updatedAt ?? 0, cat.deletedAt ?? 0);
+          if (incTs > localTs) {
+            const idx = categoryIndexById.get(existingById.id) ?? -1;
+            if (idx >= 0) {
+              const tombstoned: CategoryEntity = {
+                ...existingById,
+                deletedAt: cat.deletedAt,
+                updatedAt: Math.max(existingById.updatedAt, cat.updatedAt, cat.deletedAt),
+              };
+              categories[idx] = tombstoned;
+              byId.set(tombstoned.id, tombstoned);
+            }
+          }
+        } else {
+          const trashedCat: CategoryEntity = {
+            ...cat,
+            level: normalizeCategoryLevel(cat.level),
+            isPinned: Boolean(cat.isPinned),
+            deletedAt: cat.deletedAt,
+          };
+          categoryIndexById.set(trashedCat.id, categories.length);
+          categories.push(trashedCat);
+          byId.set(trashedCat.id, trashedCat);
+          categoryIdMap.set(cat.id, trashedCat.id);
+        }
+      }
+    }
   }
 
-  // Topologically order incoming decks so parent decks precede subdecks (cycle-safe)
-  const activeIncomingDecks = payload.decks.filter((d) => !d.deletedAt);
+  // Topologically order incoming decks so parent decks precede subdecks (cycle-safe).
+  // On MERGE, include soft-deleted decks so Trash items and deletion tombstones sync across devices.
+  const incomingDecksToProcess =
+    strategy === 'MERGE' ? payload.decks : payload.decks.filter((d) => !d.deletedAt);
   const orderedIncomingDecks: DeckEntity[] = [];
-  const remainingDecks = new Map(activeIncomingDecks.map((d) => [d.id, d]));
+  const remainingDecks = new Map(incomingDecksToProcess.map((d) => [d.id, d]));
   while (remainingDecks.size > 0) {
     const ready: DeckEntity[] = [];
     for (const d of remainingDecks.values()) {
@@ -1841,6 +1887,7 @@ export async function applyImportPayloadToCollection(params: {
 
   // Merge decks
   const deckIdMap = new Map<string, string>();
+  const allDecksById = new Map(decks.map((d) => [d.id, d]));
   const activeDecksById = new Map(decks.filter((d) => !d.deletedAt).map((d) => [d.id, d]));
   const makeDeckTitleKey = (parentId: string | null | undefined, title: string) =>
     `${parentId ?? ''}::${title.trim().toLowerCase()}`;
@@ -1864,7 +1911,7 @@ export async function applyImportPayloadToCollection(params: {
     const incomingDeck = orderedIncomingDecks[dIdx];
     const resolvedParentId = incomingDeck.parentDeckId
       ? deckIdMap.get(incomingDeck.parentDeckId) ??
-        (activeDecksById.has(incomingDeck.parentDeckId) ? incomingDeck.parentDeckId : null)
+        (allDecksById.has(incomingDeck.parentDeckId) ? incomingDeck.parentDeckId : null)
       : null;
 
     const rawMappedCatId =
@@ -1908,11 +1955,13 @@ export async function applyImportPayloadToCollection(params: {
       rawMappedCatId ?? mappedTopicId ?? mappedCourseId ?? mappedProgramId ?? null;
 
     const dup =
-      activeDecksById.get(incomingDeck.id) ??
-      activeDecksByParentAndTitle.get(makeDeckTitleKey(resolvedParentId, incomingDeck.title));
+      allDecksById.get(incomingDeck.id) ??
+      (!incomingDeck.deletedAt
+        ? activeDecksByParentAndTitle.get(makeDeckTitleKey(resolvedParentId, incomingDeck.title))
+        : undefined);
 
     if (dup && strategy === 'SKIP') {
-      if (includeCategorization) {
+      if (includeCategorization && !dup.deletedAt) {
         const nextCatId = dup.categoryId ?? mappedCatId;
         const nextProgId = dup.programCategoryId ?? mappedProgramId;
         const nextCourseId = dup.courseCategoryId ?? mappedCourseId;
@@ -1936,6 +1985,7 @@ export async function applyImportPayloadToCollection(params: {
               isPinned: nextPinned,
             };
             decks[idx] = updatedDup;
+            allDecksById.set(updatedDup.id, updatedDup);
             activeDecksById.set(updatedDup.id, updatedDup);
           }
         }
@@ -1949,6 +1999,17 @@ export async function applyImportPayloadToCollection(params: {
       deckIdMap.set(incomingDeck.id, dup.id);
       const idx = deckIndexById.get(dup.id) ?? -1;
       if (idx >= 0) {
+        const localLifeTs = Math.max(dup.updatedAt ?? 0, dup.deletedAt ?? 0);
+        const incLifeTs = Math.max(incomingDeck.updatedAt ?? 0, incomingDeck.deletedAt ?? 0);
+        const nextDeletedAt =
+          incLifeTs > localLifeTs
+            ? (incomingDeck.deletedAt ?? null)
+            : incLifeTs < localLifeTs
+              ? (dup.deletedAt ?? null)
+              : (incomingDeck.deletedAt ?? dup.deletedAt ?? null);
+        const nextIsArchived =
+          incLifeTs > localLifeTs ? Boolean(incomingDeck.isArchived) : Boolean(dup.isArchived);
+
         const mergedDeck: DeckEntity = {
           ...dup,
           description: incomingDeck.description || dup.description,
@@ -1960,14 +2021,21 @@ export async function applyImportPayloadToCollection(params: {
           isMainDeck: dup.isMainDeck || incomingDeck.isMainDeck,
           isPinned: Boolean(dup.isPinned || incomingDeck.isPinned),
           isFavorite: Boolean(dup.isFavorite || incomingDeck.isFavorite),
+          isArchived: nextIsArchived,
           lastStudiedAt:
             dup.lastStudiedAt != null && incomingDeck.lastStudiedAt != null
               ? Math.max(dup.lastStudiedAt, incomingDeck.lastStudiedAt)
               : dup.lastStudiedAt ?? incomingDeck.lastStudiedAt ?? null,
-          updatedAt: Math.max(dup.updatedAt, incomingDeck.updatedAt),
+          updatedAt: Math.max(dup.updatedAt, incomingDeck.updatedAt, nextDeletedAt ?? 0),
+          deletedAt: nextDeletedAt,
         };
         decks[idx] = mergedDeck;
-        activeDecksById.set(mergedDeck.id, mergedDeck);
+        allDecksById.set(mergedDeck.id, mergedDeck);
+        if (mergedDeck.deletedAt) {
+          activeDecksById.delete(mergedDeck.id);
+        } else {
+          activeDecksById.set(mergedDeck.id, mergedDeck);
+        }
       }
       summary.decksMerged++;
       continue;
@@ -1987,24 +2055,29 @@ export async function applyImportPayloadToCollection(params: {
       topicCategoryId: mappedTopicId,
       isPinned: Boolean(incomingDeck.isPinned),
       isFavorite: Boolean(incomingDeck.isFavorite),
-      deletedAt: null,
+      deletedAt: strategy === 'MERGE' ? (incomingDeck.deletedAt ?? null) : null,
     };
     deckIndexById.set(nextDeck.id, decks.length);
     decks.push(nextDeck);
-    activeDecksById.set(nextDeck.id, nextDeck);
-    activeDecksByParentAndTitle.set(makeDeckTitleKey(nextDeck.parentDeckId, nextDeck.title), nextDeck);
+    allDecksById.set(nextDeck.id, nextDeck);
+    if (!nextDeck.deletedAt) {
+      activeDecksById.set(nextDeck.id, nextDeck);
+      activeDecksByParentAndTitle.set(makeDeckTitleKey(nextDeck.parentDeckId, nextDeck.title), nextDeck);
+    }
     deckIdMap.set(incomingDeck.id, newDeckId);
     summary.decksAdded++;
   }
 
-  // Merge cards using O(1) index maps so 100k+ card imports stay linear
+  // Merge cards using O(1) index maps so 100k+ card imports stay linear.
+  // Index ALL existing cards by ID (including soft-deleted ones) so MERGE propagates tombstones/restores.
   const cardIdMap = new Map<string, string>();
   const existingCardIndexByKey = new Map<string, number>();
   const cardIndexById = new Map<string, number>();
+  const contentWinningCardIds = new Set<string>();
   for (let i = 0; i < cards.length; i++) {
     const c = cards[i];
-    if (c.deletedAt) continue;
     cardIndexById.set(c.id, i);
+    if (c.deletedAt) continue;
     const key = `${c.deckId}::${c.front.trim().toLowerCase()}::${c.back.trim().toLowerCase()}`;
     if (!existingCardIndexByKey.has(key)) {
       existingCardIndexByKey.set(key, i);
@@ -2040,7 +2113,7 @@ export async function applyImportPayloadToCollection(params: {
 
     const dupKey = `${targetDeckId}::${incomingCard.front.trim().toLowerCase()}::${incomingCard.back.trim().toLowerCase()}`;
     const existingIdx = cardIndexById.get(incomingCard.id);
-    const existingKeyIdx = existingCardIndexByKey.get(dupKey);
+    const existingKeyIdx = !incomingCard.deletedAt ? existingCardIndexByKey.get(dupKey) : undefined;
     const matchedIdx = existingIdx !== undefined ? existingIdx : existingKeyIdx;
     const isDup = matchedIdx !== undefined;
 
@@ -2049,7 +2122,7 @@ export async function applyImportPayloadToCollection(params: {
       // Map incoming card ID to the retained local card ID (fixes broken FK remapping on content-matched duplicates)
       cardIdMap.set(incomingCard.id, prevCard.id);
       if (strategy === 'MERGE') {
-        // Non-destructive deterministic merge: compare content, FSRS (including Undo/Revert), and Cram independently (M-05, S-01)
+        // Non-destructive deterministic merge: compare content, FSRS (including Undo/Revert), Cram, and MCQ studentEvidence independently (M-05, S-01)
         const prevFsrsTs =
           prevCard.fsrsStateUpdatedAt && prevCard.fsrsStateUpdatedAt > 0
             ? prevCard.fsrsStateUpdatedAt
@@ -2087,6 +2160,28 @@ export async function applyImportPayloadToCollection(params: {
             ? incomingCard.contentUpdatedAt
             : (incomingCard.updatedAt ?? 0);
         const useIncomingContent = incContentTs > prevContentTs;
+        if (useIncomingContent) {
+          contentWinningCardIds.add(prevCard.id);
+        }
+
+        const mergedTypeMetadataJson = useIncomingContent
+          ? mergeMcqStudentEvidencePreservingContent(
+              incomingCard.typeMetadataJson,
+              prevCard.typeMetadataJson,
+            )
+          : mergeMcqStudentEvidencePreservingContent(
+              prevCard.typeMetadataJson,
+              incomingCard.typeMetadataJson,
+            );
+
+        const prevLifeTs = Math.max(prevCard.updatedAt ?? 0, prevCard.deletedAt ?? 0);
+        const incLifeTs = Math.max(incomingCard.updatedAt ?? 0, incomingCard.deletedAt ?? 0);
+        const nextDeletedAt =
+          incLifeTs > prevLifeTs
+            ? (incomingCard.deletedAt ?? null)
+            : incLifeTs < prevLifeTs
+              ? (prevCard.deletedAt ?? null)
+              : (incomingCard.deletedAt ?? prevCard.deletedAt ?? null);
 
         const nextLastReviewedAt = useIncomingFsrs ? incomingCard.lastReviewedAt : prevCard.lastReviewedAt;
         const nextLastCramStudiedAt = useIncomingCram ? incomingCard.lastCramStudiedAt : prevCard.lastCramStudiedAt;
@@ -2101,11 +2196,9 @@ export async function applyImportPayloadToCollection(params: {
                 back: incomingCard.back,
                 notes: incomingCard.notes,
                 cardType: incomingCard.cardType,
-                typeMetadataJson: incomingCard.typeMetadataJson ?? prevCard.typeMetadataJson,
               }
-            : {
-                typeMetadataJson: prevCard.typeMetadataJson ?? incomingCard.typeMetadataJson,
-              }),
+            : {}),
+          typeMetadataJson: mergedTypeMetadataJson,
           ...(useIncomingFsrs
             ? {
                 status: incomingCard.status,
@@ -2144,11 +2237,16 @@ export async function applyImportPayloadToCollection(params: {
             nextFsrsStateUpdatedAt,
             nextLastReviewedAt ?? 0,
             nextLastCramStudiedAt ?? 0,
+            nextDeletedAt ?? 0,
           ),
-          deletedAt: null,
+          deletedAt: nextDeletedAt,
         };
       }
       summary.cardsSkipped++;
+      continue;
+    }
+
+    if (incomingCard.deletedAt != null && strategy !== 'MERGE') {
       continue;
     }
 
@@ -2161,16 +2259,29 @@ export async function applyImportPayloadToCollection(params: {
         includeCategorization && incomingCard.categoryId
           ? categoryIdMap.get(incomingCard.categoryId) ?? null
           : null,
-      deletedAt: null,
+      deletedAt: strategy === 'MERGE' ? (incomingCard.deletedAt ?? null) : null,
     };
     const nextIdx = cards.length;
     cardIndexById.set(newCardId, nextIdx);
     cards.push(nextCard);
-    if (!existingCardIndexByKey.has(dupKey)) {
+    if (!nextCard.deletedAt && !existingCardIndexByKey.has(dupKey)) {
       existingCardIndexByKey.set(dupKey, nextIdx);
     }
     cardIdMap.set(incomingCard.id, newCardId);
     summary.cardsAdded++;
+  }
+
+  // Reconcile card images: when an incoming card won contentUpdatedAt during MERGE,
+  // remove stale local images for that card first so image deletions (including removing
+  // the last image) propagate cleanly across devices.
+  if (strategy === 'MERGE' && contentWinningCardIds.size > 0) {
+    let writeIdx = 0;
+    for (let i = 0; i < cardImages.length; i++) {
+      if (!contentWinningCardIds.has(cardImages[i].cardId)) {
+        cardImages[writeIdx++] = cardImages[i];
+      }
+    }
+    cardImages.length = writeIdx;
   }
 
   // Merge card images idempotently by ID and composite key (cardId, side, fileName) so repeated MERGEs never duplicate rows (M-04)
@@ -2191,16 +2302,18 @@ export async function applyImportPayloadToCollection(params: {
     existingImgCompositeKeys.add(compositeKey);
   }
 
-  // Merge deck notes with canonical SHA-256 contentHash deduplication
+  // Merge deck notes with canonical SHA-256 contentHash deduplication and MERGE tombstone propagation
   const existingNoteHashesByDeck = new Map<string, Set<string>>();
-  for (const n of deckNotes) {
+  const noteIndexById = new Map<string, number>();
+  for (let i = 0; i < deckNotes.length; i++) {
+    const n = deckNotes[i];
+    noteIndexById.set(n.id, i);
     if (n.deletedAt) continue;
     if (!existingNoteHashesByDeck.has(n.deckId)) {
       existingNoteHashesByDeck.set(n.deckId, new Set());
     }
     if (n.contentHash) existingNoteHashesByDeck.get(n.deckId)!.add(n.contentHash);
   }
-  const existingNoteIds = new Set(deckNotes.map((n) => n.id));
 
   for (const incomingNote of payload.deckNotes) {
     const targetDeckId = deckIdMap.get(incomingNote.deckId);
@@ -2208,21 +2321,53 @@ export async function applyImportPayloadToCollection(params: {
     const doc = decodeNoteDocument(incomingNote.contentJson);
     const hash = incomingNote.contentHash || (await computeNoteContentHash(incomingNote.title, doc));
     const deckHashes = existingNoteHashesByDeck.get(targetDeckId) ?? new Set<string>();
-    if ((deckHashes.has(hash) || existingNoteIds.has(incomingNote.id)) && strategy !== 'KEEP_BOTH') {
+    const existingNoteIdx = noteIndexById.get(incomingNote.id);
+
+    if (existingNoteIdx !== undefined && strategy !== 'KEEP_BOTH') {
+      if (strategy === 'MERGE') {
+        const existingNote = deckNotes[existingNoteIdx];
+        const localTs = Math.max(existingNote.updatedAt ?? 0, existingNote.deletedAt ?? 0);
+        const incTs = Math.max(incomingNote.updatedAt ?? 0, incomingNote.deletedAt ?? 0);
+        if (incTs > localTs || (incTs === localTs && incomingNote.deletedAt != null && existingNote.deletedAt == null)) {
+          deckNotes[existingNoteIdx] = {
+            ...existingNote,
+            ...incomingNote,
+            id: existingNote.id,
+            deckId: targetDeckId,
+            contentHash: hash,
+            updatedAt: Math.max(existingNote.updatedAt, incomingNote.updatedAt, incomingNote.deletedAt ?? 0),
+            deletedAt: incomingNote.deletedAt ?? null,
+          };
+          if (!incomingNote.deletedAt) {
+            deckHashes.add(hash);
+            existingNoteHashesByDeck.set(targetDeckId, deckHashes);
+          }
+        }
+      }
       summary.notesSkipped++;
       continue;
     }
-    const newNoteId = existingNoteIds.has(incomingNote.id) ? createUuid() : incomingNote.id;
+
+    if (!incomingNote.deletedAt && deckHashes.has(hash) && strategy !== 'KEEP_BOTH') {
+      summary.notesSkipped++;
+      continue;
+    }
+    if (incomingNote.deletedAt != null && strategy !== 'MERGE') {
+      continue;
+    }
+    const newNoteId = existingNoteIdx !== undefined ? createUuid() : incomingNote.id;
+    noteIndexById.set(newNoteId, deckNotes.length);
     deckNotes.push({
       ...incomingNote,
       id: newNoteId,
       deckId: targetDeckId,
       contentHash: hash,
-      deletedAt: null,
+      deletedAt: strategy === 'MERGE' ? (incomingNote.deletedAt ?? null) : null,
     });
-    existingNoteIds.add(newNoteId);
-    deckHashes.add(hash);
-    existingNoteHashesByDeck.set(targetDeckId, deckHashes);
+    if (!incomingNote.deletedAt) {
+      deckHashes.add(hash);
+      existingNoteHashesByDeck.set(targetDeckId, deckHashes);
+    }
     summary.notesAdded++;
   }
 
@@ -2333,9 +2478,16 @@ export async function applyImportPayloadToCollection(params: {
 
   const cramQuestionStates: CramQuestionStateEntity[] = [...(existing.cramQuestionStates ?? [])];
   const cramStateIdxById = new Map<string, number>();
-  for (let i = 0; i < cramQuestionStates.length; i++) cramStateIdxById.set(cramQuestionStates[i].id, i);
+  const cramStateIdxByCompositeKey = new Map<string, number>();
+  for (let i = 0; i < cramQuestionStates.length; i++) {
+    const qs = cramQuestionStates[i];
+    cramStateIdxById.set(qs.id, i);
+    cramStateIdxByCompositeKey.set(`${qs.sessionId}::${qs.cardId}`, i);
+  }
   for (const incomingState of payload.cramQuestionStates ?? []) {
-    const targetSessionId = cramSessionIdMap.get(incomingState.sessionId) ?? (cramSessionIdxById.has(incomingState.sessionId) ? incomingState.sessionId : null);
+    const targetSessionId =
+      cramSessionIdMap.get(incomingState.sessionId) ??
+      (cramSessionIdxById.has(incomingState.sessionId) ? incomingState.sessionId : null);
     const targetCardId = cardIdMap.get(incomingState.cardId);
     if (!targetSessionId || !targetCardId) continue;
     const legacyRecord = incomingState as CramQuestionStateEntity & { deckId?: unknown };
@@ -2352,11 +2504,16 @@ export async function applyImportPayloadToCollection(params: {
       cardId: targetCardId,
       sourceDeckId: mappedSourceDeckId ?? undefined,
     };
-    const existingIdx = cramStateIdxById.get(incomingState.id);
+    const compositeKey = `${targetSessionId}::${targetCardId}`;
+    const existingByIdIdx = cramStateIdxById.get(incomingState.id);
+    const existingByCompositeIdx = cramStateIdxByCompositeKey.get(compositeKey);
+    const existingIdx = existingByIdIdx !== undefined ? existingByIdIdx : existingByCompositeIdx;
     if (existingIdx !== undefined) {
-      if (strategy === 'KEEP_BOTH') {
+      if (strategy === 'KEEP_BOTH' && existingByCompositeIdx === undefined) {
         const nextStateId = createUuid();
-        cramStateIdxById.set(nextStateId, cramQuestionStates.length);
+        const nextPos = cramQuestionStates.length;
+        cramStateIdxById.set(nextStateId, nextPos);
+        cramStateIdxByCompositeKey.set(compositeKey, nextPos);
         cramQuestionStates.push({ ...normalizedState, id: nextStateId });
         continue;
       }
@@ -2371,7 +2528,9 @@ export async function applyImportPayloadToCollection(params: {
       }
       continue;
     }
-    cramStateIdxById.set(incomingState.id, cramQuestionStates.length);
+    const nextPos = cramQuestionStates.length;
+    cramStateIdxById.set(incomingState.id, nextPos);
+    cramStateIdxByCompositeKey.set(compositeKey, nextPos);
     cramQuestionStates.push(normalizedState);
   }
 
@@ -2483,35 +2642,68 @@ export async function applyImportPayloadToCollection(params: {
     }
   }
 
-  // Merge FSRS parameter sets non-destructively (never overwrite historical sets, single active set)
+  // Merge FSRS parameter sets non-destructively (preserve historical sets, single active set,
+  // and activate incoming active custom/newer parameter sets so optimized FSRS-6 weights sync across devices).
   const mergedCandidates: FsrsParameterSetEntity[] =
     Array.isArray(existing.fsrsParameterSets) && existing.fsrsParameterSets.length > 0
       ? existing.fsrsParameterSets.map((p) => ({ ...p, parameters: [...p.parameters] }))
       : [];
-  const existingParamSetIds = new Set(mergedCandidates.map((p) => p.parameterSetId));
-  let hasActiveParamSet = mergedCandidates.some((p) => p.isActive);
+  const existingParamSetIdxById = new Map<string, number>();
+  for (let i = 0; i < mergedCandidates.length; i++) {
+    existingParamSetIdxById.set(mergedCandidates[i].parameterSetId, i);
+  }
   if (Array.isArray(payload.fsrsParameterSets)) {
+    const localActive = mergedCandidates.find((p) => p.isActive) ?? null;
     const incomingActiveWinner = payload.fsrsParameterSets
-      .filter((s) => s?.parameterSetId && !existingParamSetIds.has(s.parameterSetId) && Boolean(s.isActive))
+      .filter((s) => s?.parameterSetId && Boolean(s.isActive))
       .reduce<FsrsParameterSetEntity | null>((best, cur) => {
         if (!best) return cur;
         const bestTime = best.activatedAt ?? best.createdAt ?? 0;
         const curTime = cur.activatedAt ?? cur.createdAt ?? 0;
         return curTime > bestTime ? cur : best;
       }, null);
+
     for (const incomingSet of payload.fsrsParameterSets) {
-      if (!incomingSet?.parameterSetId || existingParamSetIds.has(incomingSet.parameterSetId)) {
+      if (!incomingSet?.parameterSetId || existingParamSetIdxById.has(incomingSet.parameterSetId)) {
         continue;
       }
-      const nextIsActive =
-        !hasActiveParamSet && incomingActiveWinner?.parameterSetId === incomingSet.parameterSetId;
+      existingParamSetIdxById.set(incomingSet.parameterSetId, mergedCandidates.length);
       mergedCandidates.push({
         ...incomingSet,
         parameters: Array.isArray(incomingSet.parameters) ? [...incomingSet.parameters] : [],
-        isActive: nextIsActive,
+        isActive: false,
       });
-      existingParamSetIds.add(incomingSet.parameterSetId);
-      if (nextIsActive) hasActiveParamSet = true;
+    }
+
+    if (incomingActiveWinner) {
+      const localActiveTs = localActive ? (localActive.activatedAt ?? localActive.createdAt ?? 0) : -1;
+      const incomingActiveTs =
+        incomingActiveWinner.activatedAt ?? incomingActiveWinner.createdAt ?? 0;
+      const shouldActivateIncoming =
+        !localActive ||
+        (strategy === 'MERGE' &&
+          ((localActive.parameterSetId === DEFAULT_PARAMETER_SET_ID &&
+            incomingActiveWinner.parameterSetId !== DEFAULT_PARAMETER_SET_ID) ||
+            incomingActiveTs > localActiveTs));
+
+      if (shouldActivateIncoming) {
+        for (let i = 0; i < mergedCandidates.length; i++) {
+          const isWinner =
+            mergedCandidates[i].parameterSetId === incomingActiveWinner.parameterSetId;
+          mergedCandidates[i] = {
+            ...mergedCandidates[i],
+            isActive: isWinner,
+            ...(isWinner
+              ? {
+                  activatedAt: Math.max(
+                    mergedCandidates[i].activatedAt ?? 0,
+                    incomingActiveTs,
+                  ),
+                }
+              : {}),
+          };
+        }
+      }
     }
   }
   const fsrsParameterSets = normalizeFsrsParameterSets(mergedCandidates);

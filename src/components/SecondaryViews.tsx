@@ -252,8 +252,22 @@ export function HomeView({
     () => activeDecks.filter((d) => !d.parentDeckId),
     [activeDecks],
   );
-  const activeCards = useMemo(() => collection.cards.filter((c) => !c.deletedAt), [collection.cards]);
-  const activeNotes = useMemo(() => collection.deckNotes.filter((n) => !n.deletedAt), [collection.deckNotes]);
+  const activeDeckIds = useMemo(() => new Set(activeDecks.map((d) => d.id)), [activeDecks]);
+  const activeCards = useMemo(
+    () => collection.cards.filter((c) => !c.deletedAt && activeDeckIds.has(c.deckId)),
+    [collection.cards, activeDeckIds],
+  );
+  const activeNotes = useMemo(
+    () => collection.deckNotes.filter((n) => !n.deletedAt && activeDeckIds.has(n.deckId)),
+    [collection.deckNotes, activeDeckIds],
+  );
+  const heatmapHistory = useMemo(
+    () =>
+      collection.reviewHistory.filter(
+        (h) => !h.deletedAt && (!h.reviewType || h.reviewType === 'SCHEDULED') && activeDeckIds.has(h.deckId),
+      ),
+    [collection.reviewHistory, activeDeckIds],
+  );
 
   const statsMap = useMemo(
     () => computeHierarchicalDeckStats(activeDecks, activeCards, collection.categories),
@@ -296,7 +310,7 @@ export function HomeView({
     <div className="px-4 py-4 sm:px-6 sm:py-5 max-w-5xl mx-auto space-y-4 pb-24">
       {/* 1. Study Activity Heatmap (tap title to open Stats, matching Android HomeScreen) */}
       <StudyHeatmap
-        reviewHistory={collection.reviewHistory}
+        reviewHistory={heatmapHistory}
         totalCardsInCollection={activeCards.length}
         onTitleClick={() => onNavigate('statistics')}
       />

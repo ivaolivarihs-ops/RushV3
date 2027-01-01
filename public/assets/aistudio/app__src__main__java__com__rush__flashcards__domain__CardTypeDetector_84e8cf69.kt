@@ -329,6 +329,60 @@ object CardTypeDetector {
         }.getOrDefault(rawJson)
     }
 
+    /**
+     * Merges `mcq.studentEvidence` independently of card content edits: preserves all text/choices/key
+     * fields from [contentWinnerJson], while adopting `studentEvidence` from [otherJson] when it has
+     * a newer `lastJudgedAt` (or when the content winner has no studentEvidence).
+     */
+    fun mergeStudentEvidencePreservingContent(
+        contentWinnerJson: String?,
+        otherJson: String?
+    ): String? {
+        if (contentWinnerJson.isNullOrBlank()) return otherJson
+        if (otherJson.isNullOrBlank()) return contentWinnerJson
+        return runCatching {
+            val winnerMcq = parseMcqMetadata(contentWinnerJson) ?: return@runCatching contentWinnerJson
+            val otherMcq = parseMcqMetadata(otherJson) ?: return@runCatching contentWinnerJson
+            val otherEv = otherMcq.studentEvidence ?: return@runCatching contentWinnerJson
+            val winnerEv = winnerMcq.studentEvidence
+            val otherTs = otherEv.lastJudgedAt ?: 0L
+            val winnerTs = winnerEv?.lastJudgedAt ?: 0L
+            val otherTotal = otherEv.totalRightJudgments + otherEv.totalWrongJudgments
+            val winnerTotal = (winnerEv?.totalRightJudgments ?: 0) + (winnerEv?.totalWrongJudgments ?: 0)
+            val adoptOther = winnerEv == null ||
+                otherTs > winnerTs ||
+                (otherTs == winnerTs && otherTotal > winnerTotal)
+            if (!adoptOther) return@runCatching contentWinnerJson
+
+            val isMulti = McqAdaptiveEngine.resolveEffectiveMultiSelect(winnerMcq.question, winnerMcq)
+            val reconciled = McqAdaptiveEngine.reconcileChoicesAndEvidence(
+                oldChoices = otherMcq.choices,
+                newChoicesInput = winnerMcq.choices,
+                oldEvidence = otherEv,
+                isMultiSelect = isMulti
+            )
+            val mergedEvidence = reconciled.studentEvidence ?: return@runCatching contentWinnerJson
+            val refLabels = winnerMcq.manuallyVerifiedLabels.ifEmpty { winnerMcq.importedCorrectLabels }
+            val finalEvidence = mergedEvidence.copy(
+                derivedStatus = McqAdaptiveEngine.deriveEvidenceStatus(
+                    mergedEvidence,
+                    isMulti,
+                    refLabels,
+                    reconciled.choices
+                )
+            )
+            val mergedMcq = winnerMcq.copy(
+                choices = reconciled.choices,
+                studentEvidence = finalEvidence
+            )
+            val withStatus = mergedMcq.copy(
+                answerStatus = McqAdaptiveEngine.resolveAnswerProvenance(mergedMcq, isMulti)
+            )
+            val isManual = isManualOverride(contentWinnerJson)
+            encodeMcqMetadata(withStatus, isManual)
+        }.getOrDefault(contentWinnerJson)
+    }
+
     fun parseMcqMetadata(rawJson: String?): McqMetadata? {
         if (rawJson.isNullOrBlank()) return null
         return runCatching {
@@ -962,7 +1016,7 @@ object McqAdaptiveEngine {
     fun buildComboKey(choiceIds: Collection<String>): String =
         choiceIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted().joinToString("|")
 
-    private fun deriveEvidenceStatus(
+    internal fun deriveEvidenceStatus(
         evidence: McqStudentEvidence,
         isMultiSelect: Boolean,
         referenceLabels: List<String>,

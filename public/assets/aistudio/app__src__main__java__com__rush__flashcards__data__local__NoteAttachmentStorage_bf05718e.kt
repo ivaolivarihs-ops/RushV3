@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.OpenableColumns
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import kotlin.math.max
@@ -32,11 +33,19 @@ class NoteAttachmentStorage(private val context: Context) {
     }
 
     fun getFile(fileName: String): File {
-        val safeName = File(fileName.trim()).name
+        val safeName = File(fileName.trim().replace('\\', '/')).name
         if (safeName.isBlank() || safeName == "." || safeName == "..") {
             return File(attachmentDir, "__invalid_note_attachment__")
         }
-        return File(attachmentDir, safeName)
+        val candidate = File(attachmentDir, safeName)
+        val baseCanonical = attachmentDir.canonicalPath
+        val candidateCanonical = candidate.canonicalPath
+        if (candidateCanonical != baseCanonical &&
+            !candidateCanonical.startsWith(baseCanonical + File.separator)
+        ) {
+            return File(attachmentDir, "__invalid_note_attachment__")
+        }
+        return candidate
     }
 
     fun saveImageFromUri(uri: Uri, displayNameHint: String? = null): StoredNoteAttachment {
@@ -50,38 +59,64 @@ class NoteAttachmentStorage(private val context: Context) {
         val displayName = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "document"
         val extension = displayName.substringAfterLast('.', "").lowercase()
         require(extension in SUPPORTED_DOCUMENT_EXTENSIONS) { "Choose a PDF, DOC, or DOCX file." }
-        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(16 * 1024)
-            var total = 0L
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                total += count
-                require(total <= MAX_DOCUMENT_BYTES) { "Documents must be 100 MB or smaller." }
-                output.write(buffer, 0, count)
+        val tempFile = File(attachmentDir, ".tmp_doc_${System.nanoTime()}.$extension")
+        val header = ByteArray(8)
+        var headerLen = 0
+        var total = 0L
+        val digest = MessageDigest.getInstance("SHA-256")
+        try {
+            val inputStream = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalArgumentException("Unable to read selected document")
+            inputStream.use { input ->
+                FileOutputStream(tempFile).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (count == 0) continue
+                        total += count
+                        require(total <= MAX_DOCUMENT_BYTES) { "Documents must be 100 MB or smaller." }
+                        if (headerLen < header.size) {
+                            val toCopy = minOf(header.size - headerLen, count)
+                            System.arraycopy(buffer, 0, header, headerLen, toCopy)
+                            headerLen += toCopy
+                        }
+                        digest.update(buffer, 0, count)
+                        out.write(buffer, 0, count)
+                    }
+                }
             }
-            output.toByteArray()
-        } ?: throw IllegalArgumentException("Unable to read selected document")
-        require(bytes.isNotEmpty()) { "The selected document is empty." }
-        val valid = when (extension) {
-            "pdf" -> bytes.size >= 5 && String(bytes, 0, 5, Charsets.US_ASCII) == "%PDF-"
-            "doc" -> bytes.size >= 8 && bytes.take(8).map { it.toInt() and 0xff } ==
-                listOf(0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1)
-            "docx" -> bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
-            else -> false
+            require(total > 0L) { "The selected document is empty." }
+            val valid = when (extension) {
+                "pdf" -> headerLen >= 5 && String(header, 0, 5, Charsets.US_ASCII) == "%PDF-"
+                "doc" -> headerLen >= 8 && header.take(8).map { it.toInt() and 0xff } ==
+                    listOf(0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1)
+                "docx" -> headerLen >= 4 && header[0] == 'P'.code.toByte() && header[1] == 'K'.code.toByte()
+                else -> false
+            }
+            require(valid) { "The selected file is not a valid $extension document." }
+            val mime = when (extension) {
+                "pdf" -> "application/pdf"
+                "doc" -> "application/msword"
+                else -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            }
+            val sha = digest.digest().joinToString("") { "%02x".format(it) }
+            val fileName = "doc_${sha.take(32)}.$extension"
+            val destFile = getFile(fileName)
+            if (destFile.exists() && destFile.length() == total) {
+                tempFile.delete()
+            } else {
+                if (destFile.exists()) destFile.delete()
+                if (!tempFile.renameTo(destFile)) {
+                    copyFileStreaming(tempFile, destFile)
+                    tempFile.delete()
+                }
+            }
+            return StoredNoteAttachment(fileName, displayName, mime, total, sha)
+        } catch (t: Throwable) {
+            runCatching { tempFile.delete() }
+            throw t
         }
-        require(valid) { "The selected file is not a valid $extension document." }
-        val mime = when (extension) {
-            "pdf" -> "application/pdf"
-            "doc" -> "application/msword"
-            else -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        }
-        val sha = sha256Hex(bytes)
-        val fileName = "doc_${sha.take(32)}.$extension"
-        val file = getFile(fileName)
-        if (!file.exists() || file.length() != bytes.size.toLong()) file.writeBytes(bytes)
-        return StoredNoteAttachment(fileName, displayName, mime, bytes.size.toLong(), sha)
     }
 
     fun saveBitmap(bitmap: Bitmap, displayNameHint: String = "pasted_image.webp"): StoredNoteAttachment {
@@ -146,7 +181,7 @@ class NoteAttachmentStorage(private val context: Context) {
             )
             for (candidate in fastCandidates) {
                 if (candidate.exists() && candidate.length() > 0L) {
-                    val actual = runCatching { sha256Hex(candidate.readBytes()) }.getOrNull()
+                    val actual = runCatching { sha256Hex(candidate) }.getOrNull()
                     if (actual.equals(normalizedSha, ignoreCase = true)) {
                         return candidate
                     }
@@ -157,7 +192,7 @@ class NoteAttachmentStorage(private val context: Context) {
             file.isFile && file.length() > 0L && file.name.contains(shortHash, ignoreCase = true)
         }
         if (matchingByName != null) {
-            val actual = runCatching { sha256Hex(matchingByName.readBytes()) }.getOrNull()
+            val actual = runCatching { sha256Hex(matchingByName) }.getOrNull()
             if (actual.equals(normalizedSha, ignoreCase = true)) {
                 return matchingByName
             }
@@ -202,7 +237,7 @@ class NoteAttachmentStorage(private val context: Context) {
             }
             val candidateFile = getFile(candidateName)
             if (candidateFile.exists() && candidateFile.length() > 0L) {
-                val existingHash = runCatching { sha256Hex(candidateFile.readBytes()) }.getOrNull()
+                val existingHash = runCatching { sha256Hex(candidateFile) }.getOrNull()
                 if (existingHash.equals(actualSha, ignoreCase = true)) {
                     candidateName
                 } else {
@@ -227,6 +262,75 @@ class NoteAttachmentStorage(private val context: Context) {
             displayName = displayName.ifBlank { resolvedName },
             mimeType = resolvedMime,
             sizeBytes = bytes.size.toLong(),
+            sha256 = actualSha,
+            imageWidth = w,
+            imageHeight = h
+        )
+    }
+
+    /**
+     * Streaming counterpart to [saveValidatedAttachmentBytes] that validates SHA-256 and persists
+     * large attachments (up to [MAX_DOCUMENT_BYTES]) without buffering the entire file in RAM.
+     */
+    fun saveValidatedAttachmentFile(
+        sourceFile: File,
+        preferredFileName: String,
+        displayName: String = preferredFileName,
+        mimeType: String = "",
+        expectedSha256: String? = null
+    ): StoredNoteAttachment? {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L || sourceFile.length() > MAX_DOCUMENT_BYTES) {
+            return null
+        }
+        val actualSha = runCatching { sha256Hex(sourceFile) }.getOrNull() ?: return null
+        if (!expectedSha256.isNullOrBlank() && !actualSha.equals(expectedSha256.trim(), ignoreCase = true)) {
+            return null
+        }
+
+        val safePreferred = File(preferredFileName.trim().replace('\\', '/')).name
+        val resolvedMime = mimeType.ifBlank { inferMimeTypeFromName(displayName.ifBlank { safePreferred }) }
+        val ext = safePreferred.substringAfterLast('.', inferExtension(displayName, resolvedMime))
+            .lowercase()
+            .filter { it.isLetterOrDigit() }
+            .ifBlank { inferExtension(displayName, resolvedMime) }
+
+        val existing = findExistingFileBySha256(actualSha, ext)
+        val resolvedName = if (existing != null) {
+            existing.name
+        } else {
+            val prefix = if (resolvedMime.startsWith("image/", ignoreCase = true)) "img" else "doc"
+            val candidateName = if (safePreferred.isNotBlank() && !safePreferred.contains("/")) {
+                safePreferred
+            } else {
+                "${prefix}_${actualSha.take(32)}.$ext"
+            }
+            val candidateFile = getFile(candidateName)
+            if (candidateFile.exists() && candidateFile.length() > 0L) {
+                val existingHash = runCatching { sha256Hex(candidateFile) }.getOrNull()
+                if (existingHash.equals(actualSha, ignoreCase = true)) {
+                    candidateName
+                } else {
+                    "${prefix}_${actualSha.take(32)}.$ext"
+                }
+            } else {
+                candidateName
+            }
+        }
+
+        val destFile = getFile(resolvedName)
+        if (!destFile.exists() || destFile.length() == 0L) {
+            copyFileStreaming(sourceFile, destFile)
+        }
+        val (w, h) = if (resolvedMime.startsWith("image/", ignoreCase = true)) {
+            getImageDimensions(resolvedName)
+        } else {
+            0 to 0
+        }
+        return StoredNoteAttachment(
+            fileName = resolvedName,
+            displayName = displayName.ifBlank { resolvedName },
+            mimeType = resolvedMime,
+            sizeBytes = sourceFile.length(),
             sha256 = actualSha,
             imageWidth = w,
             imageHeight = h
@@ -303,6 +407,32 @@ class NoteAttachmentStorage(private val context: Context) {
         fun sha256Hex(bytes: ByteArray): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
             return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        fun sha256Hex(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { fis ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = fis.read(buffer)
+                    if (read < 0) break
+                    if (read > 0) digest.update(buffer, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        private fun copyFileStreaming(src: File, dst: File) {
+            FileInputStream(src).use { input ->
+                FileOutputStream(dst).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read > 0) output.write(buffer, 0, read)
+                    }
+                }
+            }
         }
 
         fun inferMimeTypeFromName(name: String): String {

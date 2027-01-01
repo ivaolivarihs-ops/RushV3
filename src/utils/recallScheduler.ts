@@ -513,32 +513,32 @@ export function scheduleRecallCard(
       ? deterministicFuzzFactor(card.id, card.reviewCount)
       : undefined;
     const goodBase = nextInterval(goodS, settings, w, isReviewCard, prevIntervalInt, fuzzFactor);
+    let goodFinal = goodBase;
+    if (!isLearningOrRelearning) {
+      const hardRaw = nextInterval(
+        nextRecallStability(
+          card.difficulty,
+          card.stability,
+          forgettingCurve(elapsedDays, card.stability, w),
+          'HARD',
+          w,
+        ),
+        settings,
+        w,
+        isReviewCard,
+        prevIntervalInt,
+        fuzzFactor,
+      );
+      const hardClamped = Math.min(hardRaw, goodBase);
+      goodFinal = Math.min(settings.maxIntervalDays, Math.max(goodBase, hardClamped + 1));
+    }
     if (rating === 'HARD') {
       scheduledDays = Math.min(
         nextInterval(newStability, settings, w, isReviewCard, prevIntervalInt, fuzzFactor),
         goodBase,
       );
     } else if (rating === 'GOOD') {
-      if (isLearningOrRelearning) {
-        scheduledDays = goodBase;
-      } else {
-        const hardRaw = nextInterval(
-          nextRecallStability(
-            card.difficulty,
-            card.stability,
-            forgettingCurve(elapsedDays, card.stability, w),
-            'HARD',
-            w,
-          ),
-          settings,
-          w,
-          isReviewCard,
-          prevIntervalInt,
-          fuzzFactor,
-        );
-        const hardClamped = Math.min(hardRaw, goodBase);
-        scheduledDays = Math.min(settings.maxIntervalDays, Math.max(goodBase, hardClamped + 1));
-      }
+      scheduledDays = goodFinal;
     } else {
       const easyRaw = nextInterval(
         newStability,
@@ -548,7 +548,7 @@ export function scheduleRecallCard(
         prevIntervalInt,
         fuzzFactor,
       );
-      scheduledDays = Math.min(settings.maxIntervalDays, Math.max(easyRaw, goodBase + 1));
+      scheduledDays = Math.min(settings.maxIntervalDays, Math.max(easyRaw, goodFinal + 1));
     }
   } else {
     scheduledDays = Math.max(

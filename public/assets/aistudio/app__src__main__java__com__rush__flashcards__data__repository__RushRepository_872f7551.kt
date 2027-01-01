@@ -158,31 +158,46 @@ class RushRepository(
     }
 
     private suspend fun mergeFsrsParameterSetsInTransaction(
-        incoming: List<FsrsParameterSetEntity>
+        incoming: List<FsrsParameterSetEntity>,
+        replaceExisting: Boolean = false
     ) {
         if (incoming.isNotEmpty()) {
             val existing = fsrsParameterSetDao.getAllOnce()
             val existingIds = existing.map { it.parameterSetId }.toSet()
-            val hasLocalActive = existing.any { it.isActive }
-            val missing = incoming
-                .distinctBy { it.parameterSetId }
-                .filter { it.parameterSetId !in existingIds }
+            val localActive = existing.firstOrNull { it.isActive }
+            val distinctIncoming = incoming.distinctBy { it.parameterSetId }
+            val missing = distinctIncoming.filter { it.parameterSetId !in existingIds }
             if (missing.isNotEmpty()) {
-                val incomingWinnerId = if (hasLocalActive) {
-                    null
-                } else {
-                    missing
-                        .filter { it.isActive }
-                        .maxWithOrNull(
-                            compareBy<FsrsParameterSetEntity>({ it.activatedAt ?: 0L }, { it.createdAt })
-                        )
-                        ?.parameterSetId
-                }
+                // Insert missing sets as inactive first so single-active invariant holds before activation.
                 val sanitized = missing.map { set ->
-                    val shouldBeActive = incomingWinnerId != null && set.parameterSetId == incomingWinnerId
-                    if (set.isActive == shouldBeActive) set else set.copy(isActive = shouldBeActive)
+                    if (set.isActive) set.copy(isActive = false) else set
                 }
                 fsrsParameterSetDao.insertIgnoreAll(sanitized)
+            }
+            val incomingActive = distinctIncoming
+                .filter { it.isActive }
+                .maxWithOrNull(
+                    compareBy<FsrsParameterSetEntity>({ it.activatedAt ?: 0L }, { it.createdAt })
+                )
+            if (incomingActive != null) {
+                val incomingActivationTs = incomingActive.activatedAt ?: incomingActive.createdAt
+                val localActivationTs = localActive?.let { it.activatedAt ?: it.createdAt } ?: -1L
+                val incomingOverridesDefault = localActive != null &&
+                    localActive.parameterSetId == FsrsParameterSetEntity.DEFAULT_PARAMETER_SET_ID &&
+                    incomingActive.parameterSetId != FsrsParameterSetEntity.DEFAULT_PARAMETER_SET_ID
+                val shouldActivateIncoming = replaceExisting ||
+                    localActive == null ||
+                    incomingOverridesDefault ||
+                    incomingActivationTs > localActivationTs
+                if (shouldActivateIncoming) {
+                    val effectiveActivatedAt = incomingActive.activatedAt
+                        ?: incomingActive.createdAt.takeIf { it > 0L }
+                        ?: System.currentTimeMillis()
+                    fsrsParameterSetDao.activateExclusively(
+                        incomingActive.parameterSetId,
+                        effectiveActivatedAt
+                    )
+                }
             }
         }
         ensureSingleActiveFsrsParameterSetInTransaction()
@@ -1803,7 +1818,17 @@ class RushRepository(
                                     notes = if (shouldUpdateContent) incCard.notes else existingCard.notes,
                                     categoryId = existingCard.categoryId ?: cardCatId,
                                     cardType = if (shouldUpdateContent) incCard.cardType else existingCard.cardType,
-                                    typeMetadataJson = if (shouldUpdateContent) (incCard.typeMetadataJson ?: existingCard.typeMetadataJson) else (existingCard.typeMetadataJson ?: incCard.typeMetadataJson),
+                                    typeMetadataJson = if (shouldUpdateContent) {
+                                        CardTypeDetector.mergeStudentEvidencePreservingContent(
+                                            contentWinnerJson = incCard.typeMetadataJson ?: existingCard.typeMetadataJson,
+                                            otherJson = existingCard.typeMetadataJson
+                                        )
+                                    } else {
+                                        CardTypeDetector.mergeStudentEvidencePreservingContent(
+                                            contentWinnerJson = existingCard.typeMetadataJson ?: incCard.typeMetadataJson,
+                                            otherJson = incCard.typeMetadataJson
+                                        )
+                                    },
                                     isFavorite = existingCard.isFavorite || incCard.isFavorite,
                                     cramDifficulty = if (shouldUpdateCram) incCard.cramDifficulty else existingCard.cramDifficulty,
                                     cramReviewCount = if (shouldUpdateCram) incCard.cramReviewCount else existingCard.cramReviewCount,
@@ -1829,30 +1854,28 @@ class RushRepository(
                                 cardIdRemap[incCard.id] = existingCard.id
                                 cardsUpdated++
 
-                                if (incomingImages.isNotEmpty()) {
-                                    val existingCardImgs = cardImageDao.getByCardOnce(existingCard.id)
-                                    if (shouldUpdateContent || existingCardImgs.isEmpty()) {
-                                        val existingImgByKey = existingCardImgs.associateBy { it.side to it.fileName }
-                                        val desiredIds = HashSet<String>(incomingImages.size)
-                                        incomingImages.forEach { img ->
-                                            val matchedExisting = existingImgByKey[img.side to img.fileName]
-                                            val stableImgId = when {
-                                                matchedExisting != null -> matchedExisting.id
-                                                img.id.isNotBlank() && usedImageIds.add(img.id) -> img.id
-                                                else -> UUID.randomUUID().toString().also { usedImageIds.add(it) }
-                                            }
-                                            desiredIds.add(stableImgId)
-                                            imagesToUpsert.add(
-                                                img.copy(
-                                                    id = stableImgId,
-                                                    cardId = existingCard.id
-                                                )
+                                val existingCardImgs = cardImageDao.getByCardOnce(existingCard.id)
+                                if (shouldUpdateContent || (existingCardImgs.isEmpty() && incomingImages.isNotEmpty())) {
+                                    val existingImgByKey = existingCardImgs.associateBy { it.side to it.fileName }
+                                    val desiredIds = HashSet<String>(incomingImages.size)
+                                    incomingImages.forEach { img ->
+                                        val matchedExisting = existingImgByKey[img.side to img.fileName]
+                                        val stableImgId = when {
+                                            matchedExisting != null -> matchedExisting.id
+                                            img.id.isNotBlank() && usedImageIds.add(img.id) -> img.id
+                                            else -> UUID.randomUUID().toString().also { usedImageIds.add(it) }
+                                        }
+                                        desiredIds.add(stableImgId)
+                                        imagesToUpsert.add(
+                                            img.copy(
+                                                id = stableImgId,
+                                                cardId = existingCard.id
                                             )
-                                        }
-                                        val obsoleteIds = existingCardImgs.map { it.id }.filter { it !in desiredIds }
-                                        if (obsoleteIds.isNotEmpty()) {
-                                            cardImageDao.deleteByIds(obsoleteIds)
-                                        }
+                                        )
+                                    }
+                                    val obsoleteIds = existingCardImgs.map { it.id }.filter { it !in desiredIds }
+                                    if (obsoleteIds.isNotEmpty()) {
+                                        obsoleteIds.chunked(500).forEach { cardImageDao.deleteByIds(it) }
                                     }
                                 }
                                 if (effectiveProgress && incomingHistory.isNotEmpty()) {
@@ -1998,15 +2021,45 @@ class RushRepository(
 
             onProgress?.invoke(TransferPhase.FINALIZING, 90, "Saving categories & notes...")
             if (effectiveProgress && payload.cramSessions.isNotEmpty()) {
+                val existingSessionIds = cramSessionDao.getAllSessionsOnce().map { it.id }.toMutableSet()
+                val sessionIdRemap = HashMap<String, String>()
                 val remappedSessions = payload.cramSessions.mapNotNull { sess ->
                     val newDeckId = deckIdRemap[sess.deckId] ?: return@mapNotNull null
-                    sess.copy(deckId = newDeckId)
+                    val needsSeparateId = (duplicateStrategy == ApkgDuplicateStrategy.IMPORT_SEPARATE || newDeckId != sess.deckId) &&
+                        sess.id in existingSessionIds
+                    val targetSessionId = if (needsSeparateId) {
+                        UUID.randomUUID().toString()
+                    } else {
+                        sess.id
+                    }
+                    existingSessionIds.add(targetSessionId)
+                    sessionIdRemap[sess.id] = targetSessionId
+                    val decodedOrder = CramSessionEngine.decodeCardIdsOrder(sess.cardIdsOrderJson)
+                    val remappedOrder = decodedOrder.mapNotNull { cid -> cardIdRemap[cid] }
+                    val nextOrderJson = if (decodedOrder.isNotEmpty()) {
+                        CramSessionEngine.encodeCardIdsOrder(remappedOrder)
+                    } else {
+                        sess.cardIdsOrderJson
+                    }
+                    sess.copy(
+                        id = targetSessionId,
+                        deckId = newDeckId,
+                        cardIdsOrderJson = nextOrderJson
+                    )
                 }
-                val remappedSessionIds = remappedSessions.map { it.id }.toSet()
                 val remappedStates = payload.cramQuestionStates.mapNotNull { st ->
-                    if (st.sessionId !in remappedSessionIds) return@mapNotNull null
+                    val targetSessionId = sessionIdRemap[st.sessionId] ?: return@mapNotNull null
                     val newCardId = cardIdRemap[st.cardId] ?: return@mapNotNull null
-                    st.copy(cardId = newCardId)
+                    val targetStateId = if (targetSessionId != st.sessionId || newCardId != st.cardId) {
+                        UUID.randomUUID().toString()
+                    } else {
+                        st.id
+                    }
+                    st.copy(
+                        id = targetStateId,
+                        sessionId = targetSessionId,
+                        cardId = newCardId
+                    )
                 }
                 if (remappedSessions.isNotEmpty()) {
                     mergeCramSessionsInTransaction(remappedSessions, remappedStates)
@@ -3771,10 +3824,12 @@ class RushRepository(
     ): CardEntity? = withContext(Dispatchers.IO) {
         val updated = db.withTransaction {
             val existing = cardDao.getById(cardId) ?: return@withTransaction null
+            // Preserve contentUpdatedAt so answering an MCQ never overwrites newer text edits from another device on sync.
+            val preservedContentTs = effectiveContentUpdatedAt(existing)
             val next = existing.copy(
                 typeMetadataJson = metadataJson,
-                updatedAt = nowMs,
-                contentUpdatedAt = nowMs
+                updatedAt = maxOf(nowMs, existing.updatedAt + 1L),
+                contentUpdatedAt = preservedContentTs
             )
             cardDao.upsert(next)
             next
@@ -4075,7 +4130,7 @@ class RushRepository(
                         }
                         cramSessionDao.upsertQuestionState(
                             existingState.copy(
-                                selectedChoiceLabel = action.newSelectedChoiceLabel ?: existingState.selectedChoiceLabel,
+                                selectedChoiceLabel = action.newSelectedChoiceLabel,
                                 evaluation = nextEval,
                                 isSkipped = nextEval == null,
                                 evaluatedAt = if (nextEval != null) now else null,
@@ -4088,8 +4143,12 @@ class RushRepository(
                             val states = cramSessionDao.getQuestionStatesForSessionOnce(action.sessionId)
                             val summary = CramSessionEngine.computeScoreSummary(session.totalQuestions, states)
                             val maxIdx = (session.totalQuestions - 1).coerceAtLeast(0)
+                            val resolvedCount = states.count { it.evaluation != null || it.isSkipped }
+                            val allResolved = session.totalQuestions > 0 && resolvedCount >= session.totalQuestions
                             cramSessionDao.upsertSession(
                                 session.copy(
+                                    status = if (allResolved) CramSessionStatus.COMPLETED else CramSessionStatus.IN_PROGRESS,
+                                    completedAt = if (allResolved) (session.completedAt ?: now) else null,
                                     currentIndex = action.cardIndex.coerceIn(0, maxIdx),
                                     evaluatedCount = summary.evaluatedCount,
                                     correctCount = summary.correctCount,
@@ -4476,13 +4535,16 @@ class RushRepository(
     }
 
     suspend fun clearReviewHistory(retainScheduling: Boolean) {
+        val now = System.currentTimeMillis()
         db.withTransaction {
-            historyDao.softDeleteAll(System.currentTimeMillis())
+            historyDao.softDeleteAll(now)
             if (!retainScheduling) {
                 val allCards = cardDao.getAllOnce()
                 val reset = allCards.map {
                     it.copy(
                         cramDifficulty = CramDifficulty.NONE,
+                        cramReviewCount = 0,
+                        lastCramStudiedAt = null,
                         status = CardStatus.NEW,
                         difficulty = 5.0,
                         stability = 0.0,
@@ -4493,12 +4555,15 @@ class RushRepository(
                         correctCount = 0,
                         lapses = 0,
                         lastReviewedAt = null,
-                        dueAt = null
+                        dueAt = null,
+                        fsrsStateUpdatedAt = maxOf(now, effectiveFsrsUpdatedAt(it) + 1L),
+                        updatedAt = maxOf(now, it.updatedAt + 1L)
                     )
                 }
                 reset.chunked(500).forEach { cardDao.upsertAll(it) }
             }
         }
+        notifyMutated()
     }
 
     suspend fun createCategory(
@@ -5133,19 +5198,37 @@ class RushRepository(
         }
         val categories = allCats.filter { it.id in catIds }
         val cardIds = cards.map { it.id }.toSet()
+        val scopedDeckIdSet = decks.map { it.id }.toSet()
         val scopedCategorization = HierarchyCategorizer.filterForDecks(
             loadReconciledCategorizationMetadata(),
-            decks.map { it.id }.toSet()
+            scopedDeckIdSet
         )
+        val scopedCramSessions = cramSessionDao.getAllSessionsOnce().filter { it.deckId in scopedDeckIdSet }
+        val scopedCramSessionIds = scopedCramSessions.map { it.id }.toSet()
+        val scopedCramQuestionStates = if (scopedCramSessionIds.isEmpty() || cardIds.isEmpty()) {
+            emptyList()
+        } else {
+            cramSessionDao.getAllQuestionStatesOnce().filter {
+                it.sessionId in scopedCramSessionIds && it.cardId in cardIds
+            }
+        }
         val payload = sanitizeApkjPayloadReferentialIntegrity(
             ApkjPayload(
                 categories = categories,
                 decks = decks,
                 cards = cards,
                 cardImages = if (cardIds.isEmpty()) emptyList() else cardIds.toList().chunked(500).flatMap { cardImageDao.getByCardIdsOnce(it) },
-                reviewHistory = if (idList.isEmpty()) emptyList() else idList.chunked(500).flatMap { historyDao.getByDeckIdsIncludingDeletedOnce(it) },
+                reviewHistory = if (idList.isEmpty() || cardIds.isEmpty()) {
+                    emptyList()
+                } else {
+                    idList.chunked(500)
+                        .flatMap { historyDao.getByDeckIdsIncludingDeletedOnce(it) }
+                        .filter { it.cardId in cardIds }
+                },
                 settings = PortableSettingsPolicy.filterPortable(settingsDao.getAllOnce(), includeProgress = true),
                 deckNotes = if (idList.isEmpty()) emptyList() else idList.chunked(500).flatMap { noteDao.getByDeckIdsOnce(it) }.map { apkgManager.sanitizeNoteEntityForPortableExport(it) },
+                cramSessions = scopedCramSessions,
+                cramQuestionStates = scopedCramQuestionStates,
                 fsrsParameterSets = getParameterSetsForExport(),
                 categorizationMetadata = scopedCategorization
             )
@@ -5921,7 +6004,10 @@ class RushRepository(
                 if (sanitized.cramQuestionStates.isNotEmpty()) {
                     sanitized.cramQuestionStates.chunked(500).forEach { cramSessionDao.upsertQuestionStates(it) }
                 }
-                mergeFsrsParameterSetsInTransaction(sanitized.fsrsParameterSets)
+                mergeFsrsParameterSetsInTransaction(
+                    sanitized.fsrsParameterSets,
+                    replaceExisting = true
+                )
                 persistRestoredCategorizationInTransaction(
                     incoming = sanitized.categorizationMetadata,
                     categoryIdRemap = emptyMap(),
@@ -5982,9 +6068,13 @@ class RushRepository(
                 val cardsToInsert = sanitized.cards
                     .filter { it.id !in existingCards && it.deckId in validDeckIdsAfterMerge }
                     .map { it.copy(categoryId = remapCat(it.categoryId)) }
+                val contentWinningCardIds = HashSet<String>()
                 val cardsToUpdate = sanitized.cards.mapNotNull { incoming ->
                     val cur = existingCards[incoming.id] ?: return@mapNotNull null
                     if (incoming.deckId !in validDeckIdsAfterMerge) return@mapNotNull null
+                    if (effectiveContentUpdatedAt(incoming) > effectiveContentUpdatedAt(cur)) {
+                        contentWinningCardIds.add(incoming.id)
+                    }
                     mergeCardForSync(cur, incoming, remapCat(incoming.categoryId))
                 }
                 cardsToInsert.chunked(500).forEach { cardDao.insertIgnore(it) }
@@ -5992,7 +6082,56 @@ class RushRepository(
 
                 val validCardIdsAfterMerge = (existingCards.keys + cardsToInsert.map { it.id }).toSet()
                 val validImages = sanitized.cardImages.filter { it.cardId in validCardIdsAfterMerge }
-                validImages.chunked(500).forEach { cardImageDao.insertIgnore(it) }
+                val incomingImagesByCardId = validImages.groupBy { it.cardId }
+                val insertedCardIdSet = cardsToInsert.map { it.id }.toSet()
+                val imagesToInsertOnly = validImages.filter { it.cardId in insertedCardIdSet }
+                if (imagesToInsertOnly.isNotEmpty()) {
+                    imagesToInsertOnly.chunked(500).forEach { cardImageDao.insertIgnore(it) }
+                }
+                if (contentWinningCardIds.isNotEmpty()) {
+                    val existingImgsByCard = contentWinningCardIds.toList()
+                        .chunked(500)
+                        .flatMap { cardImageDao.getByCardIdsOnce(it) }
+                        .groupBy { it.cardId }
+                    val imagesToUpsertForWinners = mutableListOf<CardImageEntity>()
+                    val obsoleteImageIds = mutableListOf<String>()
+                    contentWinningCardIds.forEach { cid ->
+                        val existingImgs = existingImgsByCard[cid].orEmpty()
+                        val incomingImgs = incomingImagesByCardId[cid].orEmpty()
+                        val existingByKey = existingImgs.associateBy { it.side to it.fileName }
+                        val desiredIds = HashSet<String>(incomingImgs.size)
+                        incomingImgs.forEach { img ->
+                            val matched = existingByKey[img.side to img.fileName]
+                            val stableId = matched?.id ?: img.id.ifBlank { UUID.randomUUID().toString() }
+                            desiredIds.add(stableId)
+                            imagesToUpsertForWinners.add(img.copy(id = stableId, cardId = cid))
+                        }
+                        existingImgs.forEach { curImg ->
+                            if (curImg.id !in desiredIds) obsoleteImageIds.add(curImg.id)
+                        }
+                    }
+                    if (imagesToUpsertForWinners.isNotEmpty()) {
+                        imagesToUpsertForWinners.chunked(500).forEach { cardImageDao.upsertAll(it) }
+                    }
+                    if (obsoleteImageIds.isNotEmpty()) {
+                        obsoleteImageIds.chunked(500).forEach { cardImageDao.deleteByIds(it) }
+                    }
+                }
+                val otherCardImages = validImages.filter {
+                    it.cardId !in insertedCardIdSet && it.cardId !in contentWinningCardIds
+                }
+                if (otherCardImages.isNotEmpty()) {
+                    val otherCardIds = otherCardImages.map { it.cardId }.distinct()
+                    val cardsWithExistingImages = otherCardIds
+                        .chunked(500)
+                        .flatMap { cardImageDao.getByCardIdsOnce(it) }
+                        .map { it.cardId }
+                        .toSet()
+                    val backfillImages = otherCardImages.filter { it.cardId !in cardsWithExistingImages }
+                    if (backfillImages.isNotEmpty()) {
+                        backfillImages.chunked(500).forEach { cardImageDao.insertIgnore(it) }
+                    }
+                }
 
                 val validHistory = sanitized.reviewHistory.filter {
                     it.cardId in validCardIdsAfterMerge && it.deckId in validDeckIdsAfterMerge
@@ -6095,10 +6234,20 @@ class RushRepository(
     suspend fun swapCardImagesSide(cardId: String) {
         val imgs = cardImageDao.getByCardOnce(cardId)
         if (imgs.isEmpty()) return
+        val now = System.currentTimeMillis()
         db.withTransaction {
             imgs.forEach { img ->
                 cardImageDao.upsert(
                     img.copy(side = if (img.side == CardSide.FRONT) CardSide.BACK else CardSide.FRONT)
+                )
+            }
+            val existingCard = cardDao.getById(cardId)
+            if (existingCard != null) {
+                cardDao.upsert(
+                    existingCard.copy(
+                        contentUpdatedAt = maxOf(now, effectiveContentUpdatedAt(existingCard) + 1L),
+                        updatedAt = maxOf(now, existingCard.updatedAt + 1L)
+                    )
                 )
             }
         }
@@ -6361,10 +6510,23 @@ class RushRepository(
             else -> null
         }
 
+        val mergedTypeMetadataJson = if (incomingContentNewer) {
+            CardTypeDetector.mergeStudentEvidencePreservingContent(
+                contentWinnerJson = incoming.typeMetadataJson ?: existing.typeMetadataJson,
+                otherJson = existing.typeMetadataJson
+            )
+        } else {
+            CardTypeDetector.mergeStudentEvidencePreservingContent(
+                contentWinnerJson = existing.typeMetadataJson ?: incoming.typeMetadataJson,
+                otherJson = incoming.typeMetadataJson
+            )
+        }
+
         val backfillCategory = mergedDeletedAt == null && existing.categoryId == null && resolvedCatId != null
         val deletionChanged = mergedDeletedAt != existing.deletedAt
+        val metadataChanged = mergedTypeMetadataJson != existing.typeMetadataJson
 
-        if (!incomingContentNewer && !incomingFsrsNewer && !incomingCramNewer && !backfillCategory && !deletionChanged) {
+        if (!incomingContentNewer && !incomingFsrsNewer && !incomingCramNewer && !backfillCategory && !deletionChanged && !metadataChanged) {
             return null
         }
         return existing.copy(
@@ -6374,7 +6536,7 @@ class RushRepository(
             notes = if (incomingContentNewer) incoming.notes else existing.notes,
             categoryId = if (incomingContentNewer) (resolvedCatId ?: existing.categoryId) else (existing.categoryId ?: resolvedCatId),
             cardType = if (incomingContentNewer) incoming.cardType else existing.cardType,
-            typeMetadataJson = if (incomingContentNewer) (incoming.typeMetadataJson ?: existing.typeMetadataJson) else (existing.typeMetadataJson ?: incoming.typeMetadataJson),
+            typeMetadataJson = mergedTypeMetadataJson,
             isFavorite = if (incomingContentNewer) incoming.isFavorite else (existing.isFavorite || incoming.isFavorite),
             cramDifficulty = if (incomingCramNewer) incoming.cramDifficulty else existing.cramDifficulty,
             cramReviewCount = if (incomingCramNewer) incoming.cramReviewCount else existing.cramReviewCount,
@@ -7233,10 +7395,22 @@ class RushRepository(
 
         val validSessionIds = cramSessionDao.getAllSessionsOnce().map { it.id }.toSet()
         val existingStatesByKey = cramSessionDao.getAllQuestionStatesOnce().associateBy { it.sessionId to it.cardId }
-        val scopedStates = incomingStates.filter { it.sessionId in validSessionIds }
-        val statesToUpsert = scopedStates.filter { incoming ->
+        val dedupedIncomingStates = LinkedHashMap<Pair<String, String>, CramQuestionStateEntity>()
+        incomingStates.forEach { st ->
+            if (st.sessionId !in validSessionIds) return@forEach
+            val key = st.sessionId to st.cardId
+            val prev = dedupedIncomingStates[key]
+            if (prev == null || st.updatedAt > prev.updatedAt) {
+                dedupedIncomingStates[key] = st
+            }
+        }
+        val statesToUpsert = dedupedIncomingStates.values.mapNotNull { incoming ->
             val cur = existingStatesByKey[incoming.sessionId to incoming.cardId]
-            cur == null || incoming.updatedAt > cur.updatedAt
+            when {
+                cur == null -> incoming
+                incoming.updatedAt > cur.updatedAt -> incoming.copy(id = cur.id)
+                else -> null
+            }
         }
         if (statesToUpsert.isNotEmpty()) {
             statesToUpsert.chunked(500).forEach { cramSessionDao.upsertQuestionStates(it) }
@@ -7387,7 +7561,7 @@ class RushRepository(
 
     private suspend fun mergeNotesInTransaction(incomingNotes: List<DeckNoteEntity>): Int {
         if (incomingNotes.isEmpty()) return 0
-        val validDeckIds = deckDao.getAllOnce().map { it.id }.toSet()
+        val validDeckIds = deckDao.getAllIncludingDeletedOnce().map { it.id }.toSet()
         val existingActive = noteDao.getAllOnce()
         val existingByDeck = existingActive.groupBy { it.deckId }
         val existingById = noteDao.getAllIncludingDeletedOnce().associateBy { it.id }
@@ -7400,7 +7574,7 @@ class RushRepository(
         val toInsert = mutableListOf<DeckNoteEntity>()
         val toUpdate = mutableListOf<DeckNoteEntity>()
         incomingNotes.forEach { rawIncoming ->
-            if (rawIncoming.deletedAt != null || rawIncoming.deckId !in validDeckIds) return@forEach
+            if (rawIncoming.deckId !in validDeckIds) return@forEach
             val incoming = apkgManager.sanitizeNoteEntityForPortableExport(rawIncoming)
             val doc = NoteRichCodec.decode(incoming.contentJson)
             val hash = incoming.contentHash.ifBlank { NoteRichCodec.computeContentHash(incoming.title, doc) }
@@ -7411,13 +7585,42 @@ class RushRepository(
             val deckHashes = hashSetsByDeck.getOrPut(incoming.deckId) { mutableSetOf() }
             val existingSameId = existingById[incoming.id]
             if (existingSameId != null) {
-                if (existingSameId.deletedAt == null &&
+                val mergedDeletedAt = when {
+                    incoming.deletedAt != null && existingSameId.deletedAt == null ->
+                        if (incoming.deletedAt >= existingSameId.updatedAt || incoming.updatedAt > existingSameId.updatedAt) {
+                            incoming.deletedAt
+                        } else {
+                            null
+                        }
+                    existingSameId.deletedAt != null && incoming.deletedAt == null ->
+                        if (incoming.updatedAt > existingSameId.deletedAt) null else existingSameId.deletedAt
+                    incoming.deletedAt != null && existingSameId.deletedAt != null ->
+                        maxOf(existingSameId.deletedAt, incoming.deletedAt)
+                    else -> null
+                }
+                val contentUpdated = mergedDeletedAt == null &&
                     incoming.updatedAt > existingSameId.updatedAt &&
                     existingSameId.contentHash != hash
-                ) {
-                    toUpdate.add(normalized)
-                    deckHashes.add(hash)
+                val deletionChanged = mergedDeletedAt != existingSameId.deletedAt
+                if (contentUpdated || deletionChanged) {
+                    val merged = if (contentUpdated) {
+                        normalized.copy(
+                            deletedAt = mergedDeletedAt,
+                            updatedAt = maxOf(existingSameId.updatedAt, incoming.updatedAt, mergedDeletedAt ?: 0L)
+                        )
+                    } else {
+                        existingSameId.copy(
+                            deletedAt = mergedDeletedAt,
+                            updatedAt = maxOf(existingSameId.updatedAt, incoming.updatedAt, mergedDeletedAt ?: 0L)
+                        )
+                    }
+                    toUpdate.add(merged)
+                    if (mergedDeletedAt == null) deckHashes.add(merged.contentHash)
                 }
+                return@forEach
+            }
+            if (normalized.deletedAt != null) {
+                toInsert.add(normalized)
                 return@forEach
             }
             if (!deckHashes.add(hash)) return@forEach
@@ -7429,7 +7632,7 @@ class RushRepository(
         if (toUpdate.isNotEmpty()) {
             toUpdate.chunked(200).forEach { noteDao.upsertAll(it) }
         }
-        return toInsert.size + toUpdate.size
+        return toInsert.count { it.deletedAt == null } + toUpdate.count { it.deletedAt == null }
     }
 }
 

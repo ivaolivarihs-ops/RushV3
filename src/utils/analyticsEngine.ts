@@ -306,7 +306,13 @@ export function computeScopeMetrics(params: {
   const seenHistoryIds = new Set<string>();
   const scopedHistory: ReviewHistoryEntity[] = [];
   for (const h of reviewHistory) {
-    if (!h || h.deletedAt || h.reviewType === 'CRAM' || !cardIdSet.has(h.cardId) || !Number.isFinite(h.reviewedAt)) {
+    if (
+      !h ||
+      h.deletedAt ||
+      (h.reviewType && h.reviewType !== 'SCHEDULED') ||
+      !cardIdSet.has(h.cardId) ||
+      !Number.isFinite(h.reviewedAt)
+    ) {
       continue;
     }
     if (h.id) {
@@ -609,7 +615,9 @@ export function buildCollectionAnalyticsReport(
   const activeDecks = collection.decks.filter((d) => !d.deletedAt && !d.isArchived);
   const activeDeckIds = new Set(activeDecks.map((d) => d.id));
   const activeCards = collection.cards.filter((c) => !c.deletedAt && activeDeckIds.has(c.deckId));
-  const activeHistory = collection.reviewHistory.filter((h) => !h.deletedAt && h.reviewType !== 'CRAM');
+  const activeHistory = collection.reviewHistory.filter(
+    (h) => !h.deletedAt && (!h.reviewType || h.reviewType === 'SCHEDULED') && activeDeckIds.has(h.deckId),
+  );
 
   const cardsByDeck = new Map<string, CardEntity[]>();
   for (const c of activeCards) {

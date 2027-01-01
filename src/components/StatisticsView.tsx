@@ -556,9 +556,20 @@ export function StatisticsView({
     () => new Map(collection.decks.filter((d) => !d.deletedAt).map((d) => [d.id, d])),
     [collection.decks],
   );
+  const activeDeckIds = useMemo(
+    () => new Set(collection.decks.filter((d) => !d.deletedAt && !d.isArchived).map((d) => d.id)),
+    [collection.decks],
+  );
   const activeCardsCount = useMemo(
-    () => collection.cards.filter((c) => !c.deletedAt).length,
-    [collection.cards],
+    () => collection.cards.filter((c) => !c.deletedAt && activeDeckIds.has(c.deckId)).length,
+    [collection.cards, activeDeckIds],
+  );
+  const heatmapHistory = useMemo(
+    () =>
+      collection.reviewHistory.filter(
+        (h) => !h.deletedAt && (!h.reviewType || h.reviewType === 'SCHEDULED') && activeDeckIds.has(h.deckId),
+      ),
+    [collection.reviewHistory, activeDeckIds],
   );
 
   // Live-reconcile any open modals and cached parent batches whenever the collection/hierarchyIndex updates
@@ -782,7 +793,7 @@ export function StatisticsView({
 
       {/* Study Activity Heatmap */}
       <StudyHeatmap
-        reviewHistory={collection.reviewHistory}
+        reviewHistory={heatmapHistory}
         totalCardsInCollection={activeCardsCount}
         className="rush-stats-section"
       />

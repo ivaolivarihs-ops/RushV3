@@ -284,6 +284,20 @@ object FsrsScheduler {
                     }
                 }
                 ReviewRating.EASY -> {
+                    val goodFinal = if (isLearningOrRelearning) {
+                        goodBase
+                    } else {
+                        val hardRaw = nextInterval(
+                            stability = nextRecallStability(card.difficulty, card.stability, forgettingCurve(elapsedDays, card.stability, w), ReviewRating.HARD, w),
+                            settings = settings,
+                            weights = w,
+                            isReviewCard = isReviewCard,
+                            scheduledDays = prevIntervalInt,
+                            fuzzFactor = fuzzFactor
+                        )
+                        val hardClamped = min(hardRaw, goodBase)
+                        max(goodBase, hardClamped + 1).coerceAtMost(settings.maxIntervalDays)
+                    }
                     val easyRaw = nextInterval(
                         stability = newStability,
                         settings = settings,
@@ -292,7 +306,7 @@ object FsrsScheduler {
                         scheduledDays = prevIntervalInt,
                         fuzzFactor = fuzzFactor
                     )
-                    max(easyRaw, goodBase + 1).coerceAtMost(settings.maxIntervalDays)
+                    max(easyRaw, goodFinal + 1).coerceAtMost(settings.maxIntervalDays)
                 }
                 ReviewRating.AGAIN -> 1
             }

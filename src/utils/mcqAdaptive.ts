@@ -569,6 +569,73 @@ export function reconcileChoicesAndEvidence(
 }
 
 /**
+ * Merges MCQ `studentEvidence` independently of card content winners during sync/import
+ * or post-edit rollback. Preserves the content winner's question, choices, rationale,
+ * and manual/imported keys while reconciling newer student judgment evidence onto the
+ * winning choice list (invalidating evidence for any choice whose text changed).
+ */
+export function mergeMcqStudentEvidencePreservingContent(
+  contentWinnerJson: string | null | undefined,
+  otherJson: string | null | undefined,
+): string | null {
+  if (!contentWinnerJson || !contentWinnerJson.trim()) {
+    return otherJson ?? null;
+  }
+  if (!otherJson || !otherJson.trim()) {
+    return contentWinnerJson;
+  }
+
+  const winnerEnv = parseCardTypeMetadataSafe(contentWinnerJson);
+  const otherEnv = parseCardTypeMetadataSafe(otherJson);
+  const winnerMcq = winnerEnv.mcq;
+  const otherMcq = otherEnv.mcq;
+  if (!winnerMcq || !otherMcq) {
+    return contentWinnerJson;
+  }
+
+  const otherEvidence = otherMcq.studentEvidence;
+  if (!otherEvidence) {
+    return contentWinnerJson;
+  }
+
+  const winnerEvidence = winnerMcq.studentEvidence;
+  const winnerTs = winnerEvidence?.lastJudgedAt ?? 0;
+  const otherTs = otherEvidence.lastJudgedAt ?? 0;
+  const winnerCount =
+    (winnerEvidence?.totalRightJudgments ?? 0) + (winnerEvidence?.totalWrongJudgments ?? 0);
+  const otherCount =
+    (otherEvidence.totalRightJudgments ?? 0) + (otherEvidence.totalWrongJudgments ?? 0);
+
+  const shouldAdoptOtherEvidence =
+    !winnerEvidence ||
+    otherTs > winnerTs ||
+    (otherTs === winnerTs && otherCount > winnerCount);
+
+  if (!shouldAdoptOtherEvidence) {
+    return contentWinnerJson;
+  }
+
+  const isMultiSelect = Boolean(winnerMcq.isMultiSelect);
+  const reconciled = reconcileChoicesAndEvidence(
+    otherMcq.choices ?? [],
+    winnerMcq.choices ?? [],
+    otherEvidence,
+    isMultiSelect,
+  );
+  const mergedMcq: NonNullable<CardTypeMetadata['mcq']> = {
+    ...winnerMcq,
+    choices: reconciled.choices,
+    studentEvidence: reconciled.studentEvidence,
+  };
+  mergedMcq.answerProvenance = resolveAnswerProvenance(mergedMcq, isMultiSelect);
+
+  return JSON.stringify({
+    ...winnerEnv,
+    mcq: mergedMcq,
+  });
+}
+
+/**
  * Full Reversible Review Transaction for Web/Desktop.
  * Captures pre-submission FSRS state, adaptive metadata snapshot, review history delta,
  * session position/progress, and selected choices so Revert returns the SAME card with
@@ -784,20 +851,50 @@ export function applyReversibleReviewRollback(
     };
   }
 
-  // Restore exact pre-submission card state and monotonically advance ONLY the
+  // Restore ONLY mode-specific pre-submission fields onto the live card so newer content
+  // edits or opposite-mode study progress are never clobbered, and advance only the
   // mode-appropriate timestamp so Cram undo never touches fsrsStateUpdatedAt.
+  const snap = tx.previousCardSnapshot;
   const nextCards = cards.map((c) => {
     if (c.id !== tx.cardId) return c;
     const nextUpdatedAt = Math.max(nowMs, (c.updatedAt ?? 0) + 1);
     if (tx.mode === 'CRAM') {
+      const hasNewerContentEdit =
+        (c.contentUpdatedAt ?? 0) > (snap.contentUpdatedAt ?? 0);
       return {
-        ...tx.previousCardSnapshot,
+        ...c,
+        cramDifficulty: snap.cramDifficulty,
+        cramReviewCount: snap.cramReviewCount,
+        typeMetadataJson: hasNewerContentEdit
+          ? mergeMcqStudentEvidencePreservingContent(c.typeMetadataJson, snap.typeMetadataJson)
+          : snap.typeMetadataJson,
         updatedAt: nextUpdatedAt,
         lastCramStudiedAt: Math.max(nowMs, (c.lastCramStudiedAt ?? 0) + 1),
       };
     }
+    const hasNewerContentEdit =
+      (c.contentUpdatedAt ?? 0) > (snap.contentUpdatedAt ?? 0);
+    const cramUnchangedSinceTx =
+      c.cramDifficulty === tx.updatedCardSnapshot.cramDifficulty &&
+      c.cramReviewCount === tx.updatedCardSnapshot.cramReviewCount &&
+      c.lastCramStudiedAt === tx.updatedCardSnapshot.lastCramStudiedAt;
     return {
-      ...tx.previousCardSnapshot,
+      ...c,
+      status: snap.status,
+      difficulty: snap.difficulty,
+      stability: snap.stability,
+      intervalDays: snap.intervalDays,
+      previousIntervalDays: snap.previousIntervalDays,
+      learningStepIndex: snap.learningStepIndex,
+      reviewCount: snap.reviewCount,
+      correctCount: snap.correctCount,
+      lapses: snap.lapses,
+      lastReviewedAt: snap.lastReviewedAt,
+      dueAt: snap.dueAt,
+      ...(cramUnchangedSinceTx ? { cramDifficulty: snap.cramDifficulty } : {}),
+      typeMetadataJson: hasNewerContentEdit
+        ? mergeMcqStudentEvidencePreservingContent(c.typeMetadataJson, snap.typeMetadataJson)
+        : snap.typeMetadataJson,
       updatedAt: nextUpdatedAt,
       fsrsStateUpdatedAt: Math.max(nowMs, (c.fsrsStateUpdatedAt ?? c.lastReviewedAt ?? 0) + 1),
     };
@@ -865,18 +962,47 @@ export function applyReversibleReviewRedo(
     };
   }
 
+  const snap = tx.updatedCardSnapshot;
   const nextCards = cards.map((c) => {
     if (c.id !== tx.cardId) return c;
     const nextUpdatedAt = Math.max(nowMs, (c.updatedAt ?? 0) + 1);
     if (tx.mode === 'CRAM') {
+      const hasNewerContentEdit =
+        (c.contentUpdatedAt ?? 0) > (snap.contentUpdatedAt ?? 0);
       return {
-        ...tx.updatedCardSnapshot,
+        ...c,
+        cramDifficulty: snap.cramDifficulty,
+        cramReviewCount: snap.cramReviewCount,
+        typeMetadataJson: hasNewerContentEdit
+          ? mergeMcqStudentEvidencePreservingContent(c.typeMetadataJson, snap.typeMetadataJson)
+          : snap.typeMetadataJson,
         updatedAt: nextUpdatedAt,
         lastCramStudiedAt: Math.max(nowMs, (c.lastCramStudiedAt ?? 0) + 1),
       };
     }
+    const hasNewerContentEdit =
+      (c.contentUpdatedAt ?? 0) > (snap.contentUpdatedAt ?? 0);
+    const cramUnchangedSinceRollback =
+      c.cramDifficulty === tx.previousCardSnapshot.cramDifficulty &&
+      c.cramReviewCount === tx.previousCardSnapshot.cramReviewCount &&
+      c.lastCramStudiedAt === tx.previousCardSnapshot.lastCramStudiedAt;
     return {
-      ...tx.updatedCardSnapshot,
+      ...c,
+      status: snap.status,
+      difficulty: snap.difficulty,
+      stability: snap.stability,
+      intervalDays: snap.intervalDays,
+      previousIntervalDays: snap.previousIntervalDays,
+      learningStepIndex: snap.learningStepIndex,
+      reviewCount: snap.reviewCount,
+      correctCount: snap.correctCount,
+      lapses: snap.lapses,
+      lastReviewedAt: snap.lastReviewedAt,
+      dueAt: snap.dueAt,
+      ...(cramUnchangedSinceRollback ? { cramDifficulty: snap.cramDifficulty } : {}),
+      typeMetadataJson: hasNewerContentEdit
+        ? mergeMcqStudentEvidencePreservingContent(c.typeMetadataJson, snap.typeMetadataJson)
+        : snap.typeMetadataJson,
       updatedAt: nextUpdatedAt,
       fsrsStateUpdatedAt: Math.max(nowMs, (c.fsrsStateUpdatedAt ?? c.lastReviewedAt ?? 0) + 1),
     };

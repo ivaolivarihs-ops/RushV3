@@ -440,7 +440,7 @@ class ApkgPackageManager(
                             val f = noteAttachmentStorage.getFile(safeName)
                             if (f.exists() && f.length() > 0L) {
                                 noteMediaFiles.add(safeName to f)
-                                val sha = runCatching { sha256Hex(f.readBytes()) }.getOrDefault("")
+                                val sha = runCatching { NoteAttachmentStorage.sha256Hex(f) }.getOrDefault("")
                                 noteAttachmentMetas.add(
                                     ApkgNoteAttachmentMeta(
                                         fileName = safeName,
@@ -643,7 +643,7 @@ class ApkgPackageManager(
 
             val deckNames = mutableMapOf<Long, String>()
             val cardsByDeckPath = linkedMapOf<String, MutableList<ImportedApkgCard>>()
-            val seenNotePerDeck = mutableSetOf<Pair<String, Long>>()
+            val seenCardPerDeck = mutableSetOf<Pair<String, Long>>()
 
             val db = SQLiteDatabase.openDatabase(chosenDb.path, null, SQLiteDatabase.OPEN_READONLY)
             try {
@@ -742,7 +742,7 @@ class ApkgPackageManager(
                 }
 
                 db.rawQuery(
-                    "SELECT n.id, n.mid, n.flds, c.id, c.did, c.type, c.due, c.ivl, c.factor, c.reps, c.lapses, c.data FROM cards c INNER JOIN notes n ON n.id = c.nid ORDER BY c.id ASC",
+                    "SELECT n.id, n.mid, n.flds, c.id, c.did, c.type, c.due, c.ivl, c.factor, c.reps, c.lapses, c.data, c.ord FROM cards c INNER JOIN notes n ON n.id = c.nid ORDER BY c.id ASC",
                     null
                 ).use { cursor ->
                     while (cursor.moveToNext()) {
@@ -758,19 +758,24 @@ class ApkgPackageManager(
                         val cReps = cursor.getInt(9)
                         val cLapses = cursor.getInt(10)
                         val cData = cursor.getString(11).orEmpty()
+                        val cOrd = if (cursor.columnCount > 12) cursor.getInt(12) else 0
 
                         val deckPath = deckNames[did]?.takeIf { it.isNotBlank() } ?: "Imported Anki Deck"
-                        if (!seenNotePerDeck.add(deckPath to nid)) continue
+                        if (!seenCardPerDeck.add(deckPath to cid)) continue
 
                         val parts = flds.split("\u001f")
-                        val rawFront = parts.getOrNull(0).orEmpty()
-                        val rawBack = parts.getOrNull(1).orEmpty()
+                        val field0 = parts.getOrNull(0).orEmpty()
+                        val field1 = parts.getOrNull(1).orEmpty()
+                        val isClozeModel = (mid in clozeModelIds) || ClozeParser.hasClozeSyntax(htmlToRushText(field0))
+                        val isReversedSibling = !isClozeModel && cOrd == 1 && field1.isNotBlank()
+                        val rawFront = if (isReversedSibling) field1 else field0
+                        val rawBack = if (isReversedSibling) field0 else field1
 
                         val frontImgs = extractImgTags(rawFront).mapNotNull { originalNameToStoredFile[it] }
                         val backImgs = extractImgTags(rawBack).mapNotNull { originalNameToStoredFile[it] }
 
                         val frontText = htmlToRushText(rawFront).ifBlank { if (frontImgs.isNotEmpty()) "[Image]" else "" }
-                        val isCloze = (mid in clozeModelIds) || ClozeParser.hasClozeSyntax(frontText)
+                        val isCloze = isClozeModel || ClozeParser.hasClozeSyntax(frontText)
                         val backText = htmlToRushText(rawBack).ifBlank {
                             when {
                                 backImgs.isNotEmpty() -> "[Image]"
@@ -884,8 +889,8 @@ class ApkgPackageManager(
                         if (!stagedFile.exists() || stagedFile.length() == 0L) {
                             null
                         } else {
-                            noteAttachmentStorage.saveValidatedAttachmentBytes(
-                                bytes = stagedFile.readBytes(),
+                            noteAttachmentStorage.saveValidatedAttachmentFile(
+                                sourceFile = stagedFile,
                                 preferredFileName = safeName,
                                 displayName = resolvedDisplayName,
                                 mimeType = resolvedMimeType,
@@ -1830,11 +1835,23 @@ class ApkgPackageManager(
         if (mimeType.startsWith("image/", ignoreCase = true)) return true
         val ext = fileName.substringAfterLast('.', "").lowercase()
         if (ext in setOf("webp", "png", "jpg", "jpeg", "gif", "bmp")) return true
-        return ext in setOf("pdf", "doc", "docx") && mimeType.lowercase() in setOf(
+        val lowerMime = mimeType.lowercase()
+        val allowedDocExts = setOf("pdf", "doc", "docx", "txt", "md", "markdown", "csv", "rtf")
+        val allowedDocMimes = setOf(
             "application/pdf",
             "application/msword",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "application/vnd.ms-word",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "text/plain",
+            "text/markdown",
+            "text/x-markdown",
+            "text/csv",
+            "text/comma-separated-values",
+            "application/rtf",
+            "text/rtf",
+            "application/octet-stream"
         )
+        return ext in allowedDocExts && (lowerMime.isBlank() || lowerMime in allowedDocMimes)
     }
 
     private fun sanitizePortableAttachmentName(raw: String): String? {

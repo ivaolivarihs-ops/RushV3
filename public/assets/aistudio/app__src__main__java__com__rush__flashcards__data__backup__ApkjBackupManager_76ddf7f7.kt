@@ -643,13 +643,15 @@ class ApkjBackupManager(
             decks = selectedDecks,
             cards = scopedCards,
             cardImages = fullPayload.cardImages.filter { it.cardId in scopedCardIds },
-            reviewHistory = fullPayload.reviewHistory.filter { it.deckId in deckIdSet },
+            reviewHistory = fullPayload.reviewHistory.filter { it.deckId in deckIdSet && it.cardId in scopedCardIds },
             settings = emptyList(),
             diagnosticAssessments = emptyList(),
             diagnosticQuestionResults = emptyList(),
             deckNotes = fullPayload.deckNotes.filter { it.deckId in deckIdSet },
             cramSessions = scopedSessions,
-            cramQuestionStates = fullPayload.cramQuestionStates.filter { it.sessionId in scopedSessionIds },
+            cramQuestionStates = fullPayload.cramQuestionStates.filter {
+                it.sessionId in scopedSessionIds && it.cardId in scopedCardIds
+            },
             activityLogs = emptyList(),
             fsrsParameterSets = fullPayload.fsrsParameterSets,
             categorizationMetadata = scopedCategorization

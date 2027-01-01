@@ -1,9 +1,11 @@
 import type {
   CardEntity,
   CategoryEntity,
+  DeckCategorizationRecord,
   DeckEntity,
   RushCollection,
 } from '../types/rush';
+import { decodeNoteDocument, extractAttachmentFileNames } from './noteCodec';
 import { createUuid } from './sha256';
 
 export type TrashItemType = 'DECK' | 'FLASHCARD' | 'CATEGORY';
@@ -64,6 +66,7 @@ export interface PermanentDeleteOutcome {
   deletedDecks: number;
   deletedCards: number;
   deletedCategories: number;
+  removedAttachmentKeys: string[];
 }
 
 const RECOVERED_DECK_TITLE = 'Recovered Cards';
@@ -501,6 +504,7 @@ export function permanentlyDeleteTrashSelection(
     deckIds: readonly string[];
     cardIds: readonly string[];
     categoryIds: readonly string[];
+    deleteSoftDeletedNotes?: boolean;
     nowMs?: number;
   },
 ): PermanentDeleteOutcome {
@@ -551,6 +555,71 @@ export function permanentlyDeleteTrashSelection(
       .map((cat) => cat.id),
   );
 
+  // Partition card images & deck notes so we can identify truly orphaned IndexedDB attachments
+  const survivingCardImages = collection.cardImages.filter((img) => !deletedCardIds.has(img.cardId));
+  const removedCardImages = collection.cardImages.filter((img) => deletedCardIds.has(img.cardId));
+
+  const survivingDeckNotes = collection.deckNotes.filter((n) => {
+    if (deckDeleteSet.has(n.deckId)) return false;
+    if (selection.deleteSoftDeletedNotes && n.deletedAt != null) return false;
+    return true;
+  });
+  const removedDeckNotes = collection.deckNotes.filter(
+    (n) => deckDeleteSet.has(n.deckId) || (Boolean(selection.deleteSoftDeletedNotes) && n.deletedAt != null),
+  );
+
+  // Cascade-prune Cram sessions & question states belonging to deleted decks or deleted cards
+  const deletedCramSessionIds = new Set<string>();
+  const survivingCramSessions = (collection.cramSessions ?? []).filter((s) => {
+    if (deckDeleteSet.has(s.deckId)) {
+      deletedCramSessionIds.add(s.id);
+      return false;
+    }
+    return true;
+  });
+  const survivingCramQuestionStates = (collection.cramQuestionStates ?? []).filter(
+    (q) => !deletedCramSessionIds.has(q.sessionId) && !deletedCardIds.has(q.cardId),
+  );
+
+  // Prune categorizationMetadata records for permanently deleted decks
+  let nextCategorizationMetadata = collection.categorizationMetadata;
+  if (nextCategorizationMetadata && deckDeleteSet.size > 0) {
+    const nextRecords: Record<string, DeckCategorizationRecord> = {};
+    for (const [deckId, rec] of Object.entries(nextCategorizationMetadata.records)) {
+      if (!deckDeleteSet.has(deckId)) {
+        nextRecords[deckId] = rec;
+      }
+    }
+    nextCategorizationMetadata = {
+      ...nextCategorizationMetadata,
+      records: nextRecords,
+    };
+  }
+
+  // Compute attachment storage keys no longer referenced by any surviving image or note
+  const survivingAttachmentKeys = new Set<string>();
+  for (const img of survivingCardImages) {
+    if (img.fileName) survivingAttachmentKeys.add(img.fileName);
+  }
+  for (const note of survivingDeckNotes) {
+    for (const key of extractAttachmentFileNames(decodeNoteDocument(note.contentJson))) {
+      if (key) survivingAttachmentKeys.add(key);
+    }
+  }
+  const removedAttachmentKeySet = new Set<string>();
+  for (const img of removedCardImages) {
+    if (img.fileName && !survivingAttachmentKeys.has(img.fileName)) {
+      removedAttachmentKeySet.add(img.fileName);
+    }
+  }
+  for (const note of removedDeckNotes) {
+    for (const key of extractAttachmentFileNames(decodeNoteDocument(note.contentJson))) {
+      if (key && !survivingAttachmentKeys.has(key)) {
+        removedAttachmentKeySet.add(key);
+      }
+    }
+  }
+
   return {
     collection: {
       ...collection,
@@ -574,16 +643,24 @@ export function permanentlyDeleteTrashSelection(
         ...c,
         categoryId: c.categoryId && deletedCategoryIds.has(c.categoryId) ? null : c.categoryId,
       })),
-      cardImages: collection.cardImages.filter((img) => !deletedCardIds.has(img.cardId)),
-      deckNotes: collection.deckNotes.filter((n) => !deckDeleteSet.has(n.deckId)),
+      cardImages: survivingCardImages,
+      deckNotes: survivingDeckNotes,
       reviewHistory: collection.reviewHistory.filter(
         (r) => !deletedCardIds.has(r.cardId) && !deckDeleteSet.has(r.deckId),
       ),
       categories: survivingCategories,
+      ...(collection.cramSessions !== undefined ? { cramSessions: survivingCramSessions } : {}),
+      ...(collection.cramQuestionStates !== undefined
+        ? { cramQuestionStates: survivingCramQuestionStates }
+        : {}),
+      ...(nextCategorizationMetadata !== undefined
+        ? { categorizationMetadata: nextCategorizationMetadata }
+        : {}),
     },
     deletedDecks: deckDeleteSet.size,
     deletedCards: deletedCardIds.size,
     deletedCategories: deletedCategoryIds.size,
+    removedAttachmentKeys: Array.from(removedAttachmentKeySet),
   };
 }
 
@@ -592,6 +669,7 @@ export function emptyTrash(collection: RushCollection, nowMs = Date.now()): Perm
     deckIds: collection.decks.filter((d) => d.deletedAt != null).map((d) => d.id),
     cardIds: collection.cards.filter((c) => c.deletedAt != null).map((c) => c.id),
     categoryIds: collection.categories.filter((c) => c.deletedAt != null).map((c) => c.id),
+    deleteSoftDeletedNotes: true,
     nowMs,
   });
 }
@@ -625,7 +703,13 @@ export function purgeExpiredTrashItems(
 ): PermanentDeleteOutcome {
   const normalized = normalizeTrashRetentionDays(retentionDays);
   if (normalized <= 0) {
-    return { collection, deletedDecks: 0, deletedCards: 0, deletedCategories: 0 };
+    return {
+      collection,
+      deletedDecks: 0,
+      deletedCards: 0,
+      deletedCategories: 0,
+      removedAttachmentKeys: [],
+    };
   }
   const records = buildUnifiedTrashRecords(
     collection.decks,
@@ -634,7 +718,13 @@ export function purgeExpiredTrashItems(
   );
   const expired = findExpiredTrashRecords(records, normalized, nowMs);
   if (expired.length === 0) {
-    return { collection, deletedDecks: 0, deletedCards: 0, deletedCategories: 0 };
+    return {
+      collection,
+      deletedDecks: 0,
+      deletedCards: 0,
+      deletedCategories: 0,
+      removedAttachmentKeys: [],
+    };
   }
   return permanentlyDeleteTrashSelection(collection, {
     deckIds: expired.filter((r): r is TrashDeckRecord => r.type === 'DECK').map((r) => r.deck.id),

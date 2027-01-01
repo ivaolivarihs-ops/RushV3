@@ -587,7 +587,7 @@ export function buildHeatmapCounts(
   const counts = new Map<string, number>();
   const seenIds = new Set<string>();
   for (const h of reviewHistory) {
-    if (!h || h.deletedAt || h.reviewType === 'CRAM') continue;
+    if (!h || h.deletedAt || (h.reviewType && h.reviewType !== 'SCHEDULED')) continue;
     if (h.id) {
       if (seenIds.has(h.id)) continue;
       seenIds.add(h.id);

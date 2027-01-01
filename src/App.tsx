@@ -74,6 +74,7 @@ import { buildUniqueQuickDeckTitle, createQuickDeckEntity } from './utils/quickD
 import { createUuid } from './utils/sha256';
 import {
   clearLastStoragePersistenceError,
+  deleteAttachment,
   flushPendingCollectionSaves,
   loadCollectionFromIndexedDb,
   persistCollectionDurably,
@@ -183,6 +184,9 @@ export default function App() {
         const syncedSaved = syncDetectedCategoriesIntoCollection(saved);
         const retention = normalizeTrashRetentionDays(syncedSaved.settings.trashRetentionDays);
         const purged = retention > 0 ? purgeExpiredTrashItems(syncedSaved, retention) : null;
+        if (purged && purged.removedAttachmentKeys.length > 0) {
+          void Promise.allSettled(purged.removedAttachmentKeys.map((k) => deleteAttachment(k)));
+        }
         const finalSaved = purged ? purged.collection : syncedSaved;
         if (finalSaved !== saved) {
           saveCollectionToStorage(finalSaved);
@@ -911,6 +915,10 @@ export default function App() {
       const updatedCard: CardEntity = {
         ...target,
         typeMetadataJson: ctx.nextTypeMetadataJson,
+        contentUpdatedAt:
+          target.contentUpdatedAt && target.contentUpdatedAt > 0
+            ? target.contentUpdatedAt
+            : target.updatedAt,
         lastCramStudiedAt: effectiveMode === 'CRAM' ? now : target.lastCramStudiedAt,
         updatedAt: now,
       };
@@ -1506,13 +1514,18 @@ export default function App() {
             const deletedAt = Date.now();
             commit((prev) => ({
               ...prev,
-              cards: prev.cards.map((c) => (c.id === cardId ? { ...c, deletedAt } : c)),
+              cards: prev.cards.map((c) =>
+                c.id === cardId ? { ...c, deletedAt, updatedAt: deletedAt } : c,
+              ),
             }));
             notify('Moved flashcard to Trash', () => {
+              const restoredAt = Date.now();
               commit((prev) => ({
                 ...prev,
                 cards: prev.cards.map((c) =>
-                  c.id === cardId && c.deletedAt === deletedAt ? { ...c, deletedAt: null } : c,
+                  c.id === cardId && c.deletedAt === deletedAt
+                    ? { ...c, deletedAt: null, updatedAt: restoredAt }
+                    : c,
                 ),
               }));
               notify('Flashcard restored');
@@ -1558,14 +1571,17 @@ export default function App() {
             commit((prev) => ({
               ...prev,
               deckNotes: prev.deckNotes.map((n) =>
-                n.id === noteId ? { ...n, deletedAt } : n,
+                n.id === noteId ? { ...n, deletedAt, updatedAt: deletedAt } : n,
               ),
             }));
             notify('Note moved to Trash', () => {
+              const restoredAt = Date.now();
               commit((prev) => ({
                 ...prev,
                 deckNotes: prev.deckNotes.map((n) =>
-                  n.id === noteId && n.deletedAt === deletedAt ? { ...n, deletedAt: null } : n,
+                  n.id === noteId && n.deletedAt === deletedAt
+                    ? { ...n, deletedAt: null, updatedAt: restoredAt }
+                    : n,
                 ),
               }));
               notify('Note restored');
@@ -1698,6 +1714,9 @@ export default function App() {
             };
             const purged =
               normalized > 0 ? purgeExpiredTrashItems(updated, normalized) : null;
+            if (purged && purged.removedAttachmentKeys.length > 0) {
+              void Promise.allSettled(purged.removedAttachmentKeys.map((k) => deleteAttachment(k)));
+            }
             const next = purged ? purged.collection : updated;
             setCollection(next);
             saveCollectionToStorage(next);
@@ -1770,6 +1789,9 @@ export default function App() {
               cardIds: [],
               categoryIds: [],
             });
+            if (res.removedAttachmentKeys.length > 0) {
+              void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
+            }
             setCollection(res.collection);
             saveCollectionToStorage(res.collection);
             notify('Deck permanently deleted');
@@ -1780,6 +1802,9 @@ export default function App() {
               cardIds: [cardId],
               categoryIds: [],
             });
+            if (res.removedAttachmentKeys.length > 0) {
+              void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
+            }
             setCollection(res.collection);
             saveCollectionToStorage(res.collection);
             notify('Flashcard permanently deleted');
@@ -1790,18 +1815,27 @@ export default function App() {
               cardIds: [],
               categoryIds: [categoryId],
             });
+            if (res.removedAttachmentKeys.length > 0) {
+              void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
+            }
             setCollection(res.collection);
             saveCollectionToStorage(res.collection);
             notify('Category permanently deleted');
           }}
           onPermanentDeleteSelection={(selection) => {
             const res = permanentlyDeleteTrashSelection(collection, selection);
+            if (res.removedAttachmentKeys.length > 0) {
+              void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
+            }
             setCollection(res.collection);
             saveCollectionToStorage(res.collection);
             notify('Selected items permanently deleted');
           }}
           onEmptyTrash={() => {
             const res = emptyTrash(collection);
+            if (res.removedAttachmentKeys.length > 0) {
+              void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
+            }
             setCollection(res.collection);
             saveCollectionToStorage(res.collection);
             notify('Trash emptied');

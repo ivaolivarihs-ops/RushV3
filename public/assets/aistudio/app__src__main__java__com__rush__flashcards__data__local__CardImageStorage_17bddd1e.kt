@@ -17,7 +17,21 @@ class CardImageStorage(private val context: Context) {
         File(context.filesDir, "card_images").apply { mkdirs() }
     }
 
-    fun getFile(fileName: String): File = File(imageDir, fileName)
+    fun getFile(fileName: String): File {
+        val safeName = File(fileName.trim().replace('\\', '/')).name
+        if (safeName.isBlank() || safeName == "." || safeName == "..") {
+            return File(imageDir, "__invalid_card_image__")
+        }
+        val candidate = File(imageDir, safeName)
+        val baseCanonical = imageDir.canonicalPath
+        val candidateCanonical = candidate.canonicalPath
+        if (candidateCanonical != baseCanonical &&
+            !candidateCanonical.startsWith(baseCanonical + File.separator)
+        ) {
+            return File(imageDir, "__invalid_card_image__")
+        }
+        return candidate
+    }
 
     /**
      * Copies and resizes/compresses an image from a device gallery/storage Uri

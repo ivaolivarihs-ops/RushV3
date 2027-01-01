@@ -28,10 +28,20 @@ interface ReviewHistoryDao {
     """)
     fun observeRecentHistory(): Flow<List<ReviewHistoryItem>>
 
-    @Query("SELECT reviewedAt FROM review_history WHERE deletedAt IS NULL AND reviewType != 'CRAM' ORDER BY reviewedAt ASC")
+    @Query("""
+        SELECT rh.reviewedAt FROM review_history rh
+        INNER JOIN decks d ON d.id = rh.deckId
+        WHERE rh.deletedAt IS NULL AND rh.reviewType = 'SCHEDULED' AND d.deletedAt IS NULL AND d.isArchived = 0
+        ORDER BY rh.reviewedAt ASC
+    """)
     fun observeAllReviewedTimestamps(): Flow<List<Long>>
 
-    @Query("SELECT reviewedAt, reviewedLocalDate FROM review_history WHERE deletedAt IS NULL AND reviewType != 'CRAM' ORDER BY reviewedAt ASC")
+    @Query("""
+        SELECT rh.reviewedAt, rh.reviewedLocalDate FROM review_history rh
+        INNER JOIN decks d ON d.id = rh.deckId
+        WHERE rh.deletedAt IS NULL AND rh.reviewType = 'SCHEDULED' AND d.deletedAt IS NULL AND d.isArchived = 0
+        ORDER BY rh.reviewedAt ASC
+    """)
     fun observeHeatmapRecords(): Flow<List<HeatmapReviewStamp>>
 
     @Query("SELECT * FROM review_history WHERE deletedAt IS NULL ORDER BY reviewedAt ASC")
@@ -85,9 +95,17 @@ interface ReviewHistoryDao {
     @Query("DELETE FROM review_history")
     suspend fun deleteAll()
 
-    @Query("SELECT COUNT(*) FROM review_history WHERE deletedAt IS NULL AND reviewType != 'CRAM'")
+    @Query("""
+        SELECT COUNT(*) FROM review_history rh
+        INNER JOIN decks d ON d.id = rh.deckId
+        WHERE rh.deletedAt IS NULL AND rh.reviewType = 'SCHEDULED' AND d.deletedAt IS NULL AND d.isArchived = 0
+    """)
     fun observeTotalReviewsCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM review_history WHERE deletedAt IS NULL AND reviewType != 'CRAM' AND rating != 'AGAIN'")
+    @Query("""
+        SELECT COUNT(*) FROM review_history rh
+        INNER JOIN decks d ON d.id = rh.deckId
+        WHERE rh.deletedAt IS NULL AND rh.reviewType = 'SCHEDULED' AND rh.rating != 'AGAIN' AND d.deletedAt IS NULL AND d.isArchived = 0
+    """)
     fun observeKnownReviewsCount(): Flow<Int>
 }

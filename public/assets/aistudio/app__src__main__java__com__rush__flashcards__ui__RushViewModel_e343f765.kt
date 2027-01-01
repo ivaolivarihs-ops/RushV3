@@ -1917,7 +1917,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                                 val nextStates = if (existingState != null) {
                                     _activeMcqCramSession.value.questionStatesByCardId + (
                                         redone.updatedCardState.id to existingState.copy(
-                                            selectedChoiceLabel = redone.newSelectedChoiceLabel ?: existingState.selectedChoiceLabel,
+                                            selectedChoiceLabel = redone.newSelectedChoiceLabel,
                                             evaluation = nextEval,
                                             isSkipped = nextEval == null,
                                             isRationaleRevealed = if (nextEval != null) true else redone.previousIsRationaleRevealed
@@ -1928,15 +1928,18 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                                 val targetIndex = redone.cardIndex.coerceIn(0, (updatedCards.size - 1).coerceAtLeast(0))
                                 repo.updateCramSessionProgress(redone.sessionId, targetIndex)
+                                val nowMs = System.currentTimeMillis()
                                 _activeMcqCramSession.update { st ->
-                                    val summary = CramSessionEngine.computeScoreSummary(
-                                        st.session?.totalQuestions ?: updatedCards.size,
-                                        nextStates.values
-                                    )
+                                    val totalQ = st.session?.totalQuestions ?: updatedCards.size
+                                    val summary = CramSessionEngine.computeScoreSummary(totalQ, nextStates.values)
+                                    val resolvedCount = nextStates.values.count { it.evaluation != null || it.isSkipped }
+                                    val allResolved = totalQ > 0 && resolvedCount >= totalQ
                                     st.copy(
                                         orderedCards = updatedCards,
                                         questionStatesByCardId = nextStates,
                                         session = st.session?.copy(
+                                            status = if (allResolved) CramSessionStatus.COMPLETED else CramSessionStatus.IN_PROGRESS,
+                                            completedAt = if (allResolved) (st.session.completedAt ?: nowMs) else null,
                                             currentIndex = targetIndex,
                                             evaluatedCount = summary.evaluatedCount,
                                             correctCount = summary.correctCount,
@@ -1965,6 +1968,55 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun syncActiveCramUiForGlobalUndoRedo(
+        action: UndoableAction.CramEvaluationAction,
+        isRedo: Boolean
+    ) {
+        val currentUi = _activeMcqCramSession.value
+        if (currentUi.session?.id != action.sessionId) return
+        val restoredCard = if (isRedo) action.updatedCardState else action.previousCardState
+        val updatedCards = currentUi.orderedCards.map { c ->
+            if (c.id == restoredCard.id) restoredCard else c
+        }
+        val existingState = currentUi.questionStatesByCardId[restoredCard.id]
+        val targetEvalName = if (isRedo) action.newEvaluationName else action.previousEvaluationName
+        val targetEval = targetEvalName?.let { runCatching { CramEvaluation.valueOf(it) }.getOrNull() }
+        val nextStates = if (existingState != null) {
+            currentUi.questionStatesByCardId + (
+                restoredCard.id to existingState.copy(
+                    selectedChoiceLabel = if (isRedo) action.newSelectedChoiceLabel else action.previousSelectedChoiceLabel,
+                    evaluation = targetEval,
+                    isSkipped = if (isRedo) (targetEval == null) else action.previousIsSkipped,
+                    isRationaleRevealed = if (isRedo && targetEval != null) true else action.previousIsRationaleRevealed
+                )
+            )
+        } else {
+            currentUi.questionStatesByCardId
+        }
+        val targetIndex = action.cardIndex.coerceIn(0, (updatedCards.size - 1).coerceAtLeast(0))
+        val nowMs = System.currentTimeMillis()
+        _activeMcqCramSession.update { st ->
+            val totalQ = st.session?.totalQuestions ?: updatedCards.size
+            val summary = CramSessionEngine.computeScoreSummary(totalQ, nextStates.values)
+            val resolvedCount = nextStates.values.count { it.evaluation != null || it.isSkipped }
+            val allResolved = isRedo && totalQ > 0 && resolvedCount >= totalQ
+            st.copy(
+                orderedCards = updatedCards,
+                questionStatesByCardId = nextStates,
+                session = st.session?.copy(
+                    status = if (allResolved) CramSessionStatus.COMPLETED else CramSessionStatus.IN_PROGRESS,
+                    completedAt = if (allResolved) (st.session.completedAt ?: nowMs) else null,
+                    currentIndex = targetIndex,
+                    evaluatedCount = summary.evaluatedCount,
+                    correctCount = summary.correctCount,
+                    wrongCount = summary.wrongCount,
+                    scoreOutOf100 = summary.scoreOutOf100,
+                    accuracyPercent = summary.accuracyPercent
+                )
+            )
+        }
+    }
+
     fun undo() {
         viewModelScope.launch {
             undoRedoMutex.withLock {
@@ -1975,9 +2027,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                         cramWriteMutex.withLock {
                             cramMutationSeq.incrementAndGet()
                             repo.applyUndo(action)
+                            syncActiveCramUiForGlobalUndoRedo(action, isRedo = false)
                         }
+                        _reviewerHistorySyncEvent.value = ReviewerHistorySyncEvent(action = action, isRedo = false)
                     } else {
                         repo.applyUndo(action)
+                        if (action is UndoableAction.ReviewAction) {
+                            _reviewerHistorySyncEvent.value = ReviewerHistorySyncEvent(action = action, isRedo = false)
+                        }
                     }
                     undoRedoManager.commitPopUndo(action)
                     analyticsDirty = true
@@ -2019,13 +2076,20 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     val redoneAction = if (action is UndoableAction.CramEvaluationAction) {
                         cramWriteMutex.withLock {
                             cramMutationSeq.incrementAndGet()
-                            repo.applyRedo(action)
+                            val redone = repo.applyRedo(action)
+                            if (redone is UndoableAction.CramEvaluationAction) {
+                                syncActiveCramUiForGlobalUndoRedo(redone, isRedo = true)
+                            }
+                            redone
                         }
                     } else {
                         repo.applyRedo(action)
                     }
                     undoRedoManager.commitPopRedo(action, redoneAction)
                     analyticsDirty = true
+                    if (redoneAction is UndoableAction.CramEvaluationAction || redoneAction is UndoableAction.ReviewAction) {
+                        _reviewerHistorySyncEvent.value = ReviewerHistorySyncEvent(action = redoneAction, isRedo = true)
+                    }
                 } finally {
                     undoRedoManager.endApplying()
                     syncUndoState()

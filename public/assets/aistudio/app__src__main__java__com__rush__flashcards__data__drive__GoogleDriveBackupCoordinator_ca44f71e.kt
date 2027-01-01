@@ -725,11 +725,15 @@ class GoogleDriveBackupCoordinator(
                                 statusText = "Syncing ${index + 1}/${pendingFiles.size}: ${file.name}..."
                             )
                         }
-                        val localApkg = File(mergeDir, "sync_${index}_${file.name}")
+                        val localApkg = safeStagingFile(mergeDir, file.name, "sync_${index}_")
                         val isLegacyApkg = file.name.endsWith(".apkg", ignoreCase = true)
                         val localMeta = if (isLegacyApkg) {
                             file.companionMetaFileId?.let {
-                                File(mergeDir, "sync_${index}_${RushSyncMetadata.companionFilenameFor(file.name)}")
+                                safeStagingFile(
+                                    mergeDir,
+                                    RushSyncMetadata.companionFilenameFor(file.name),
+                                    "sync_${index}_"
+                                )
                             }
                         } else null
                         try {
@@ -1199,6 +1203,25 @@ class GoogleDriveBackupCoordinator(
         }
     }
 
+    private fun safeStagingFile(baseDir: File, rawName: String, prefix: String = ""): File {
+        val baseName = File(rawName.trim().replace('\\', '/')).name
+        val sanitized = baseName
+            .replace("..", "_")
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .trim('_')
+            .ifBlank { "backup.rush" }
+        val candidate = File(baseDir, "$prefix$sanitized")
+        val baseCanonical = baseDir.canonicalPath
+        val candidateCanonical = candidate.canonicalPath
+        require(
+            candidateCanonical == baseCanonical ||
+                candidateCanonical.startsWith(baseCanonical + File.separator)
+        ) {
+            "Unsafe staging path for Drive file"
+        }
+        return candidate
+    }
+
     fun prepareRestoreFromDrive(file: DriveBackupFile) {
         scope.launch {
             if (!checkCurrentlyOnline()) {
@@ -1215,11 +1238,11 @@ class GoogleDriveBackupCoordinator(
                     )
                 }
                 val restoreDir = File(cacheDir, "gdrive_restore").apply { mkdirs() }
-                val localApkg = File(restoreDir, file.name)
+                val localApkg = safeStagingFile(restoreDir, file.name)
                 val isLegacyApkg = file.name.endsWith(".apkg", ignoreCase = true)
                 val localMeta = if (isLegacyApkg) {
                     file.companionMetaFileId?.let {
-                        File(restoreDir, RushSyncMetadata.companionFilenameFor(file.name))
+                        safeStagingFile(restoreDir, RushSyncMetadata.companionFilenameFor(file.name))
                     }
                 } else null
 
