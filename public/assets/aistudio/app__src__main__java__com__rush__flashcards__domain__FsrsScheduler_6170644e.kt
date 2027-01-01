@@ -340,6 +340,13 @@ object FsrsScheduler {
         dueAt: Long,
         nowMs: Long
     ): SchedulingOutcome {
+        val frozenContentUpdatedAt = if (card.contentUpdatedAt > 0L) {
+            card.contentUpdatedAt
+        } else if (card.updatedAt > 0L) {
+            card.updatedAt
+        } else {
+            card.createdAt
+        }
         val preliminary = card.copy(
             status = status,
             difficulty = difficulty,
@@ -352,6 +359,7 @@ object FsrsScheduler {
             lapses = card.lapses + if (rating == ReviewRating.AGAIN && card.status == CardStatus.REVIEW) 1 else 0,
             lastReviewedAt = nowMs,
             dueAt = dueAt,
+            contentUpdatedAt = frozenContentUpdatedAt,
             updatedAt = nowMs,
             fsrsStateUpdatedAt = nowMs
         )

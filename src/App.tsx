@@ -197,7 +197,10 @@ export default function App() {
           applyThemeToDocument(getThemeByKey(finalSaved.settings.themeKey));
           applyTextScaleToDocument(finalSaved.settings.textScale);
           const removedTotal = purged
-            ? purged.deletedDecks + purged.deletedCards + purged.deletedCategories
+            ? purged.deletedDecks +
+              purged.deletedCards +
+              purged.deletedCategories +
+              (purged.deletedNotes ?? 0)
             : 0;
           if (removedTotal > 0) {
             notify(`Auto-cleaned ${removedTotal} expired Trash item(s)`);
@@ -1105,11 +1108,18 @@ export default function App() {
     const deck = currentCollection.decks.find((d) => d.id === target.deckId);
     const now = Date.now();
     const txId = createUuid();
+    const frozenContentUpdatedAt =
+      target.contentUpdatedAt && target.contentUpdatedAt > 0
+        ? target.contentUpdatedAt
+        : target.updatedAt && target.updatedAt > 0
+          ? target.updatedAt
+          : target.createdAt;
     const nextCard: CardEntity = {
       ...target,
       cramDifficulty: difficulty,
       cramReviewCount: target.cramReviewCount + 1,
       lastCramStudiedAt: now,
+      contentUpdatedAt: frozenContentUpdatedAt,
       updatedAt: now,
     };
     const preSnapshot = ctx?.preJudgmentCardSnapshot
@@ -1191,6 +1201,12 @@ export default function App() {
       );
       const now = Math.max(Date.now(), maxExistingRevertedAt + 1);
 
+      const liveCards = collectionRef.current?.cards ?? [];
+      const liveHistory = collectionRef.current?.reviewHistory ?? [];
+      const previewRolled = applyReversibleReviewRollback(tx, liveCards, liveHistory, now);
+      const mergedRestoredCard =
+        previewRolled.cards.find((c) => c.id === tx.cardId) ?? { ...tx.previousCardSnapshot };
+
       commit((prev) => {
         const rolled = applyReversibleReviewRollback(tx, prev.cards, prev.reviewHistory, now);
         if (rolled.alreadyReverted) return prev;
@@ -1222,7 +1238,7 @@ export default function App() {
         completedCount: tx.previousCompletedCount,
         selectedChoices: [...tx.previousSelectedChoices],
         judgment: tx.previousJudgment,
-        restoredCard: { ...tx.previousCardSnapshot },
+        restoredCard: { ...mergedRestoredCard },
       });
       notify('Reverted last action');
     },
@@ -1266,6 +1282,18 @@ export default function App() {
               return { ...clean, id: freshHistoryId, deletedAt: null };
             })()
           : tx.createdHistoryEntry ?? null;
+
+      const liveCards = collectionRef.current?.cards ?? [];
+      const liveHistory = collectionRef.current?.reviewHistory ?? [];
+      const previewRedone = applyReversibleReviewRedo(
+        tx,
+        liveCards,
+        liveHistory,
+        now,
+        freshHistoryId,
+      );
+      const mergedRedoneCard =
+        previewRedone.cards.find((c) => c.id === tx.cardId) ?? { ...tx.updatedCardSnapshot };
 
       commit((prev) => {
         const redone = applyReversibleReviewRedo(
@@ -1318,7 +1346,7 @@ export default function App() {
         completedCount: tx.newCompletedCount ?? tx.previousCompletedCount,
         selectedChoices: [...tx.previousSelectedChoices],
         judgment: tx.newJudgment !== undefined ? tx.newJudgment : tx.previousJudgment,
-        restoredCard: { ...tx.updatedCardSnapshot },
+        restoredCard: { ...mergedRedoneCard },
       });
       notify('Redid action');
     },
@@ -1739,13 +1767,15 @@ export default function App() {
               void Promise.allSettled(purged.removedAttachmentKeys.map((k) => deleteAttachment(k)));
             }
             const next = purged ? purged.collection : updated;
-            setCollection(next);
-            saveCollectionToStorage(next);
+            commit(() => next);
             if (normalized === 0) {
               notify('Trash auto-cleanup turned off');
             } else {
               const removed = purged
-                ? purged.deletedDecks + purged.deletedCards + purged.deletedCategories
+                ? purged.deletedDecks +
+                  purged.deletedCards +
+                  purged.deletedCategories +
+                  (purged.deletedNotes ?? 0)
                 : 0;
               notify(
                 removed > 0
@@ -1755,15 +1785,17 @@ export default function App() {
             }
           }}
           onRestoreDeck={(deckId) => {
-            const res = restoreDeckFromTrash(collection, deckId);
-            setCollection(res.collection);
-            saveCollectionToStorage(res.collection);
+            const base = collectionRef.current ?? collection;
+            const res = restoreDeckFromTrash(base, deckId);
+            const synced = syncDetectedCategoriesIntoCollection(res.collection);
+            commit(() => synced);
             notify(
               `Restored ${res.decksRestored} ${res.decksRestored === 1 ? 'deck' : 'decks'} (${res.cardsRestored} ${res.cardsRestored === 1 ? 'card' : 'cards'})`,
             );
           }}
           onRestoreCard={(cardId, options) => {
-            const res = restoreCardFromTrash(collection, cardId, options);
+            const base = collectionRef.current ?? collection;
+            const res = restoreCardFromTrash(base, cardId, options);
             if (res.kind === 'PARENT_IN_TRASH') {
               return { kind: 'PARENT_IN_TRASH', parentDeckTitle: res.parentDeckTitle };
             }
@@ -1771,16 +1803,13 @@ export default function App() {
               return { kind: 'PARENT_MISSING' };
             }
             if (res.kind === 'RESTORED_TO_ORIGINAL') {
-              setCollection(res.collection);
-              saveCollectionToStorage(res.collection);
+              commit(() => res.collection);
               notify(`Restored flashcard to "${res.deckTitle}"`);
             } else if (res.kind === 'RESTORED_WITH_PARENT_DECK') {
-              setCollection(res.collection);
-              saveCollectionToStorage(res.collection);
+              commit(() => syncDetectedCategoriesIntoCollection(res.collection));
               notify(`Restored "${res.deckTitle}" and flashcard`);
             } else if (res.kind === 'RESTORED_TO_RECOVERED_DECK') {
-              setCollection(res.collection);
-              saveCollectionToStorage(res.collection);
+              commit(() => res.collection);
               notify(`Restored flashcard to "${res.deckTitle}"`);
             }
             return { kind: 'DONE' };
@@ -1795,17 +1824,18 @@ export default function App() {
             notify('Category restored');
           }}
           onRestoreNote={(noteId) => {
-            const res = restoreNoteFromTrash(collection, noteId);
+            const base = collectionRef.current ?? collection;
+            const res = restoreNoteFromTrash(base, noteId);
             if (res.restored) {
-              setCollection(res.collection);
-              saveCollectionToStorage(res.collection);
+              commit(() => res.collection);
               notify(`Restored note to "${res.deckTitle}"`);
             }
           }}
           onRestoreSelection={(selection) => {
-            const res = restoreTrashSelection(collection, selection);
-            setCollection(res.collection);
-            saveCollectionToStorage(res.collection);
+            const base = collectionRef.current ?? collection;
+            const res = restoreTrashSelection(base, selection);
+            const synced = syncDetectedCategoriesIntoCollection(res.collection);
+            commit(() => synced);
             const total =
               res.restoredDecks +
               res.restoredCards +
@@ -1817,7 +1847,8 @@ export default function App() {
             return { orphanCardsPending: res.orphanCardsPending };
           }}
           onPermanentDeleteDeck={(deckId) => {
-            const res = permanentlyDeleteTrashSelection(collection, {
+            const base = collectionRef.current ?? collection;
+            const res = permanentlyDeleteTrashSelection(base, {
               deckIds: [deckId],
               cardIds: [],
               categoryIds: [],
@@ -1825,12 +1856,12 @@ export default function App() {
             if (res.removedAttachmentKeys.length > 0) {
               void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
             }
-            setCollection(res.collection);
-            saveCollectionToStorage(res.collection);
+            commit(() => res.collection);
             notify('Deck permanently deleted');
           }}
           onPermanentDeleteCard={(cardId) => {
-            const res = permanentlyDeleteTrashSelection(collection, {
+            const base = collectionRef.current ?? collection;
+            const res = permanentlyDeleteTrashSelection(base, {
               deckIds: [],
               cardIds: [cardId],
               categoryIds: [],
@@ -1838,12 +1869,12 @@ export default function App() {
             if (res.removedAttachmentKeys.length > 0) {
               void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
             }
-            setCollection(res.collection);
-            saveCollectionToStorage(res.collection);
+            commit(() => res.collection);
             notify('Flashcard permanently deleted');
           }}
           onPermanentDeleteCategory={(categoryId) => {
-            const res = permanentlyDeleteTrashSelection(collection, {
+            const base = collectionRef.current ?? collection;
+            const res = permanentlyDeleteTrashSelection(base, {
               deckIds: [],
               cardIds: [],
               categoryIds: [categoryId],
@@ -1851,12 +1882,12 @@ export default function App() {
             if (res.removedAttachmentKeys.length > 0) {
               void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
             }
-            setCollection(res.collection);
-            saveCollectionToStorage(res.collection);
+            commit(() => res.collection);
             notify('Category permanently deleted');
           }}
           onPermanentDeleteNote={(noteId) => {
-            const res = permanentlyDeleteTrashSelection(collection, {
+            const base = collectionRef.current ?? collection;
+            const res = permanentlyDeleteTrashSelection(base, {
               deckIds: [],
               cardIds: [],
               categoryIds: [],
@@ -1865,26 +1896,25 @@ export default function App() {
             if (res.removedAttachmentKeys.length > 0) {
               void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
             }
-            setCollection(res.collection);
-            saveCollectionToStorage(res.collection);
+            commit(() => res.collection);
             notify('Note permanently deleted');
           }}
           onPermanentDeleteSelection={(selection) => {
-            const res = permanentlyDeleteTrashSelection(collection, selection);
+            const base = collectionRef.current ?? collection;
+            const res = permanentlyDeleteTrashSelection(base, selection);
             if (res.removedAttachmentKeys.length > 0) {
               void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
             }
-            setCollection(res.collection);
-            saveCollectionToStorage(res.collection);
+            commit(() => res.collection);
             notify('Selected items permanently deleted');
           }}
           onEmptyTrash={() => {
-            const res = emptyTrash(collection);
+            const base = collectionRef.current ?? collection;
+            const res = emptyTrash(base);
             if (res.removedAttachmentKeys.length > 0) {
               void Promise.allSettled(res.removedAttachmentKeys.map((k) => deleteAttachment(k)));
             }
-            setCollection(res.collection);
-            saveCollectionToStorage(res.collection);
+            commit(() => res.collection);
             notify('Trash emptied');
           }}
         />

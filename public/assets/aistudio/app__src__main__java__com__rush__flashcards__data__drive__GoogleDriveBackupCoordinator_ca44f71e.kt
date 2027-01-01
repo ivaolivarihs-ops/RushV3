@@ -1565,7 +1565,7 @@ class GoogleDriveBackupCoordinator(
                                 statusText = "Importing ${index + 1}/${files.size}: ${file.name}..."
                             )
                         }
-                        val localApkg = File(importDir, "import_${index}_${file.name}")
+                        val localApkg = safeStagingFile(importDir, file.name, prefix = "import_${index}_")
                         try {
                             withDriveToken(_status.value.accountName) { token ->
                                 apiClient.downloadFile(file.id, localApkg, token)

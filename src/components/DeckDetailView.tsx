@@ -251,6 +251,14 @@ export function DeckDetailView({
     };
   }, [scopedCards]);
 
+  useEffect(() => {
+    if (stats.flashcardCount === 0 && stats.mcqCount > 0) {
+      setFormat('MCQ');
+    } else if (stats.mcqCount === 0 && stats.flashcardCount > 0) {
+      setFormat('FLASHCARDS');
+    }
+  }, [deck.id, stats.flashcardCount, stats.mcqCount]);
+
   const activeCount = format === 'FLASHCARDS' ? stats.flashcardCount : stats.mcqCount;
 
   const toggleSelectSubdeck = (id: string) => {
@@ -915,6 +923,7 @@ export function CardEditorModal({
     }
     return [];
   });
+  const [verifiedKeyTouched, setVerifiedKeyTouched] = useState(false);
 
   const moveChoice = (idx: number, delta: -1 | 1) => {
     const target = idx + delta;
@@ -967,10 +976,14 @@ export function CardEditorModal({
       )
       .filter((x): x is (typeof MCQ_LABELS)[number] => x !== null);
 
+    const hadInitialManual = (existingMcq?.manuallyVerifiedLabels?.length ?? 0) > 0;
+    const explicitlyCleared = (verifiedKeyTouched || hadInitialManual) && verifiedLabels.length === 0;
     const nextCorrect =
       verifiedLabels.length > 0
         ? verifiedLabels.join(',')
-        : (existingMcq?.correctLabel ?? existingMcq?.correctAnswer ?? '');
+        : explicitlyCleared
+          ? ''
+          : (existingMcq?.correctLabel ?? existingMcq?.correctAnswer ?? '');
     const nextMcq = {
       ...(existingMcq ?? {}),
       question: front.trim(),
@@ -1125,6 +1138,7 @@ export function CardEditorModal({
                     type="checkbox"
                     checked={checked}
                     onChange={() => {
+                      setVerifiedKeyTouched(true);
                       setManualVerifiedIndices((prev) =>
                         prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx],
                       );
@@ -1170,6 +1184,7 @@ export function CardEditorModal({
                     <button
                       type="button"
                       onClick={() => {
+                        if (manualVerifiedIndices.includes(idx)) setVerifiedKeyTouched(true);
                         setChoiceItems((prev) => prev.filter((_, i) => i !== idx));
                         setManualVerifiedIndices((prev) =>
                           prev.filter((i) => i !== idx).map((i) => (i > idx ? i - 1 : i)),

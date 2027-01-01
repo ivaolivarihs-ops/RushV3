@@ -369,7 +369,7 @@ class ApkjBackupManager(
         val tempPayloadFile = File.createTempFile("rush_import_payload_", ".json", scratchDir)
         val needsStaging = imageStorage != null || noteAttachmentStorage != null
         val stageRoot: File? = if (needsStaging) {
-            val base = scratchDir ?: File(System.getProperty("java.io.tmpdir"))
+            val base = scratchDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")
             File(base, "rush_media_stage_${System.nanoTime()}").apply { mkdirs() }
         } else null
         val stagedImages = linkedMapOf<String, Pair<File, String>>()

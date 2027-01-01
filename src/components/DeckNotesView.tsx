@@ -247,6 +247,78 @@ export function DeckNotesView({
     );
   };
 
+  const renameAndDeleteModals = (
+    <>
+      {/* Rename Modal */}
+      {renamingNote && (
+        <div className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleRenameSubmit}
+            className="w-full max-w-md rounded-2xl p-6 space-y-4 rush-card"
+          >
+            <h2 className="text-lg font-bold">Rename</h2>
+            <input
+              type="text"
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              aria-label="New title"
+              autoFocus
+              className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none focus:ring-2"
+              style={{ borderColor: 'var(--rush-border)' }}
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenamingNote(null)}
+                className="px-4 py-2 rounded-xl text-sm font-medium"
+                style={{ backgroundColor: 'var(--rush-surface-2)' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!renameDraft.trim()}
+                className="px-4 py-2 rounded-xl text-sm font-semibold disabled:opacity-50"
+                style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
+              >
+                Save
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Confirm Modal */}
+      {deletingNote && (
+        <div className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl p-6 space-y-4 rush-card">
+            <h2 className="text-lg font-bold">Move &ldquo;{deletingNote.title}&rdquo; to Trash?</h2>
+            <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }}>
+              This moves this note from {deck.title} to Trash, where you can restore it or permanently delete it later.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeletingNote(null)}
+                className="px-4 py-2 rounded-xl text-sm font-medium"
+                style={{ backgroundColor: 'var(--rush-surface-2)' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 rounded-xl text-sm font-semibold bg-red-600 text-white hover:bg-red-700"
+              >
+                Move to Trash
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   if (selectedEditorNote) {
     return (
       <div className="h-[calc(100vh-56px)] md:h-screen flex flex-col">
@@ -276,6 +348,7 @@ export function DeckNotesView({
             }}
           />
         )}
+        {renameAndDeleteModals}
       </div>
     );
   }
@@ -583,73 +656,7 @@ export function DeckNotesView({
         </div>
       )}
 
-      {/* Rename Modal */}
-      {renamingNote && (
-        <div className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <form
-            onSubmit={handleRenameSubmit}
-            className="w-full max-w-md rounded-2xl p-6 space-y-4 rush-card"
-          >
-            <h2 className="text-lg font-bold">Rename</h2>
-            <input
-              type="text"
-              value={renameDraft}
-              onChange={(e) => setRenameDraft(e.target.value)}
-              aria-label="New title"
-              autoFocus
-              className="w-full px-3.5 py-2.5 rounded-xl border bg-transparent text-sm outline-none focus:ring-2"
-              style={{ borderColor: 'var(--rush-border)' }}
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setRenamingNote(null)}
-                className="px-4 py-2 rounded-xl text-sm font-medium"
-                style={{ backgroundColor: 'var(--rush-surface-2)' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={!renameDraft.trim()}
-                className="px-4 py-2 rounded-xl text-sm font-semibold disabled:opacity-50"
-                style={{ backgroundColor: 'var(--rush-primary)', color: 'var(--rush-on-primary)' }}
-              >
-                Save
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Delete Confirm Modal */}
-      {deletingNote && (
-        <div className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl p-6 space-y-4 rush-card">
-            <h2 className="text-lg font-bold">Delete &ldquo;{deletingNote.title}&rdquo;?</h2>
-            <p className="text-sm" style={{ color: 'var(--rush-on-muted)' }}>
-              This permanently removes this note and its attached document from {deck.title}.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDeletingNote(null)}
-                className="px-4 py-2 rounded-xl text-sm font-medium"
-                style={{ backgroundColor: 'var(--rush-surface-2)' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDelete}
-                className="px-4 py-2 rounded-xl text-sm font-semibold bg-red-600 text-white hover:bg-red-700"
-              >
-                Delete
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {renameAndDeleteModals}
     </div>
   );
 }

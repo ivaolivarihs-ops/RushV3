@@ -322,9 +322,20 @@ test('full reversible review transaction restores FSRS, adaptive metadata, histo
   );
   assert.equal(rolled.alreadyReverted, false);
   assert.equal(rolled.restoredShowAnswer, true);
-  const { updatedAt: rolledUpdatedAt, fsrsStateUpdatedAt: rolledFsrsUpdatedAt, ...rolledRest } = rolled.cards[0];
-  const { updatedAt: _origUpdatedAt, fsrsStateUpdatedAt: _origFsrsUpdatedAt, ...beforeRest } = beforeCard;
+  const {
+    updatedAt: rolledUpdatedAt,
+    fsrsStateUpdatedAt: rolledFsrsUpdatedAt,
+    contentUpdatedAt: rolledContentUpdatedAt,
+    ...rolledRest
+  } = rolled.cards[0];
+  const {
+    updatedAt: _origUpdatedAt,
+    fsrsStateUpdatedAt: _origFsrsUpdatedAt,
+    contentUpdatedAt: _origContentUpdatedAt,
+    ...beforeRest
+  } = beforeCard;
   assert.deepEqual(rolledRest, beforeRest);
+  assert.equal(rolledContentUpdatedAt, beforeCard.updatedAt);
   assert.ok(rolledUpdatedAt >= 3000, 'S-01: rollback advances updatedAt so sync preserves undo');
   assert.ok((rolledFsrsUpdatedAt ?? 0) >= 3000, 'S-01: rollback advances fsrsStateUpdatedAt');
   assert.deepEqual(rolled.cards[1], otherCard);
@@ -565,9 +576,20 @@ test('applyReversibleReviewRedo and findLatestRedoableTransactionIndex restore m
   // Redo #1 re-applies tx-right (card1Right) without modifying otherCard or fsrsStateUpdatedAt (CRAM mode)
   const redo1 = applyReversibleReviewRedo(stack[0], [card1Before, otherCard], [], 5000);
   assert.equal(redo1.alreadyActive, false);
-  const { updatedAt: r1Updated, lastCramStudiedAt: r1CramAt, ...r1Rest } = redo1.cards[0];
-  const { updatedAt: _c1rUpd, lastCramStudiedAt: _c1rCramAt, ...c1rRest } = card1Right;
+  const {
+    updatedAt: r1Updated,
+    lastCramStudiedAt: r1CramAt,
+    contentUpdatedAt: r1ContentAt,
+    ...r1Rest
+  } = redo1.cards[0];
+  const {
+    updatedAt: _c1rUpd,
+    lastCramStudiedAt: _c1rCramAt,
+    contentUpdatedAt: _c1rContentAt,
+    ...c1rRest
+  } = card1Right;
   assert.deepEqual(r1Rest, c1rRest);
+  assert.equal(r1ContentAt, card1Before.updatedAt);
   assert.ok(r1Updated >= 5000 && (r1CramAt ?? 0) >= 5000);
   assert.equal(redo1.cards[0].fsrsStateUpdatedAt, card1Right.fsrsStateUpdatedAt);
   assert.deepEqual(redo1.cards[1], otherCard);
@@ -577,9 +599,20 @@ test('applyReversibleReviewRedo and findLatestRedoableTransactionIndex restore m
   assert.equal(findLatestRedoableTransactionIndex(stack, scope), 1);
   const redo2 = applyReversibleReviewRedo(stack[1], redo1.cards, [], 5001);
   assert.equal(redo2.alreadyActive, false);
-  const { updatedAt: r2Updated, lastCramStudiedAt: r2CramAt, ...r2Rest } = redo2.cards[0];
-  const { updatedAt: _c1wUpd, lastCramStudiedAt: _c1wCramAt, ...c1wRest } = card1Wrong;
+  const {
+    updatedAt: r2Updated,
+    lastCramStudiedAt: r2CramAt,
+    contentUpdatedAt: r2ContentAt,
+    ...r2Rest
+  } = redo2.cards[0];
+  const {
+    updatedAt: _c1wUpd,
+    lastCramStudiedAt: _c1wCramAt,
+    contentUpdatedAt: _c1wContentAt,
+    ...c1wRest
+  } = card1Wrong;
   assert.deepEqual(r2Rest, c1wRest);
+  assert.equal(r2ContentAt, card1Before.updatedAt);
   assert.ok(r2Updated >= 5001 && (r2CramAt ?? 0) >= 5001);
   assert.equal(redo2.cards[0].fsrsStateUpdatedAt, card1Wrong.fsrsStateUpdatedAt);
   stack = stack.map((t) => (t.txId === 'tx-wrong' ? { ...t, revertedAt: null } : t));

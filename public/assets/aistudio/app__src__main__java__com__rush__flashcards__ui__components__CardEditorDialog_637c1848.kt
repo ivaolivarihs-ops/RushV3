@@ -231,14 +231,40 @@ fun CardEditorDialog(
             oldEvidence = initialMcq?.studentEvidence,
             isMultiSelect = effectiveMulti
         )
+        val stableOldChoices = McqAdaptiveEngine.ensureStableChoices(initialMcq?.choices.orEmpty())
+        val oldLabelToId = stableOldChoices.mapNotNull { ch ->
+            ch.choiceId?.let { ch.label.trim().uppercase() to it }
+        }.toMap()
+        val oldIdToNewLabel = HashMap<String, String>()
+        reconciled.choices.forEach { ch ->
+            ch.choiceId?.let { oldIdToNewLabel[it] = ch.label.trim().uppercase() }
+        }
+        val validNewLabels = reconciled.choices.map { it.label.trim().uppercase() }.toSet()
+        fun remapLabels(labels: List<String>): List<String> = labels.mapNotNull { raw ->
+            val norm = raw.trim().uppercase()
+            val oldId = oldLabelToId[norm]
+            val mapped = if (oldId != null) oldIdToNewLabel[oldId] else norm.takeIf { it in validNewLabels }
+            mapped?.takeIf { it in validNewLabels }
+        }.distinct()
+
+        val trimmedAnswer = mcqCorrectAnswer.trim()
+        val prevAnswer = initialMcq?.effectiveCorrectAnswer().orEmpty().trim()
+        val answerEdited = mcqMetadataEdited && trimmedAnswer != prevAnswer
+        val remappedImported = remapLabels(initialMcq?.importedCorrectLabels.orEmpty())
+        val remappedManual = if (answerEdited) {
+            McqAdaptiveEngine.decodeSelectedLabels(trimmedAnswer).filter { it in validNewLabels }
+        } else {
+            remapLabels(initialMcq?.manuallyVerifiedLabels.orEmpty())
+        }
+
         val nextMcq = McqMetadata(
             question = questionStem,
             choices = reconciled.choices,
-            correctAnswer = mcqCorrectAnswer.trim().takeIf { it.isNotEmpty() } ?: back.trim().takeIf { it.isNotEmpty() },
+            correctAnswer = trimmedAnswer.takeIf { it.isNotEmpty() } ?: if (answerEdited) null else back.trim().takeIf { it.isNotEmpty() },
             rationale = mcqRationale.trim().takeIf { it.isNotEmpty() } ?: notes.trim().takeIf { it.isNotEmpty() },
             importedCorrectAnswer = initialMcq?.importedCorrectAnswer,
-            importedCorrectLabels = initialMcq?.importedCorrectLabels.orEmpty(),
-            manuallyVerifiedLabels = initialMcq?.manuallyVerifiedLabels.orEmpty(),
+            importedCorrectLabels = remappedImported,
+            manuallyVerifiedLabels = remappedManual,
             isMultiSelect = effectiveMulti,
             multiSelectOverride = multiSelectOverride,
             studentEvidence = reconciled.studentEvidence
@@ -870,25 +896,27 @@ fun CardEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (existingCard != null && allDecks.size > 1) {
-                        Box {
-                            val selectedTitle = allDecks.firstOrNull { it.deck.id == selectedDeckId }?.deck?.title ?: "Current Deck"
-                            OutlinedButton(
-                                onClick = { showDeckDropdown = true },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Deck: $selectedTitle")
-                            }
-                            DropdownMenu(expanded = showDeckDropdown, onDismissRequest = { showDeckDropdown = false }) {
-                                allDecks.forEach { d ->
-                                    DropdownMenuItem(
-                                        text = { Text(d.deck.title) },
-                                        onClick = {
-                                            selectedDeckId = d.deck.id
-                                            showDeckDropdown = false
-                                        }
-                                    )
+                    if (existingCard != null) {
+                        if (allDecks.size > 1) {
+                            Box {
+                                val selectedTitle = allDecks.firstOrNull { it.deck.id == selectedDeckId }?.deck?.title ?: "Current Deck"
+                                OutlinedButton(
+                                    onClick = { showDeckDropdown = true },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Deck: $selectedTitle")
+                                }
+                                DropdownMenu(expanded = showDeckDropdown, onDismissRequest = { showDeckDropdown = false }) {
+                                    allDecks.forEach { d ->
+                                        DropdownMenuItem(
+                                            text = { Text(d.deck.title) },
+                                            onClick = {
+                                                selectedDeckId = d.deck.id
+                                                showDeckDropdown = false
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }

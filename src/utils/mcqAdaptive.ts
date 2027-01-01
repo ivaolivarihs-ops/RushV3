@@ -849,6 +849,13 @@ export interface ReviewRevertResult {
  * advances only the mode-appropriate timestamp (`lastCramStudiedAt` for CRAM;
  * `fsrsStateUpdatedAt` for RECALL).
  */
+function effectiveCardContentTimestamp(card: CardEntity): number {
+  if (card.contentUpdatedAt != null && card.contentUpdatedAt > 0) {
+    return card.contentUpdatedAt;
+  }
+  return card.updatedAt || card.createdAt || 0;
+}
+
 export function applyReversibleReviewRollback(
   tx: ReversibleReviewTransaction,
   cards: readonly CardEntity[],
@@ -873,12 +880,15 @@ export function applyReversibleReviewRollback(
   // edits or opposite-mode study progress are never clobbered, and advance only the
   // mode-appropriate timestamp so Cram undo never touches fsrsStateUpdatedAt.
   const snap = tx.previousCardSnapshot;
+  const snapContentTs = effectiveCardContentTimestamp(snap);
   const nextCards = cards.map((c) => {
     if (c.id !== tx.cardId) return c;
     const nextUpdatedAt = Math.max(nowMs, (c.updatedAt ?? 0) + 1);
+    const liveContentTs = effectiveCardContentTimestamp(c);
+    const hasNewerContentEdit = liveContentTs > snapContentTs;
+    const frozenContentUpdatedAt =
+      c.contentUpdatedAt != null && c.contentUpdatedAt > 0 ? c.contentUpdatedAt : liveContentTs;
     if (tx.mode === 'CRAM') {
-      const hasNewerContentEdit =
-        (c.contentUpdatedAt ?? 0) > (snap.contentUpdatedAt ?? 0);
       return {
         ...c,
         cramDifficulty: snap.cramDifficulty,
@@ -886,12 +896,11 @@ export function applyReversibleReviewRollback(
         typeMetadataJson: hasNewerContentEdit
           ? mergeMcqStudentEvidencePreservingContent(c.typeMetadataJson, snap.typeMetadataJson)
           : snap.typeMetadataJson,
+        contentUpdatedAt: frozenContentUpdatedAt,
         updatedAt: nextUpdatedAt,
         lastCramStudiedAt: Math.max(nowMs, (c.lastCramStudiedAt ?? 0) + 1),
       };
     }
-    const hasNewerContentEdit =
-      (c.contentUpdatedAt ?? 0) > (snap.contentUpdatedAt ?? 0);
     const cramUnchangedSinceTx =
       c.cramDifficulty === tx.updatedCardSnapshot.cramDifficulty &&
       c.cramReviewCount === tx.updatedCardSnapshot.cramReviewCount &&
@@ -913,6 +922,7 @@ export function applyReversibleReviewRollback(
       typeMetadataJson: hasNewerContentEdit
         ? mergeMcqStudentEvidencePreservingContent(c.typeMetadataJson, snap.typeMetadataJson)
         : snap.typeMetadataJson,
+      contentUpdatedAt: frozenContentUpdatedAt,
       updatedAt: nextUpdatedAt,
       fsrsStateUpdatedAt: Math.max(nowMs, (c.fsrsStateUpdatedAt ?? c.lastReviewedAt ?? 0) + 1),
     };
@@ -981,12 +991,15 @@ export function applyReversibleReviewRedo(
   }
 
   const snap = tx.updatedCardSnapshot;
+  const snapContentTs = effectiveCardContentTimestamp(snap);
   const nextCards = cards.map((c) => {
     if (c.id !== tx.cardId) return c;
     const nextUpdatedAt = Math.max(nowMs, (c.updatedAt ?? 0) + 1);
+    const liveContentTs = effectiveCardContentTimestamp(c);
+    const hasNewerContentEdit = liveContentTs > snapContentTs;
+    const frozenContentUpdatedAt =
+      c.contentUpdatedAt != null && c.contentUpdatedAt > 0 ? c.contentUpdatedAt : liveContentTs;
     if (tx.mode === 'CRAM') {
-      const hasNewerContentEdit =
-        (c.contentUpdatedAt ?? 0) > (snap.contentUpdatedAt ?? 0);
       return {
         ...c,
         cramDifficulty: snap.cramDifficulty,
@@ -994,12 +1007,11 @@ export function applyReversibleReviewRedo(
         typeMetadataJson: hasNewerContentEdit
           ? mergeMcqStudentEvidencePreservingContent(c.typeMetadataJson, snap.typeMetadataJson)
           : snap.typeMetadataJson,
+        contentUpdatedAt: frozenContentUpdatedAt,
         updatedAt: nextUpdatedAt,
         lastCramStudiedAt: Math.max(nowMs, (c.lastCramStudiedAt ?? 0) + 1),
       };
     }
-    const hasNewerContentEdit =
-      (c.contentUpdatedAt ?? 0) > (snap.contentUpdatedAt ?? 0);
     const cramUnchangedSinceRollback =
       c.cramDifficulty === tx.previousCardSnapshot.cramDifficulty &&
       c.cramReviewCount === tx.previousCardSnapshot.cramReviewCount &&
@@ -1021,6 +1033,7 @@ export function applyReversibleReviewRedo(
       typeMetadataJson: hasNewerContentEdit
         ? mergeMcqStudentEvidencePreservingContent(c.typeMetadataJson, snap.typeMetadataJson)
         : snap.typeMetadataJson,
+      contentUpdatedAt: frozenContentUpdatedAt,
       updatedAt: nextUpdatedAt,
       fsrsStateUpdatedAt: Math.max(nowMs, (c.fsrsStateUpdatedAt ?? c.lastReviewedAt ?? 0) + 1),
     };

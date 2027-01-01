@@ -308,14 +308,29 @@ fun ReviewerScreen(
         )
     }
 
-    // Safety net: if the active batch ends while eligible minute-based learning/relearning cards
-    // fall within the configured learnAheadMinutes window, promote them chronologically.
+    // Safety net: if the active batch ends while minute-based learning/relearning cards are pending,
+    // promote any cards within learnAheadMinutes immediately, or sleep until the earliest pending
+    // card enters the learn-ahead window so the session never stalls indefinitely.
     LaunchedEffect(sessionId, mode, index, activeQueue.size, pendingMinuteCards.size, learnAheadMinutes, reviewResumeTick) {
         if (mode != StudyMode.RECALL) return@LaunchedEffect
         if (index >= activeQueue.size && pendingMinuteCards.isNotEmpty()) {
-            val nextBatch = eligibleMinuteCards(pendingMinuteCards.values, emptySet(), System.currentTimeMillis())
+            val nowMs = System.currentTimeMillis()
+            val nextBatch = eligibleMinuteCards(pendingMinuteCards.values, emptySet(), nowMs)
             if (nextBatch.isNotEmpty()) {
                 promotePendingCards(nextBatch)
+            } else {
+                val earliestPendingDue = pendingMinuteCards.values.mapNotNull { it.dueAt }.minOrNull()
+                if (earliestPendingDue != null) {
+                    val learnAheadMs = learnAheadMinutes.coerceAtLeast(0) * 60_000L
+                    val waitMs = (earliestPendingDue - learnAheadMs) - nowMs
+                    if (waitMs > 0L) {
+                        delay(waitMs + 100L)
+                    }
+                    val readyBatch = eligibleMinuteCards(pendingMinuteCards.values, emptySet(), System.currentTimeMillis())
+                    if (readyBatch.isNotEmpty()) {
+                        promotePendingCards(readyBatch)
+                    }
+                }
             }
         }
     }
@@ -455,13 +470,27 @@ fun ReviewerScreen(
     }
 
     if (activeQueue.isEmpty() || index >= activeQueue.size) {
-        val dayDueAt = earliestDayDueAtMs
-        if (mode == StudyMode.RECALL && (pendingMinuteCards.isNotEmpty() || pendingRatingSaves > 0)) {
+        val nowForEnd = System.currentTimeMillis()
+        val hasEligibleMinuteNow = mode == StudyMode.RECALL &&
+            pendingMinuteCards.isNotEmpty() &&
+            eligibleMinuteCards(pendingMinuteCards.values, emptySet(), nowForEnd).isNotEmpty()
+        if (mode == StudyMode.RECALL && (pendingRatingSaves > 0 || hasEligibleMinuteNow)) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                 CircularProgressIndicator()
             }
             return
         }
+        val earliestPendingMinuteDueAt = if (mode == StudyMode.RECALL && pendingMinuteCards.isNotEmpty()) {
+            val learnAheadMs = learnAheadMinutes.coerceAtLeast(0) * 60_000L
+            pendingMinuteCards.values
+                .mapNotNull { it.dueAt }
+                .minOrNull()
+                ?.let { due -> (due - learnAheadMs).coerceAtLeast(nowForEnd) }
+        } else null
+        val waitingDueAt = listOfNotNull(earliestPendingMinuteDueAt, earliestDayDueAtMs).minOrNull()
+        val isWaitingForMinuteCard = earliestPendingMinuteDueAt != null &&
+            (earliestDayDueAtMs == null || earliestPendingMinuteDueAt <= earliestDayDueAtMs)
+        val dayDueAt = waitingDueAt
         var remainingSeconds by remember(dayDueAt, reviewResumeTick) {
             mutableLongStateOf(
                 dayDueAt?.let { DeckOrganizer.remainingSecondsUntil(it, System.currentTimeMillis()) } ?: 0L
@@ -534,7 +563,11 @@ fun ReviewerScreen(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Day-based review cards remain locked until their FSRS interval expires.",
+                        if (isWaitingForMinuteCard) {
+                            "A learning card is scheduled beyond your learn-ahead window and will resume automatically when ready."
+                        } else {
+                            "Day-based review cards remain locked until their FSRS interval expires."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center

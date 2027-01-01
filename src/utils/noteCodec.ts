@@ -1185,8 +1185,25 @@ export function resolveMcqMetadata(card: CardEntity): {
   if (!detected) return null;
   const stableChoices = ensureStableChoices(detected.choices);
   const backCleaned = card.back.trim().replace(/^(?:correct\s+answer|answer)\s*[:\-]\s*/i, '').trim();
-  const backLabelMatch = backCleaned.match(/^([A-J])(?:[.):\s]|$)/i);
-  const extractedLabel = backLabelMatch ? backLabelMatch[1].toUpperCase() : '';
+  const firstLine = backCleaned.split(/\r?\n/)[0]?.trim() ?? '';
+  const multiLabelMatch = firstLine.match(
+    /^([A-J])(?:\s*(?:,|&|\band\b|\/)\s*([A-J]))+(?:[.):]|\s*$)/i,
+  );
+  const extractedLabels: string[] = multiLabelMatch
+    ? Array.from(
+        new Set(
+          firstLine
+            .replace(/\band\b/gi, ',')
+            .split(/[,&/\s.):]+/)
+            .map((tok) => tok.trim().toUpperCase())
+            .filter((tok) => /^[A-J]$/.test(tok)),
+        ),
+      )
+    : (() => {
+        const backLabelMatch = backCleaned.match(/^([A-J])(?:[.):\s]|$)/i);
+        return backLabelMatch ? [backLabelMatch[1].toUpperCase()] : [];
+      })();
+  const extractedLabel = extractedLabels.join(',');
   const isMultiSelect = resolveEffectiveMultiSelect(detected.question, null);
   const syntheticMcq: NonNullable<CardTypeMetadata['mcq']> = {
     question: detected.question,
@@ -1195,7 +1212,7 @@ export function resolveMcqMetadata(card: CardEntity): {
     correctLabel: extractedLabel,
     rationale: card.back.trim(),
     importedCorrectAnswer: extractedLabel || null,
-    importedCorrectLabels: extractedLabel ? [extractedLabel] : [],
+    importedCorrectLabels: extractedLabels,
     manuallyVerifiedLabels: [],
     isMultiSelect,
   };
@@ -1207,7 +1224,7 @@ export function resolveMcqMetadata(card: CardEntity): {
     isMultiSelect,
     multiSelectOverride: null,
     importedCorrectAnswer: extractedLabel || null,
-    importedCorrectLabels: extractedLabel ? [extractedLabel] : [],
+    importedCorrectLabels: extractedLabels,
     manuallyVerifiedLabels: [],
     answerStatus: resolveAnswerProvenance(syntheticMcq, isMultiSelect),
     studentEvidence: undefined,

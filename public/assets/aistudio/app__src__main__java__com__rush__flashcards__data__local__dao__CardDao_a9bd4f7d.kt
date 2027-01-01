@@ -297,10 +297,10 @@ interface CardDao {
     @Query("UPDATE cards SET isFavorite = :isFavorite, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE id = :id")
     suspend fun setFavorite(id: String, isFavorite: Boolean, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE cards SET cramDifficulty = :cramDifficulty, lastCramStudiedAt = MAX(COALESCE(lastCramStudiedAt, 0), :updatedAt), updatedAt = :updatedAt WHERE id = :id")
+    @Query("UPDATE cards SET cramDifficulty = :cramDifficulty, lastCramStudiedAt = MAX(COALESCE(lastCramStudiedAt, 0), :updatedAt), contentUpdatedAt = CASE WHEN contentUpdatedAt > 0 THEN contentUpdatedAt ELSE CASE WHEN updatedAt > 0 THEN updatedAt ELSE createdAt END END, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setCramDifficulty(id: String, cramDifficulty: CramDifficulty, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("UPDATE cards SET cramReviewCount = cramReviewCount + 1, lastCramStudiedAt = :studiedAt, updatedAt = :studiedAt WHERE id = :id")
+    @Query("UPDATE cards SET cramReviewCount = cramReviewCount + 1, lastCramStudiedAt = :studiedAt, contentUpdatedAt = CASE WHEN contentUpdatedAt > 0 THEN contentUpdatedAt ELSE CASE WHEN updatedAt > 0 THEN updatedAt ELSE createdAt END END, updatedAt = :studiedAt WHERE id = :id")
     suspend fun recordCramPractice(id: String, studiedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE cards SET deckId = :newDeckId, updatedAt = :updatedAt, contentUpdatedAt = MAX(contentUpdatedAt, :updatedAt) WHERE id = :id")

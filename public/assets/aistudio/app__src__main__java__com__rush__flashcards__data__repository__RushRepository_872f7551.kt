@@ -3935,7 +3935,15 @@ class RushRepository(
                             action.updatedCardState.fsrsStateUpdatedAt + 1L
                         )
                         val prev = action.previousCardState
-                        val revertedCard = (liveCard ?: prev).copy(
+                        val baseCard = liveCard ?: prev
+                        val frozenContentTs = if (baseCard.contentUpdatedAt > 0L) {
+                            baseCard.contentUpdatedAt
+                        } else if (baseCard.updatedAt > 0L) {
+                            baseCard.updatedAt
+                        } else {
+                            baseCard.createdAt
+                        }
+                        val revertedCard = baseCard.copy(
                             status = prev.status,
                             difficulty = prev.difficulty,
                             stability = prev.stability,
@@ -3947,15 +3955,17 @@ class RushRepository(
                             lapses = prev.lapses,
                             lastReviewedAt = prev.lastReviewedAt,
                             dueAt = prev.dueAt,
+                            cramDifficulty = prev.cramDifficulty,
+                            contentUpdatedAt = frozenContentTs,
                             fsrsStateUpdatedAt = nextFsrsTs,
                             updatedAt = maxOf(now, (liveCard?.updatedAt ?: 0L) + 1L, prev.updatedAt)
                         )
                         cardDao.insertIgnore(listOf(revertedCard))
                         cardDao.updateAll(listOf(revertedCard))
                     }
-                    deckDao.updateLastStudied(action.previousCardState.deckId, action.previousDeckLastStudied)
+                    deckDao.updateLastStudied(action.previousCardState.deckId, action.previousDeckLastStudied, now)
                     action.parentDeckId?.let { parentId ->
-                        deckDao.updateLastStudied(parentId, action.previousParentDeckLastStudied)
+                        deckDao.updateLastStudied(parentId, action.previousParentDeckLastStudied, now)
                     }
                     // Compensating soft-delete tombstone for created history entry
                     historyDao.setDeletedAt(action.historyEntry.id, now)
@@ -3968,13 +3978,22 @@ class RushRepository(
                     if (deckDao.getById(action.previousCardState.deckId) != null) {
                         val liveCard = cardDao.getById(action.previousCardState.id)
                         val prev = action.previousCardState
+                        val baseCard = liveCard ?: prev
+                        val frozenContentTs = if (baseCard.contentUpdatedAt > 0L) {
+                            baseCard.contentUpdatedAt
+                        } else if (baseCard.updatedAt > 0L) {
+                            baseCard.updatedAt
+                        } else {
+                            baseCard.createdAt
+                        }
                         val preserveLiveContent = liveCard != null &&
                             liveCard.contentUpdatedAt > maxOf(prev.contentUpdatedAt, action.updatedCardState.contentUpdatedAt)
-                        val revertedCramCard = (liveCard ?: prev).copy(
+                        val revertedCramCard = baseCard.copy(
                             cramDifficulty = prev.cramDifficulty,
                             cramReviewCount = prev.cramReviewCount,
                             lastCramStudiedAt = maxOf(now, (liveCard?.lastCramStudiedAt ?: 0L) + 1L),
                             typeMetadataJson = if (preserveLiveContent) liveCard.typeMetadataJson else prev.typeMetadataJson,
+                            contentUpdatedAt = frozenContentTs,
                             updatedAt = maxOf(now, (liveCard?.updatedAt ?: 0L) + 1L, prev.updatedAt)
                         )
                         cardDao.insertIgnore(listOf(revertedCramCard))
@@ -4104,7 +4123,15 @@ class RushRepository(
                         action.updatedCardState.fsrsStateUpdatedAt + 1L
                     )
                     val upd = action.updatedCardState
-                    val redoneCard = (liveCard ?: upd).copy(
+                    val baseCard = liveCard ?: upd
+                    val frozenContentTs = if (baseCard.contentUpdatedAt > 0L) {
+                        baseCard.contentUpdatedAt
+                    } else if (baseCard.updatedAt > 0L) {
+                        baseCard.updatedAt
+                    } else {
+                        baseCard.createdAt
+                    }
+                    val redoneCard = baseCard.copy(
                         status = upd.status,
                         difficulty = upd.difficulty,
                         stability = upd.stability,
@@ -4116,6 +4143,8 @@ class RushRepository(
                         lapses = upd.lapses,
                         lastReviewedAt = upd.lastReviewedAt,
                         dueAt = upd.dueAt,
+                        cramDifficulty = upd.cramDifficulty,
+                        contentUpdatedAt = frozenContentTs,
                         fsrsStateUpdatedAt = nextFsrsTs,
                         updatedAt = maxOf(now, (liveCard?.updatedAt ?: 0L) + 1L, upd.updatedAt)
                     )
@@ -4146,13 +4175,22 @@ class RushRepository(
                 is UndoableAction.CramEvaluationAction -> {
                     val liveCard = cardDao.getById(action.updatedCardState.id)
                     val upd = action.updatedCardState
+                    val baseCard = liveCard ?: upd
+                    val frozenContentTs = if (baseCard.contentUpdatedAt > 0L) {
+                        baseCard.contentUpdatedAt
+                    } else if (baseCard.updatedAt > 0L) {
+                        baseCard.updatedAt
+                    } else {
+                        baseCard.createdAt
+                    }
                     val preserveLiveContent = liveCard != null &&
                         liveCard.contentUpdatedAt > maxOf(action.previousCardState.contentUpdatedAt, upd.contentUpdatedAt)
-                    val redoneCramCard = (liveCard ?: upd).copy(
+                    val redoneCramCard = baseCard.copy(
                         cramDifficulty = upd.cramDifficulty,
                         cramReviewCount = upd.cramReviewCount,
                         lastCramStudiedAt = maxOf(now, (liveCard?.lastCramStudiedAt ?: 0L) + 1L),
                         typeMetadataJson = if (preserveLiveContent) liveCard.typeMetadataJson else upd.typeMetadataJson,
+                        contentUpdatedAt = frozenContentTs,
                         updatedAt = maxOf(now, (liveCard?.updatedAt ?: 0L) + 1L, upd.updatedAt)
                     )
                     if (deckDao.getById(redoneCramCard.deckId) != null) {
@@ -4577,6 +4615,13 @@ class RushRepository(
             if (!retainScheduling) {
                 val allCards = cardDao.getAllOnce()
                 val reset = allCards.map {
+                    val frozenContentTs = if (it.contentUpdatedAt > 0L) {
+                        it.contentUpdatedAt
+                    } else if (it.updatedAt > 0L) {
+                        it.updatedAt
+                    } else {
+                        it.createdAt
+                    }
                     it.copy(
                         cramDifficulty = CramDifficulty.NONE,
                         cramReviewCount = 0,
@@ -4593,6 +4638,7 @@ class RushRepository(
                         lapses = 0,
                         lastReviewedAt = null,
                         dueAt = null,
+                        contentUpdatedAt = frozenContentTs,
                         fsrsStateUpdatedAt = maxOf(now, effectiveFsrsUpdatedAt(it) + 1L),
                         updatedAt = maxOf(now, it.updatedAt + 1L)
                     )
@@ -6498,10 +6544,10 @@ class RushRepository(
                 maxOf(existing.deletedAt, incoming.deletedAt)
             else -> null
         }
-        val mergedCat = if (incomingNewer) (resolvedCatId ?: existing.categoryId) else (existing.categoryId ?: resolvedCatId)
-        val mergedProg = if (incomingNewer) (resolvedProg ?: existing.programCategoryId) else (existing.programCategoryId ?: resolvedProg)
-        val mergedCrs = if (incomingNewer) (resolvedCrs ?: existing.courseCategoryId) else (existing.courseCategoryId ?: resolvedCrs)
-        val mergedTop = if (incomingNewer) (resolvedTop ?: existing.topicCategoryId) else (existing.topicCategoryId ?: resolvedTop)
+        val mergedCat = if (incomingNewer) (if (incoming.categoryId == null) null else (resolvedCatId ?: existing.categoryId)) else (existing.categoryId ?: resolvedCatId)
+        val mergedProg = if (incomingNewer) (if (incoming.programCategoryId == null) null else (resolvedProg ?: existing.programCategoryId)) else (existing.programCategoryId ?: resolvedProg)
+        val mergedCrs = if (incomingNewer) (if (incoming.courseCategoryId == null) null else (resolvedCrs ?: existing.courseCategoryId)) else (existing.courseCategoryId ?: resolvedCrs)
+        val mergedTop = if (incomingNewer) (if (incoming.topicCategoryId == null) null else (resolvedTop ?: existing.topicCategoryId)) else (existing.topicCategoryId ?: resolvedTop)
 
         val candidate = (if (incomingNewer) incoming else existing).copy(
             categoryId = mergedCat,
@@ -6582,7 +6628,7 @@ class RushRepository(
             front = if (incomingContentNewer) incoming.front else existing.front,
             back = if (incomingContentNewer) incoming.back else existing.back,
             notes = if (incomingContentNewer) incoming.notes else existing.notes,
-            categoryId = if (incomingContentNewer) (resolvedCatId ?: existing.categoryId) else (existing.categoryId ?: resolvedCatId),
+            categoryId = if (incomingContentNewer) (if (incoming.categoryId == null) null else (resolvedCatId ?: existing.categoryId)) else (existing.categoryId ?: resolvedCatId),
             cardType = if (incomingContentNewer) incoming.cardType else existing.cardType,
             typeMetadataJson = mergedTypeMetadataJson,
             isFavorite = if (incomingContentNewer) incoming.isFavorite else existing.isFavorite,

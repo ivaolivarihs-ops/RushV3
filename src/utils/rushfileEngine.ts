@@ -990,11 +990,25 @@ export async function inspectRushFileArchive(
   }
 
   emitProgress(onProgress, 'FINALIZING', 96, 'Finalizing archive inspection...');
-  if (typeof manifest.deckCount === 'number' && manifest.deckCount !== payload.decks.length) {
-    warnings.push(`Manifest lists ${manifest.deckCount} deck(s) but payload contains ${payload.decks.length}.`);
+  const activePayloadDeckCount = payload.decks.filter((d) => !d.deletedAt).length;
+  const activePayloadCardCount = payload.cards.filter((c) => !c.deletedAt).length;
+  if (
+    typeof manifest.deckCount === 'number' &&
+    manifest.deckCount !== activePayloadDeckCount &&
+    manifest.deckCount !== payload.decks.length
+  ) {
+    warnings.push(
+      `Manifest lists ${manifest.deckCount} deck(s) but payload contains ${activePayloadDeckCount} active (${payload.decks.length} total).`,
+    );
   }
-  if (typeof manifest.cardCount === 'number' && manifest.cardCount !== payload.cards.length) {
-    warnings.push(`Manifest lists ${manifest.cardCount} card(s) but payload contains ${payload.cards.length}.`);
+  if (
+    typeof manifest.cardCount === 'number' &&
+    manifest.cardCount !== activePayloadCardCount &&
+    manifest.cardCount !== payload.cards.length
+  ) {
+    warnings.push(
+      `Manifest lists ${manifest.cardCount} card(s) but payload contains ${activePayloadCardCount} active (${payload.cards.length} total).`,
+    );
   }
 
   const normalizedCategories = payload.categories.map((cat) =>
@@ -1897,6 +1911,7 @@ export async function applyImportPayloadToCollection(params: {
 
   checkAborted(signal);
   emitProgress(onProgress, 'IMPORTING', 18, `Processing decks (0/${orderedIncomingDecks.length})...`);
+  const explicitlyClearedCategoryDeckIds = new Set<string>();
   for (let dIdx = 0; dIdx < orderedIncomingDecks.length; dIdx++) {
     if (dIdx > 0 && dIdx % 100 === 0) {
       checkAborted(signal);
@@ -2001,6 +2016,8 @@ export async function applyImportPayloadToCollection(params: {
       if (idx >= 0) {
         const localLifeTs = Math.max(dup.updatedAt ?? 0, dup.deletedAt ?? 0);
         const incLifeTs = Math.max(incomingDeck.updatedAt ?? 0, incomingDeck.deletedAt ?? 0);
+        const incomingDeckNewer = (incomingDeck.updatedAt ?? 0) > (dup.updatedAt ?? 0);
+        const sameDeckUpdatedAt = (incomingDeck.updatedAt ?? 0) === (dup.updatedAt ?? 0);
         const nextDeletedAt =
           incLifeTs > localLifeTs
             ? (incomingDeck.deletedAt ?? null)
@@ -2010,17 +2027,50 @@ export async function applyImportPayloadToCollection(params: {
         const nextIsArchived =
           incLifeTs > localLifeTs ? Boolean(incomingDeck.isArchived) : Boolean(dup.isArchived);
 
+        const nextTitle = incomingDeckNewer ? incomingDeck.title : dup.title;
+        const nextDescription = incomingDeckNewer
+          ? (incomingDeck.description ?? '')
+          : sameDeckUpdatedAt
+            ? (incomingDeck.description || dup.description)
+            : dup.description;
+        const nextParentDeckId = incomingDeckNewer
+          ? resolvedParentId
+          : (dup.parentDeckId ?? resolvedParentId);
+        const nextIsPinned = incomingDeckNewer
+          ? Boolean(incomingDeck.isPinned)
+          : sameDeckUpdatedAt
+            ? Boolean(dup.isPinned || incomingDeck.isPinned)
+            : Boolean(dup.isPinned);
+        const nextIsFavorite = incomingDeckNewer
+          ? Boolean(incomingDeck.isFavorite)
+          : sameDeckUpdatedAt
+            ? Boolean(dup.isFavorite || incomingDeck.isFavorite)
+            : Boolean(dup.isFavorite);
+        const nextCategoryId = incomingDeckNewer
+          ? (incomingDeck.categoryId == null ? null : (mappedCatId ?? dup.categoryId))
+          : (dup.categoryId ?? mappedCatId);
+        const nextProgramCategoryId = incomingDeckNewer
+          ? (incomingDeck.programCategoryId == null ? null : (mappedProgramId ?? dup.programCategoryId ?? null))
+          : (dup.programCategoryId ?? mappedProgramId ?? null);
+        const nextCourseCategoryId = incomingDeckNewer
+          ? (incomingDeck.courseCategoryId == null ? null : (mappedCourseId ?? dup.courseCategoryId ?? null))
+          : (dup.courseCategoryId ?? mappedCourseId ?? null);
+        const nextTopicCategoryId = incomingDeckNewer
+          ? (incomingDeck.topicCategoryId == null ? null : (mappedTopicId ?? dup.topicCategoryId ?? null))
+          : (dup.topicCategoryId ?? mappedTopicId ?? null);
+
         const mergedDeck: DeckEntity = {
           ...dup,
-          description: incomingDeck.description || dup.description,
-          categoryId: mappedCatId ?? dup.categoryId,
-          programCategoryId: mappedProgramId ?? dup.programCategoryId ?? null,
-          courseCategoryId: mappedCourseId ?? dup.courseCategoryId ?? null,
-          topicCategoryId: mappedTopicId ?? dup.topicCategoryId ?? null,
-          parentDeckId: dup.parentDeckId ?? resolvedParentId,
-          isMainDeck: dup.isMainDeck || incomingDeck.isMainDeck,
-          isPinned: Boolean(dup.isPinned || incomingDeck.isPinned),
-          isFavorite: Boolean(dup.isFavorite || incomingDeck.isFavorite),
+          title: nextTitle,
+          description: nextDescription,
+          categoryId: nextCategoryId,
+          programCategoryId: nextProgramCategoryId,
+          courseCategoryId: nextCourseCategoryId,
+          topicCategoryId: nextTopicCategoryId,
+          parentDeckId: nextParentDeckId,
+          isMainDeck: incomingDeckNewer ? (nextParentDeckId === null) : (dup.isMainDeck || incomingDeck.isMainDeck),
+          isPinned: nextIsPinned,
+          isFavorite: nextIsFavorite,
           isArchived: nextIsArchived,
           lastStudiedAt:
             dup.lastStudiedAt != null && incomingDeck.lastStudiedAt != null
@@ -2030,6 +2080,15 @@ export async function applyImportPayloadToCollection(params: {
           deletedAt: nextDeletedAt,
         };
         decks[idx] = mergedDeck;
+        if (
+          incomingDeckNewer &&
+          !mergedDeck.categoryId &&
+          !mergedDeck.programCategoryId &&
+          !mergedDeck.courseCategoryId &&
+          !mergedDeck.topicCategoryId
+        ) {
+          explicitlyClearedCategoryDeckIds.add(mergedDeck.id);
+        }
         allDecksById.set(mergedDeck.id, mergedDeck);
         if (mergedDeck.deletedAt) {
           activeDecksById.delete(mergedDeck.id);
@@ -2119,6 +2178,10 @@ export async function applyImportPayloadToCollection(params: {
 
     if (isDup && strategy !== 'KEEP_BOTH') {
       const prevCard = cards[matchedIdx];
+      if (strategy === 'SKIP') {
+        summary.cardsSkipped++;
+        continue;
+      }
       // Map incoming card ID to the retained local card ID (fixes broken FK remapping on content-matched duplicates)
       cardIdMap.set(incomingCard.id, prevCard.id);
       if (strategy === 'MERGE') {
@@ -2401,6 +2464,21 @@ export async function applyImportPayloadToCollection(params: {
     const existingIdx = existingHistoryIndexById.get(h.id);
     if (existingIdx !== undefined) {
       const existingRow = reviewHistory[existingIdx];
+      if (strategy === 'KEEP_BOTH' && existingRow.cardId !== targetCardId) {
+        const clonedId = createUuid();
+        existingHistoryIndexById.set(clonedId, reviewHistory.length);
+        reviewHistory.push({
+          ...h,
+          id: clonedId,
+          deckId: targetDeckId,
+          cardId: targetCardId,
+          ...(typeof h.reviewType === 'string' ? { reviewType: normalizeReviewType(h.reviewType) } : {}),
+        });
+        if (h.deletedAt == null) {
+          summary.historyRestored++;
+        }
+        continue;
+      }
       // Propagate tombstone if incoming carries a deletion timestamp and existing is still active (or older tombstone)
       if (
         h.deletedAt != null &&
@@ -2760,7 +2838,9 @@ export async function applyImportPayloadToCollection(params: {
   const uncategorizedImportedIds: string[] = [];
   const existingDeckIdSet = new Set(existing.decks.map((d) => d.id));
   for (const deck of decks) {
-    if (deck.deletedAt || existingDeckIdSet.has(deck.id)) continue;
+    if (deck.deletedAt) continue;
+    const isExplicitlyClearedMerged = explicitlyClearedCategoryDeckIds.has(deck.id);
+    if (existingDeckIdSet.has(deck.id) && !isExplicitlyClearedMerged) continue;
     const rec = mergedCatRecords[deck.id];
     const hasValidMeta = Boolean(
       rec &&
@@ -2775,7 +2855,7 @@ export async function applyImportPayloadToCollection(params: {
           deck.courseCategoryId ||
           deck.topicCategoryId),
     );
-    if (!hasValidMeta && !hasValidCat) {
+    if (isExplicitlyClearedMerged || (!hasValidMeta && !hasValidCat)) {
       uncategorizedImportedIds.push(deck.id);
     }
   }

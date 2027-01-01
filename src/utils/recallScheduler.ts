@@ -341,6 +341,12 @@ function buildOutcome(
   dueAt: number,
   nowMs: number,
 ): RecallSchedulingOutcome {
+  const frozenContentUpdatedAt =
+    card.contentUpdatedAt && card.contentUpdatedAt > 0
+      ? card.contentUpdatedAt
+      : card.updatedAt && card.updatedAt > 0
+        ? card.updatedAt
+        : card.createdAt;
   const preliminary: CardEntity = {
     ...card,
     status,
@@ -354,6 +360,7 @@ function buildOutcome(
     lapses: card.lapses + (rating === 'AGAIN' && card.status === 'REVIEW' ? 1 : 0),
     lastReviewedAt: nowMs,
     dueAt,
+    contentUpdatedAt: frozenContentUpdatedAt,
     updatedAt: nowMs,
     fsrsStateUpdatedAt: nowMs,
   };

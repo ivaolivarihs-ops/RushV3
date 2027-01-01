@@ -277,6 +277,23 @@ export function ReviewerView({
     return collectContinuousMinuteCards(eligible, unreviewedCardIds);
   }, [mode, trackedPendingSource, unreviewedCardIds, schedulingSettings.learnAheadMinutes, resumeVersion]);
 
+  const earliestPendingMinuteWakeAtMs = useMemo(() => {
+    if (mode !== 'RECALL') return null;
+    const now = Date.now();
+    const learnAheadMs = Math.max(0, schedulingSettings.learnAheadMinutes ?? 20) * 60_000;
+    let minWake: number | null = null;
+    for (const c of trackedPendingSource) {
+      if (!isMinuteBasedLearningCard(c) || c.dueAt == null) continue;
+      if (c.dueAt <= now + learnAheadMs) continue;
+      const wakeAt = Math.max(now, c.dueAt - learnAheadMs);
+      if (minWake === null || wakeAt < minWake) {
+        minWake = wakeAt;
+      }
+    }
+    return minWake;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, trackedPendingSource, schedulingSettings.learnAheadMinutes, resumeVersion]);
+
   const earliestDayDueAtMs = useMemo(() => {
     if (mode !== 'RECALL') return null;
     const now = Date.now();
@@ -324,11 +341,22 @@ export function ReviewerView({
   const currentEntry = queue[index];
   const card = currentEntry ? (typedCardsById.get(currentEntry.id) ?? currentEntry) : undefined;
   const isCompletionScreen = !card || index >= queue.length;
+  const waitingForMinuteCard =
+    isCompletionScreen &&
+    mode === 'RECALL' &&
+    earliestPendingMinuteWakeAtMs !== null &&
+    (earliestDayDueAtMs === null || earliestPendingMinuteWakeAtMs <= earliestDayDueAtMs);
+  const effectiveNextDueAtMs =
+    mode === 'RECALL'
+      ? waitingForMinuteCard
+        ? earliestPendingMinuteWakeAtMs
+        : earliestDayDueAtMs
+      : null;
   const showingEmptyDayLock =
-    isCompletionScreen && mode === 'RECALL' && queue.length === 0 && earliestDayDueAtMs !== null;
+    isCompletionScreen && mode === 'RECALL' && (queue.length === 0 || waitingForMinuteCard) && effectiveNextDueAtMs !== null;
 
   const dayCountdownTargetMs =
-    isCompletionScreen && mode === 'RECALL' && earliestDayDueAtMs !== null ? earliestDayDueAtMs : null;
+    isCompletionScreen && mode === 'RECALL' && effectiveNextDueAtMs !== null ? effectiveNextDueAtMs : null;
 
   const [dayRemainingSec, setDayRemainingSec] = useState<number>(() =>
     dayCountdownTargetMs !== null ? remainingSecondsUntil(dayCountdownTargetMs, Date.now()) : 0,
@@ -350,6 +378,9 @@ export function ReviewerView({
       const secs = remainingSecondsUntil(dayCountdownTargetMs, now);
       setDayRemainingSec(secs);
       if (diffMs <= 0 || secs <= 0) {
+        if (waitingForMinuteCard) {
+          setResumeVersion((v) => v + 1);
+        }
         return;
       }
       const msToNextSecond = Math.min(1000, Math.max(80, ((diffMs - 1) % 1000) + 1));
@@ -361,7 +392,7 @@ export function ReviewerView({
       cancelled = true;
       if (timeoutId !== null) window.clearTimeout(timeoutId);
     };
-  }, [isCompletionScreen, dayCountdownTargetMs, resumeVersion]);
+  }, [isCompletionScreen, dayCountdownTargetMs, waitingForMinuteCard, resumeVersion]);
 
   const ratingPreviews = useMemo(
     () =>
@@ -534,14 +565,16 @@ export function ReviewerView({
             )}
 
             <h1 className="text-xl font-bold">
-              {showingEmptyDayLock
-                ? 'No cards due right now'
-                : queue.length === 0
-                  ? 'No cards to study'
-                  : 'Session Complete'}
+              {waitingForMinuteCard
+                ? 'Next learning card coming up'
+                : showingEmptyDayLock
+                  ? 'No cards due right now'
+                  : queue.length === 0
+                    ? 'No cards to study'
+                    : 'Session Complete'}
             </h1>
 
-            {mode === 'RECALL' && earliestDayDueAtMs !== null ? (
+            {mode === 'RECALL' && effectiveNextDueAtMs !== null ? (
               <div className="space-y-1.5">
                 {completed > 0 && (
                   <p className="text-sm tabular-nums" style={{ color: 'var(--rush-on-muted)' }}>
@@ -553,10 +586,14 @@ export function ReviewerView({
                   style={{ color: 'var(--rush-primary)' }}
                   data-testid="next-day-review-date"
                 >
-                  Next review due {formatScheduledDate(earliestDayDueAtMs)} ({formatCountdown(dayRemainingSec)})
+                  {waitingForMinuteCard
+                    ? `Resuming in ${formatCountdown(dayRemainingSec)}`
+                    : `Next review due ${formatScheduledDate(effectiveNextDueAtMs)} (${formatCountdown(dayRemainingSec)})`}
                 </p>
                 <p className="text-xs" style={{ color: 'var(--rush-on-muted)' }}>
-                  Day-based review cards remain locked until their scheduled due date.
+                  {waitingForMinuteCard
+                    ? 'A learning card is scheduled beyond your learn-ahead window and will resume automatically when ready.'
+                    : 'Day-based review cards remain locked until their scheduled due date.'}
                 </p>
               </div>
             ) : (
