@@ -1,0 +1,126 @@
+name: Build RUSH Web App
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      deploy_to_pages:
+        description: 'Also deploy to GitHub Pages (requires Settings -> Pages -> Source: GitHub Actions)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: rush-web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          if [ -f "package-lock.json" ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Type-check web app
+        run: npm run lint
+
+      - name: Run web unit tests
+        run: npx --yes tsx --test src/utils/*.test.ts
+
+      - name: Build production web bundle
+        env:
+          VITE_BASE_PATH: './'
+        run: npm run build
+
+      - name: Package clean standalone web bundle
+        run: |
+          rm -rf web-release rush-web-dist.zip
+          cp -r dist web-release
+
+          # Strip Android-only staging files and repo zips from the web artifact while keeping web icons.
+          rm -f web-release/rush-*.zip
+          if [ -d "web-release/assets/aistudio" ]; then
+            find web-release/assets/aistudio -type f ! -name 'assets__rush_apkg_icon_900a6c9e.webp' -delete
+            find web-release/assets/aistudio -type d -empty -delete
+          fi
+
+          # SPA fallback for static hosts (GitHub Pages, Cloudflare Pages, Netlify, etc.)
+          cp web-release/index.html web-release/404.html
+
+          # Include quick run instructions inside the downloadable zip
+          cat <<'EOF' > web-release/HOW_TO_RUN.txt
+          RUSH Web App — Standalone Static Bundle
+          =======================================
+          Because browsers block ES modules over raw file:// URLs, serve this folder with any local static server:
+
+            Option 1 (Node.js):   npx serve .
+            Option 2 (Python 3):  python3 -m http.server 8080
+
+          Then open http://localhost:3000 (or http://localhost:8080) in your browser.
+          You can also upload the contents of this folder directly to GitHub Pages, Netlify, Vercel, or Cloudflare Pages.
+          EOF
+
+          (cd web-release && zip -rq ../rush-web-dist.zip .)
+
+          SIZE=$(du -h rush-web-dist.zip | cut -f1)
+          SHA=$(sha256sum rush-web-dist.zip | cut -d' ' -f1)
+          {
+            echo "### RUSH Web App Built Successfully"
+            echo "- **Downloadable Artifact:** \`rush-web-bundle\` (\`rush-web-dist.zip\`)"
+            echo "- **Zip Size:** $SIZE"
+            echo "- **SHA-256:** \`$SHA\`"
+            echo "- **Run locally:** Extract \`rush-web-dist.zip\` and run \`npx serve .\` or \`python3 -m http.server 8080\`"
+            echo "- **Host on GitHub Pages:** Enable **Settings -> Pages -> Source: GitHub Actions**, then run this workflow manually with **deploy_to_pages** checked (or set repository variable \`ENABLE_GITHUB_PAGES=true\`)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload downloadable RUSH Web bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: rush-web-bundle
+          path: rush-web-dist.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload GitHub Pages artifact
+        if: >-
+          (github.event_name == 'workflow_dispatch' && inputs.deploy_to_pages == true) ||
+          (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && vars.ENABLE_GITHUB_PAGES == 'true')
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web-release
+
+  deploy-pages:
+    needs: build-web
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.deploy_to_pages == true) ||
+      (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && vars.ENABLE_GITHUB_PAGES == 'true')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy RUSH Web App to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
