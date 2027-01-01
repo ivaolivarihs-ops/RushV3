@@ -758,12 +758,14 @@ class AnalyticsEngineTest {
             CardEntity(id = "c2", deckId = "d-stab", front = "Q2", back = "A2", status = CardStatus.LEARNING, stability = 2.0, reviewCount = 1),
             CardEntity(id = "c3", deckId = "d-stab", front = "Q3", back = "A3", status = CardStatus.REVIEW, stability = 10.0, reviewCount = 3)
         )
-        val dashboard = AnalyticsEngine.buildDashboard(
+        val detail = AnalyticsEngine.buildDeckDetailAnalytics(
+            deckId = "d-stab",
             decks = listOf(deck),
             cards = cards,
             history = emptyList()
         )
-        assertEquals(6.0, dashboard.avgStabilityDays, 0.01)
+        assertNotNull(detail)
+        assertEquals(6.0, detail!!.avgStabilityDays, 0.01)
     }
 
     @Test

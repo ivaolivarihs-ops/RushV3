@@ -637,8 +637,12 @@ class DeckOrganizerTest {
             CardEntity(id = "c-learn-null", deckId = "d1", front = "Q2", back = "A2", status = CardStatus.LEARNING, dueAt = null),
             CardEntity(id = "c-learn-due", deckId = "d1", front = "Q3", back = "A3", status = CardStatus.LEARNING, dueAt = now - 1000L)
         )
-        val stats = DeckOrganizer.computeHierarchicalDeckStats(listOf(deck), cards, emptyList(), nowMs = now)
-        assertEquals(2, stats.getValue("d1").dueCards)
+        val modeStats = DeckOrganizer.computeDeckModeStats("d1", listOf(deck), cards, nowMs = now)
+        assertEquals(1, modeStats.newCards)
+        assertEquals(1, modeStats.dueCards)
+        assertTrue(DeckOrganizer.isCardDueForRecall(cards[0], now))
+        assertFalse(DeckOrganizer.isCardDueForRecall(cards[1], now))
+        assertTrue(DeckOrganizer.isCardDueForRecall(cards[2], now))
     }
 
     @Test

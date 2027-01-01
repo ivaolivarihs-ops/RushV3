@@ -1243,7 +1243,7 @@ object DeckOrganizer {
         val activeDecks = allDecks.filter { it.deletedAt == null && !it.isArchived }
         val directChildCountByParent = activeDecks.groupingBy { it.parentDeckId }.eachCount()
 
-        return allDecks.associate { deck ->
+        return activeDecks.associate { deck ->
             val scopeIds = collectDescendantDeckIds(deck.id, activeDecks, includeArchived = false)
             val seen = HashSet<String>()
             val uniqueCards = ArrayList<CardEntity>()

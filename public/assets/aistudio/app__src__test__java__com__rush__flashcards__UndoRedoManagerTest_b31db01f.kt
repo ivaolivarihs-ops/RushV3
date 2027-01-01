@@ -86,25 +86,25 @@ class UndoRedoManagerTest {
             sessionId = "s1"
         )
         val original = UndoableAction.ReviewAction(
-            txId = "tx-1",
-            sessionId = "s1",
-            cardIndex = 0,
             previousCardState = card,
             updatedCardState = card.copy(status = CardStatus.REVIEW),
-            historyId = "hist-old",
-            historyEntry = origHistory
+            previousDeckLastStudied = null,
+            newDeckLastStudied = 1000L,
+            historyEntry = origHistory,
+            txId = "tx-1",
+            cardIndex = 0
         )
         mgr.record(original)
         assertTrue(mgr.commitPopUndo(original))
 
         val reminted = original.copy(
-            historyId = "hist-new",
-            historyEntry = origHistory.copy(id = "hist-new", deletedAt = null)
+            historyEntry = origHistory.copy(id = "hist-new", deletedAt = null),
+            replacedHistoryEntryId = "hist-old"
         )
         assertTrue(mgr.commitPopRedo(original, reminted))
         val topUndo = mgr.peekUndo() as UndoableAction.ReviewAction
-        assertEquals("hist-new", topUndo.historyId)
-        assertEquals("hist-new", topUndo.historyEntry?.id)
+        assertEquals("hist-new", topUndo.historyEntry.id)
+        assertEquals("hist-old", topUndo.replacedHistoryEntryId)
         assertFalse(mgr.canRedo)
     }
 }
