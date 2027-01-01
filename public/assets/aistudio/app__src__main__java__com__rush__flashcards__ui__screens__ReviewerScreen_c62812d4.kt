@@ -487,9 +487,10 @@ fun ReviewerScreen(
                 .minOrNull()
                 ?.let { due -> (due - learnAheadMs).coerceAtLeast(nowForEnd) }
         } else null
-        val waitingDueAt = listOfNotNull(earliestPendingMinuteDueAt, earliestDayDueAtMs).minOrNull()
+        val resolvedDayDueAtMs = earliestDayDueAtMs
+        val waitingDueAt = listOfNotNull(earliestPendingMinuteDueAt, resolvedDayDueAtMs).minOrNull()
         val isWaitingForMinuteCard = earliestPendingMinuteDueAt != null &&
-            (earliestDayDueAtMs == null || earliestPendingMinuteDueAt <= earliestDayDueAtMs)
+            (resolvedDayDueAtMs == null || earliestPendingMinuteDueAt <= resolvedDayDueAtMs)
         val dayDueAt = waitingDueAt
         var remainingSeconds by remember(dayDueAt, reviewResumeTick) {
             mutableLongStateOf(
